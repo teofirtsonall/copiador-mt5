@@ -182,7 +182,7 @@ fn keep_closing(trade: &mut Trade, copy: &mut Copy, ctx: &Context, out: &mut Vec
 }
 
 /// La posición no está **y** el historial confirma que se cerró entera.
-fn gone(link: &Link, now: u64, position: u64, missing: &mut Missing) -> bool {
+fn gone(link: &Link, now: u64, position: PositionId, missing: &mut Missing) -> bool {
     let Some(view) = link.view(now) else { return false };
     if view.position(position).is_some() {
         *missing = Missing::default();

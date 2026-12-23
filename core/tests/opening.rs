@@ -18,7 +18,7 @@ fn a_new_trade_goes_to_one_slave_with_its_stops() {
     let actions = w.master_opens(100, 0.5);
     let (account, magic, open) = opening(&actions);
     assert_eq!(account, A);
-    assert!(magic > 0 && magic <= i64::MAX as u64);
+    assert!(magic.0 > 0 && magic.0 <= i64::MAX as u64);
     assert_eq!((open.volume, open.sl, open.tp), (lots(0.5), price(3590.0), price(3620.0)));
     assert_eq!((open.reference, open.max_deviation), (price(3600.0), price(0.3)));
     assert_eq!(open.expires_at, w.now + 2_000);
@@ -141,7 +141,7 @@ fn a_busy_or_unavailable_slave_is_skipped() {
             w.snap(A);
         }),
         ("petición sin resultado", |w| {
-            w.terminal(A).in_flight = vec![5];
+            w.terminal(A).in_flight = vec![Magic(5)];
             w.snap(A);
         }),
         ("trading apagado", |w| {

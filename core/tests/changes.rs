@@ -10,7 +10,7 @@ fn open(volume: f64) -> World {
     w
 }
 
-fn position(w: &mut World, account: u64) -> &mut Position {
+fn position(w: &mut World, account: AccountId) -> &mut Position {
     &mut w.terminal(account).positions[0]
 }
 
@@ -36,7 +36,7 @@ fn order(actions: &[Action]) -> Order {
     sends(actions).remove(0).1
 }
 
-const TRADE: TradeId = TradeId { master: MASTER, position: 100 };
+const TRADE: TradeId = TradeId { master: MASTER, position: PositionId(100) };
 
 #[test]
 fn only_the_field_that_changed_is_sent_once() {
@@ -235,7 +235,7 @@ fn stops_and_volume_do_not_wait_for_each_other() {
 fn closing_abandons_pending_changes() {
     let mut w = open(1.0);
     master_sl(&mut w, 3595.0);
-    w.close(MASTER, 100);
+    w.close(MASTER, PositionId(100));
     assert_eq!(closes(&w.snap(MASTER)), [(A, COPY)]);
     assert_eq!(changes(&w.run(15_000)), []);
 }

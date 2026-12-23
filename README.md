@@ -2,11 +2,13 @@
 
 Reparte cada operación de una cuenta maestra de MetaTrader 5 a una única cuenta seguidora libre.
 
-**Estado:** prueba de conexión. Todavía no copia ni envía órdenes.
+**Estado:** las reglas (`core`) están hechas y probadas con un bróker simulado. Faltan el coordinador y el EA definitivo, así que todavía no copia operaciones.
 
 ## Pruebas automáticas
 
     cargo test
+
+Para probar más secuencias aleatorias: `PROPTEST_CASES=5000 cargo test --release -p copier-core --test random`
 
 ## Medir la conexión con MT5
 

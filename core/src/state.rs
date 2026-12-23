@@ -13,9 +13,9 @@ pub struct State {
     pub(crate) slaves: Vec<Link>,
     pub(crate) trades: BTreeMap<TradeId, Trade>,
     /// Copias de operaciones ya terminadas que se están cerrando, por `magic`.
-    late_closes: BTreeMap<u64, Retry>,
+    late_closes: BTreeMap<Magic, Retry>,
     /// Posiciones ajenas de las que ya se avisó: cuenta y posición.
-    foreign: BTreeSet<(u64, u64)>,
+    foreign: BTreeSet<(AccountId, PositionId)>,
     /// Hora del primer suceso, para avisar de las terminales que no llegan a conectar.
     started: Option<u64>,
 }
@@ -59,7 +59,7 @@ impl State {
     }
 
     /// Lo que el EA de esa cuenta debe buscar en su historial.
-    pub fn tracked(&self, account: u64) -> Vec<Track> {
+    pub fn tracked(&self, account: AccountId) -> Vec<Track> {
         let unfinished = self.trades.values().filter(|t| !t.state.is_final());
         unfinished
             .filter_map(|trade| {
@@ -137,7 +137,7 @@ impl State {
         }
     }
 
-    fn link(&mut self, account: u64) -> Option<&mut Link> {
+    fn link(&mut self, account: AccountId) -> Option<&mut Link> {
         if account == self.config.master {
             return Some(&mut self.master);
         }

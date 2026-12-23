@@ -70,7 +70,7 @@ fn too_late(timing: &Timing, age: i64) -> Option<Reason> {
     }
 }
 
-fn assign(state: &State, p: &Position, master_balance: i64, timing: &Timing, magic: u64) -> Result<(Copy, Open), Reason> {
+fn assign(state: &State, p: &Position, master_balance: i64, timing: &Timing, magic: Magic) -> Result<(Copy, Open), Reason> {
     let max_deviation = *state.config.symbols.get(&p.symbol).ok_or(Reason::SymbolNotConfigured)?;
     let (now, expires_at) = (timing.now, timing.taken_at + EXPIRY_MS);
     let index = next_free_slave(state, now).ok_or(Reason::NoFreeSlave)?;
@@ -158,9 +158,9 @@ fn next_free_slave(state: &State, now: u64) -> Option<usize> {
 }
 
 /// Positivo y de 63 bits. Mezcla el azar del suceso (splitmix64) para sacar varios de uno.
-fn magic(entropy: u64, index: u64) -> u64 {
+fn magic(entropy: u64, index: u64) -> Magic {
     let mut z = entropy.wrapping_add(index.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    ((z ^ (z >> 31)) >> 1).max(1)
+    Magic(((z ^ (z >> 31)) >> 1).max(1))
 }

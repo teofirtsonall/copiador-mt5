@@ -9,7 +9,7 @@ fn two() -> World {
 }
 
 fn id(position: u64) -> TradeId {
-    TradeId { master: MASTER, position }
+    TradeId { master: MASTER, position: PositionId(position) }
 }
 
 fn order(actions: &[Action]) -> Order {
@@ -20,7 +20,7 @@ fn order(actions: &[Action]) -> Order {
 fn a_copy_opens_and_closes_with_the_master() {
     let mut w = two();
     w.copied(100, 0.5);
-    w.close(MASTER, 100);
+    w.close(MASTER, PositionId(100));
     assert_eq!(closes(&w.snap(MASTER)), [(A, COPY)]);
     assert_eq!(w.trade(100).state, TradeState::Closing);
     w.close(A, COPY);
@@ -138,7 +138,7 @@ fn an_unknown_opening_is_found_open_or_already_closed() {
 fn a_copy_that_appears_after_the_master_closed_is_closed() {
     let mut w = two();
     let (_, magic, open) = opening(&w.master_opens(100, 0.5));
-    w.close(MASTER, 100);
+    w.close(MASTER, PositionId(100));
     w.snap(MASTER);
     w.fill(A, magic, &open, COPY);
     assert_eq!(closes(&w.snap(A)), [(A, COPY)]);
@@ -163,14 +163,14 @@ fn a_copy_of_a_finished_trade_is_closed_and_reported_once() {
 #[test]
 fn foreign_positions_are_reported_and_never_touched() {
     let mut w = two();
-    for (i, magic) in [(0, 0), (1, 777)] {
+    for (i, magic) in [(0, Magic(0)), (1, Magic(777))] {
         let mut p = w.position(900 + i, 0.5);
         p.magic = magic;
         w.terminal(A).positions.push(p);
     }
     let actions = w.run(3_000);
     assert_eq!(sends(&actions), []);
-    let foreign = |position| Notice::ForeignPosition { account: A, position };
+    let foreign = |position| Notice::ForeignPosition { account: A, position: PositionId(position) };
     assert_eq!(notices(&actions), [foreign(900), foreign(901)]);
 }
 
@@ -183,7 +183,7 @@ fn a_missing_master_position_without_history_closes_nothing() {
     assert_eq!(sends(&actions), []);
     assert_eq!(notices(&actions), [Notice::CloseUnconfirmed { trade: id(100), account: MASTER }]);
     // Un historial a medias tampoco lo confirma.
-    let half = History { position: 100, magic: 0, volume_in: lots(0.5), volume_out: lots(0.4) };
+    let half = History { position: PositionId(100), magic: Magic(0), volume_in: lots(0.5), volume_out: lots(0.4) };
     w.terminal(MASTER).history = vec![half];
     assert_eq!(sends(&w.run(1_000)), []);
 }
@@ -206,7 +206,7 @@ fn a_missing_copy_without_history_keeps_the_account_busy_until_the_user_ends_it(
 fn a_failed_close_is_retried_with_warnings() {
     let mut w = two();
     w.copied(100, 0.5);
-    w.close(MASTER, 100);
+    w.close(MASTER, PositionId(100));
     w.snap(MASTER);
     // El primero ya salió; siguen cuatro cada segundo y después cada diez.
     let actions = w.run(4_000);
@@ -229,7 +229,7 @@ fn losing_the_master_freezes_new_closes_until_it_returns() {
     let copy = w.position(100, 0.5);
     w.terminal(MASTER).valid = true;
     w.terminal(MASTER).positions.push(copy);
-    w.close(MASTER, 100);
+    w.close(MASTER, PositionId(100));
     let actions = w.run(500);
     assert_eq!(closes(&actions), [(A, COPY)]);
     assert_eq!(notices(&actions), [Notice::TerminalUp { account: MASTER }]);
@@ -239,7 +239,7 @@ fn losing_the_master_freezes_new_closes_until_it_returns() {
 fn a_close_already_started_continues_without_the_master() {
     let mut w = two();
     w.copied(100, 0.5);
-    w.close(MASTER, 100);
+    w.close(MASTER, PositionId(100));
     w.snap(MASTER);
     assert_eq!(closes(&w.run_only(4_000, &[A])).len(), 4);
 }
@@ -249,7 +249,7 @@ fn a_disconnected_slave_gets_its_close_when_it_returns() {
     let mut w = two();
     w.copied(100, 0.5);
     w.input(Input::Disconnected { account: A });
-    w.close(MASTER, 100);
+    w.close(MASTER, PositionId(100));
     assert_eq!(closes(&w.run_only(8_000, &[MASTER, B])), []);
     w.terminal(A).seq = 0;
     w.connect(A);
@@ -274,7 +274,7 @@ fn a_restart_keeps_open_copies_and_their_pending_close() {
     let mut w = two();
     w.copied(100, 0.5);
     w.restart(config(vec![slave(A), slave(B)]));
-    w.close(MASTER, 100);
+    w.close(MASTER, PositionId(100));
     assert_eq!(closes(&w.run(500)), [(A, COPY)]);
     w.restart(config(vec![slave(A), slave(B)]));
     assert_eq!(closes(&w.run(500)), [(A, COPY)]);
@@ -287,7 +287,7 @@ fn it_refuses_to_start_without_an_account_that_has_an_unfinished_trade() {
     let saved: Vec<Trade> = w.state.as_ref().unwrap().trades().cloned().collect();
     let error = State::restore(config(vec![slave(B)]), saved.clone(), 0).err();
     assert_eq!(error, Some(RestoreError::AccountRemoved { trade: id(100), account: A }));
-    let other = Config { master: 9, ..config(vec![slave(A)]) };
+    let other = Config { master: AccountId(9), ..config(vec![slave(A)]) };
     let error = State::restore(other, saved, 0).err();
     assert_eq!(error, Some(RestoreError::AccountRemoved { trade: id(100), account: MASTER }));
 }
@@ -298,7 +298,7 @@ fn terminals_are_asked_for_the_history_of_unfinished_trades() {
     let created_at = w.terminal(A).server_time;
     let (_, magic, open) = opening(&w.master_opens(100, 0.5));
     let tracked = |w: &World, account| w.state.as_ref().unwrap().tracked(account);
-    assert_eq!(tracked(&w, MASTER), [Track::Position(100)]);
+    assert_eq!(tracked(&w, MASTER), [Track::Position(PositionId(100))]);
     assert_eq!(tracked(&w, A), [Track::Magic { magic, since: created_at }]);
     assert_eq!(tracked(&w, B), []);
     w.fill(A, magic, &open, COPY);
@@ -334,7 +334,7 @@ fn a_master_close_seen_while_the_copy_was_unknown_is_remembered() {
     let mut w = two();
     let (_, magic, open) = opening(&w.master_opens(100, 0.5));
     w.run(3_000);
-    w.close(MASTER, 100);
+    w.close(MASTER, PositionId(100));
     w.snap(MASTER);
     w.input(Input::Disconnected { account: MASTER });
     w.fill(A, magic, &open, COPY);

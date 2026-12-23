@@ -33,6 +33,28 @@ impl Price {
     }
 }
 
+/// Tres números que viajan juntos en cada orden: con tipos distintos no se pueden cruzar.
+macro_rules! id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        pub struct $name(pub u64);
+    };
+}
+
+id!(
+    /// Número de cuenta de MT5.
+    AccountId
+);
+id!(
+    /// Identificador de una posición; no cambia mientras vive.
+    PositionId
+);
+id!(
+    /// Marca de las operaciones del sistema. Cero en las manuales.
+    Magic
+);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Buy,
@@ -43,7 +65,7 @@ pub enum Side {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    pub master: u64,
+    pub master: AccountId,
     pub slaves: Vec<SlaveConfig>,
     /// Símbolos que se copian, con el nombre de la maestra, y su desviación máxima.
     pub symbols: BTreeMap<String, Price>,
@@ -51,7 +73,7 @@ pub struct Config {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlaveConfig {
-    pub account: u64,
+    pub account: AccountId,
     pub lot: LotMode,
     /// Nombre en la maestra -> nombre en la seguidora, solo si cambia.
     pub symbols: BTreeMap<String, String>,
@@ -80,12 +102,12 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
     Tick,
-    Connected { account: u64 },
-    Disconnected { account: u64 },
-    Symbols { account: u64, specs: BTreeMap<String, SymbolSpec> },
-    Snapshot { account: u64, snapshot: Snapshot },
+    Connected { account: AccountId },
+    Disconnected { account: AccountId },
+    Symbols { account: AccountId, specs: BTreeMap<String, SymbolSpec> },
+    Snapshot { account: AccountId, snapshot: Snapshot },
     /// Lo que respondió el EA a una orden.
-    Result { account: u64, magic: u64, request: u64, outcome: Outcome },
+    Result { account: AccountId, magic: Magic, request: u64, outcome: Outcome },
     /// El usuario da por terminada una operación bloqueada.
     Finish { trade: TradeId },
 }
@@ -143,21 +165,21 @@ pub struct Snapshot {
     pub positions: Vec<Position>,
     pub pending_orders: u32,
     /// `magic` de las aperturas y recortes enviados al bróker sin resultado final.
-    pub in_flight: Vec<u64>,
+    pub in_flight: Vec<Magic>,
     /// Historial de las posiciones que pidió el coordinador.
     pub history: Vec<History>,
 }
 
 impl Snapshot {
-    pub(crate) fn position(&self, id: u64) -> Option<&Position> {
+    pub(crate) fn position(&self, id: PositionId) -> Option<&Position> {
         self.positions.iter().find(|p| p.id == id)
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {
-    pub id: u64,
-    pub magic: u64,
+    pub id: PositionId,
+    pub magic: Magic,
     pub symbol: String,
     pub side: Side,
     pub volume: Volume,
@@ -169,9 +191,9 @@ pub struct Position {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct History {
-    pub position: u64,
+    pub position: PositionId,
     /// `magic` de la operación de apertura.
-    pub magic: u64,
+    pub magic: Magic,
     pub volume_in: Volume,
     pub volume_out: Volume,
 }
@@ -180,8 +202,8 @@ pub struct History {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TradeId {
-    pub master: u64,
-    pub position: u64,
+    pub master: AccountId,
+    pub position: PositionId,
 }
 
 /// Una operación de la maestra. Se guarda entera en cada cambio.
@@ -208,7 +230,7 @@ pub enum TradeState {
 
 impl Trade {
     /// Cierto si `magic` es la copia de esta operación en esa cuenta.
-    pub(crate) fn is_copy(&self, account: u64, magic: u64) -> bool {
+    pub(crate) fn is_copy(&self, account: AccountId, magic: Magic) -> bool {
         self.copy.as_ref().is_some_and(|c| c.slave == account && c.magic == magic)
     }
 }
@@ -230,9 +252,9 @@ impl TradeState {
 /// La parte de una operación que existe solo si se asignó a una seguidora.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Copy {
-    pub slave: u64,
+    pub slave: AccountId,
     pub symbol: String,
-    pub magic: u64,
+    pub magic: Magic,
     /// Número de orden de la asignación; decide a quién le toca después.
     pub turn: u64,
     pub requested: Volume,
@@ -243,7 +265,7 @@ pub struct Copy {
     pub last_request: u64,
     /// El bróker confirmó la apertura, aunque la posición aún no se vea.
     pub confirmed: bool,
-    pub position: Option<u64>,
+    pub position: Option<PositionId>,
     /// Volumen ejecutado al abrir, que puede ser menor que el pedido.
     pub initial: Volume,
     /// Desde cuándo no hay rastro de una apertura dudosa.
@@ -356,13 +378,13 @@ pub enum Reason {
 pub enum Action {
     /// Debe estar en disco antes de ejecutar las acciones siguientes.
     Save(Trade),
-    Send { account: u64, order: Order },
+    Send { account: AccountId, order: Order },
     Notify(Notice),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Order {
-    pub magic: u64,
+    pub magic: Magic,
     pub request: u64,
     pub command: Command,
 }
@@ -371,11 +393,11 @@ pub struct Order {
 pub enum Command {
     Open(Open),
     /// Cierre total; repetirlo no tiene peligro.
-    Close { position: u64 },
+    Close { position: PositionId },
     /// Valores finales; un campo ausente no se toca.
-    Change { position: u64, sl: Option<Price>, tp: Option<Price> },
+    Change { position: PositionId, sl: Option<Price>, tp: Option<Price> },
     /// Cierre parcial hasta dejar este volumen.
-    Reduce { position: u64, remaining: Volume },
+    Reduce { position: PositionId, remaining: Volume },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -404,7 +426,7 @@ pub enum Notice {
     Rejected { trade: TradeId, reason: Reason },
     Unresolved { trade: TradeId },
     /// Falta la posición en esa cuenta, pero el historial no confirma el cierre.
-    CloseUnconfirmed { trade: TradeId, account: u64 },
+    CloseUnconfirmed { trade: TradeId, account: AccountId },
     StillClosing { trade: TradeId },
     /// Solo se puede dar por terminada una operación dudosa o cuya copia ya no se ve.
     CannotFinish { trade: TradeId },
@@ -419,21 +441,21 @@ pub enum Notice {
     /// Apareció la copia de una operación ya terminada; se cierra.
     LateCopy { trade: TradeId },
     /// Una posición que no abrió el sistema ocupa la cuenta.
-    ForeignPosition { account: u64, position: u64 },
-    TerminalDown { account: u64 },
-    TerminalUp { account: u64 },
+    ForeignPosition { account: AccountId, position: PositionId },
+    TerminalDown { account: AccountId },
+    TerminalUp { account: AccountId },
 }
 
 /// Qué debe buscar un EA en su historial e incluir en sus fotos.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Track {
-    Position(u64),
+    Position(PositionId),
     /// Aún no se conoce la posición: buscar la apertura con este `magic`.
-    Magic { magic: u64, since: i64 },
+    Magic { magic: Magic, since: i64 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RestoreError {
     /// La cuenta ya no está en la configuración, pero tiene una operación sin terminar.
-    AccountRemoved { trade: TradeId, account: u64 },
+    AccountRemoved { trade: TradeId, account: AccountId },
 }

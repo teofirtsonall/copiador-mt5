@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use copier_core::*;
 
-pub const MASTER: u64 = 1;
-pub const A: u64 = 21;
-pub const B: u64 = 22;
+pub const MASTER: AccountId = AccountId(1);
+pub const A: AccountId = AccountId(21);
+pub const B: AccountId = AccountId(22);
 pub const GOLD: &str = "GOLD";
 /// La hora del bróker no tiene relación con el contador de Windows.
 pub const BROKER: i64 = 1_700_000_000_000;
@@ -20,7 +20,7 @@ pub fn price(v: f64) -> Price {
     Price::new(v)
 }
 
-pub fn slave(account: u64) -> SlaveConfig {
+pub fn slave(account: AccountId) -> SlaveConfig {
     SlaveConfig { account, lot: LotMode::Same, symbols: BTreeMap::new() }
 }
 
@@ -35,7 +35,7 @@ pub fn spec() -> SymbolSpec {
 pub struct World {
     pub state: Option<State>,
     pub now: u64,
-    pub terminals: BTreeMap<u64, Snapshot>,
+    pub terminals: BTreeMap<AccountId, Snapshot>,
     entropy: u64,
 }
 
@@ -48,7 +48,7 @@ impl World {
     }
 
     pub fn cold(config: Config) -> World {
-        let accounts: Vec<u64> = std::iter::once(config.master).chain(config.slaves.iter().map(|s| s.account)).collect();
+        let accounts: Vec<AccountId> = std::iter::once(config.master).chain(config.slaves.iter().map(|s| s.account)).collect();
         let mut w = World { state: Some(State::new(config)), now: 1_000, terminals: BTreeMap::new(), entropy: 7 };
         for account in accounts {
             let snapshot = Snapshot { valid: true, trading_allowed: true, balance: 100_000, ..Default::default() };
@@ -58,13 +58,13 @@ impl World {
         w
     }
 
-    pub fn connect(&mut self, account: u64) -> Vec<Action> {
+    pub fn connect(&mut self, account: AccountId) -> Vec<Action> {
         let mut actions = self.input(Input::Connected { account });
         actions.extend(self.specs(account, spec()));
         actions
     }
 
-    pub fn specs(&mut self, account: u64, spec: SymbolSpec) -> Vec<Action> {
+    pub fn specs(&mut self, account: AccountId, spec: SymbolSpec) -> Vec<Action> {
         self.input(Input::Symbols { account, specs: BTreeMap::from([(GOLD.into(), spec)]) })
     }
 
@@ -76,11 +76,11 @@ impl World {
         actions
     }
 
-    pub fn terminal(&mut self, account: u64) -> &mut Snapshot {
+    pub fn terminal(&mut self, account: AccountId) -> &mut Snapshot {
         self.terminals.get_mut(&account).unwrap()
     }
 
-    pub fn snap(&mut self, account: u64) -> Vec<Action> {
+    pub fn snap(&mut self, account: AccountId) -> Vec<Action> {
         let (now, time) = (self.now, self.broker_time());
         let terminal = self.terminal(account);
         terminal.seq += 1;
@@ -92,11 +92,11 @@ impl World {
 
     /// Avanza el reloj con fotos de todas las terminales cada medio segundo.
     pub fn run(&mut self, ms: u64) -> Vec<Action> {
-        let accounts: Vec<u64> = self.terminals.keys().copied().collect();
+        let accounts: Vec<AccountId> = self.terminals.keys().copied().collect();
         self.run_only(ms, &accounts)
     }
 
-    pub fn run_only(&mut self, ms: u64, accounts: &[u64]) -> Vec<Action> {
+    pub fn run_only(&mut self, ms: u64, accounts: &[AccountId]) -> Vec<Action> {
         let end = self.now + ms;
         let mut actions = Vec::new();
         while self.now < end {
@@ -115,8 +115,8 @@ impl World {
 
     pub fn position(&self, id: u64, volume: f64) -> Position {
         Position {
-            id,
-            magic: 0,
+            id: PositionId(id),
+            magic: Magic(0),
             symbol: GOLD.into(),
             side: Side::Buy,
             volume: lots(volume),
@@ -136,7 +136,7 @@ impl World {
     }
 
     /// Abre en la maestra y ejecuta la copia en `A`. Devuelve su `magic`.
-    pub fn copied(&mut self, id: u64, volume: f64) -> u64 {
+    pub fn copied(&mut self, id: u64, volume: f64) -> Magic {
         let actions = self.master_opens(id, volume);
         let (account, magic, open) = opening(&actions);
         self.fill(account, magic, &open, COPY);
@@ -146,7 +146,7 @@ impl World {
     }
 
     /// El bróker ejecuta la apertura, sin mandar foto.
-    pub fn fill(&mut self, account: u64, magic: u64, open: &Open, id: u64) {
+    pub fn fill(&mut self, account: AccountId, magic: Magic, open: &Open, id: PositionId) {
         let (volume, opened_at) = (open.volume, self.broker_time());
         let position = Position {
             id,
@@ -165,7 +165,7 @@ impl World {
     }
 
     /// La posición deja de existir y el historial lo confirma, sin mandar foto.
-    pub fn close(&mut self, account: u64, id: u64) {
+    pub fn close(&mut self, account: AccountId, id: PositionId) {
         let terminal = self.terminal(account);
         let position = terminal.positions.iter().find(|p| p.id == id).unwrap().clone();
         terminal.positions.retain(|p| p.id != id);
@@ -175,11 +175,11 @@ impl World {
     }
 
     pub fn trade(&self, position: u64) -> Trade {
-        let id = TradeId { master: MASTER, position };
+        let id = TradeId { master: MASTER, position: PositionId(position) };
         self.state.as_ref().unwrap().trades().find(|t| t.id == id).unwrap().clone()
     }
 
-    pub fn result(&mut self, account: u64, order: &Order, outcome: Outcome) -> Vec<Action> {
+    pub fn result(&mut self, account: AccountId, order: &Order, outcome: Outcome) -> Vec<Action> {
         self.input(Input::Result { account, magic: order.magic, request: order.request, outcome })
     }
 
@@ -188,31 +188,31 @@ impl World {
         let saved = self.state.as_ref().unwrap().trades().cloned().collect();
         self.now += 5_000;
         self.state = Some(State::restore(config, saved, self.now).unwrap());
-        let accounts: Vec<u64> = self.terminals.keys().copied().collect();
+        let accounts: Vec<AccountId> = self.terminals.keys().copied().collect();
         accounts.into_iter().flat_map(|account| self.connect(account)).collect()
     }
 }
 
 /// Los cambios enviados, sin la cuenta.
 pub fn changes(actions: &[Action]) -> Vec<Command> {
-    let change = |(_, order): (u64, Order)| {
+    let change = |(_, order): (AccountId, Order)| {
         matches!(order.command, Command::Change { .. } | Command::Reduce { .. }).then_some(order.command)
     };
     sends(actions).into_iter().filter_map(change).collect()
 }
 
 /// Identificador de la posición copiada.
-pub const COPY: u64 = 500;
+pub const COPY: PositionId = PositionId(500);
 
-pub fn closes(actions: &[Action]) -> Vec<(u64, u64)> {
-    let close = |(account, order): (u64, Order)| match order.command {
+pub fn closes(actions: &[Action]) -> Vec<(AccountId, PositionId)> {
+    let close = |(account, order): (AccountId, Order)| match order.command {
         Command::Close { position } => Some((account, position)),
         _ => None,
     };
     sends(actions).into_iter().filter_map(close).collect()
 }
 
-pub fn sends(actions: &[Action]) -> Vec<(u64, Order)> {
+pub fn sends(actions: &[Action]) -> Vec<(AccountId, Order)> {
     let send = |a: &Action| match a {
         Action::Send { account, order } => Some((*account, order.clone())),
         _ => None,
@@ -221,7 +221,7 @@ pub fn sends(actions: &[Action]) -> Vec<(u64, Order)> {
 }
 
 /// La única apertura de la lista.
-pub fn opening(actions: &[Action]) -> (u64, u64, Open) {
+pub fn opening(actions: &[Action]) -> (AccountId, Magic, Open) {
     match sends(actions).as_slice() {
         [(account, Order { magic, command: Command::Open(open), .. })] => (*account, *magic, open.clone()),
         other => panic!("se esperaba una apertura: {other:?} en {actions:?}"),
@@ -238,7 +238,7 @@ pub fn notices(actions: &[Action]) -> Vec<Notice> {
 
 pub fn not_copied(actions: &[Action]) -> Vec<(u64, Reason)> {
     let reason = |n: Notice| match n {
-        Notice::NotCopied { trade, reason } => Some((trade.position, reason)),
+        Notice::NotCopied { trade, reason } => Some((trade.position.0, reason)),
         _ => None,
     };
     notices(actions).into_iter().filter_map(reason).collect()

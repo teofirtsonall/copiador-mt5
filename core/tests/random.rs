@@ -10,7 +10,7 @@ use common::*;
 use copier_core::*;
 use proptest::prelude::*;
 
-const ACCOUNTS: [u64; 3] = [MASTER, A, B];
+const ACCOUNTS: [AccountId; 3] = [MASTER, A, B];
 const GLITCH_MS: u64 = 2_000;
 const EA_SETTLE_MS: u64 = 5_000;
 
@@ -21,16 +21,16 @@ enum Op {
     /// Deja este tanto por ciento.
     Reduce(usize, u64),
     Stop(usize, i64),
-    ManualOpen(u64),
-    ManualClose(u64),
-    ManualStop(u64, i64),
+    ManualOpen(AccountId),
+    ManualClose(AccountId),
+    ManualStop(AccountId, i64),
     Wait(u64),
     /// Cómo tratará el bróker las próximas peticiones de esa cuenta.
-    Fate(u64, Fate),
-    Connect(u64, bool),
-    Valid(u64, bool),
-    Mute(u64, bool),
-    StaleSnapshot(u64),
+    Fate(AccountId, Fate),
+    Connect(AccountId, bool),
+    Valid(AccountId, bool),
+    Mute(AccountId, bool),
+    StaleSnapshot(AccountId),
     Restart,
     /// El coordinador cae tras ejecutar tantas acciones del próximo suceso que tenga más.
     CrashAfter(usize),
@@ -84,14 +84,14 @@ struct Sim {
     entropy: u64,
     next_id: u64,
     crash_after: Option<usize>,
-    terminals: BTreeMap<u64, Terminal>,
+    terminals: BTreeMap<AccountId, Terminal>,
     /// Aperturas ejecutadas de cada operación de la maestra.
-    fills: BTreeMap<u64, u32>,
+    fills: BTreeMap<PositionId, u32>,
     /// Volumen de cada operación de la maestra al verse por primera vez, y de cada copia al abrirse.
-    initial: BTreeMap<u64, Volume>,
-    seen: BTreeSet<u64>,
+    initial: BTreeMap<PositionId, Volume>,
+    seen: BTreeSet<PositionId>,
     /// Copias con un rechazo o un cambio manual: no tienen por qué igualar a la maestra.
-    disturbed: BTreeSet<u64>,
+    disturbed: BTreeSet<Magic>,
     copied: usize,
 }
 
@@ -135,16 +135,16 @@ impl Sim {
         config(vec![slave(A), slave(B)])
     }
 
-    fn t(&mut self, account: u64) -> &mut Terminal {
+    fn t(&mut self, account: AccountId) -> &mut Terminal {
         self.terminals.get_mut(&account).unwrap()
     }
 
-    fn id(&mut self) -> u64 {
+    fn id(&mut self) -> PositionId {
         self.next_id += 1;
-        self.next_id
+        PositionId(self.next_id)
     }
 
-    fn connect(&mut self, account: u64) {
+    fn connect(&mut self, account: AccountId) {
         let t = self.t(account);
         t.connected = true;
         t.seq = 0;
@@ -186,7 +186,7 @@ impl Sim {
     }
 
     /// Reglas sobre lo que ordena el coordinador, y después el EA.
-    fn send(&mut self, account: u64, order: Order) {
+    fn send(&mut self, account: AccountId, order: Order) {
         let copy_of = |t: &&Trade| t.copy.as_ref().is_some_and(|c| c.magic == order.magic);
         let trade = self.disk.values().find(copy_of).expect("se envió sin guardar").clone();
         assert!(trade.copy.as_ref().unwrap().last_request >= order.request, "petición sin guardar");
@@ -237,7 +237,7 @@ impl Sim {
         }
     }
 
-    fn execute(&mut self, account: u64, pending: Pending) {
+    fn execute(&mut self, account: AccountId, pending: Pending) {
         let Pending { order, amount, fate, .. } = pending;
         let outcome = match fate.answer {
             Answer::Reject => Outcome::Rejected,
@@ -288,14 +288,14 @@ impl Sim {
         }
     }
 
-    fn open(&mut self, account: u64, p: Position) {
+    fn open(&mut self, account: AccountId, p: Position) {
         let history = History { position: p.id, magic: p.magic, volume_in: p.volume, volume_out: Volume(0) };
         let t = self.t(account);
         t.positions.push(p);
         t.history.push(history);
     }
 
-    fn close(&mut self, account: u64, id: u64, amount: Volume) {
+    fn close(&mut self, account: AccountId, id: PositionId, amount: Volume) {
         let t = self.t(account);
         let Some(p) = t.positions.iter_mut().find(|p| p.id == id) else { return };
         let amount = amount.min(p.volume);
@@ -304,7 +304,7 @@ impl Sim {
         t.positions.retain(|p| p.volume.0 > 0);
     }
 
-    fn snapshot(&mut self, account: u64) {
+    fn snapshot(&mut self, account: AccountId) {
         let tracked = self.state.as_ref().unwrap().tracked(account);
         let (now, server_time) = (self.now, BROKER + self.now as i64);
         let t = self.t(account);
@@ -365,8 +365,8 @@ impl Sim {
     fn check(&self) {
         let master = &self.terminals[&MASTER].positions;
         for account in [A, B] {
-            let copies: Vec<_> = self.terminals[&account].positions.iter().filter(|p| p.magic != 0).collect();
-            assert!(copies.len() <= 1, "dos posiciones del sistema en {account}");
+            let copies: Vec<_> = self.terminals[&account].positions.iter().filter(|p| p.magic != Magic(0)).collect();
+            assert!(copies.len() <= 1, "dos posiciones del sistema en {account:?}");
             for copy in copies {
                 let trade = self.disk.values().find(|t| t.copy.as_ref().is_some_and(|c| c.magic == copy.magic)).unwrap();
                 if trade.state.is_final() {
@@ -462,10 +462,10 @@ impl Sim {
         }
     }
 
-    fn new_position(&self, id: u64, volume: Volume) -> Position {
+    fn new_position(&self, id: PositionId, volume: Volume) -> Position {
         Position {
             id,
-            magic: 0,
+            magic: Magic(0),
             symbol: GOLD.into(),
             side: Side::Buy,
             volume,
@@ -488,7 +488,7 @@ impl Sim {
         self.wait(700_000);
         let master = self.t(MASTER).positions.clone();
         for account in [A, B] {
-            for copy in self.t(account).positions.clone().iter().filter(|p| p.magic != 0) {
+            for copy in self.t(account).positions.clone().iter().filter(|p| p.magic != Magic(0)) {
                 let trade = self.disk.values().find(|t| t.copy.as_ref().is_some_and(|c| c.magic == copy.magic)).unwrap();
                 let source = master.iter().find(|p| p.id == trade.id.position);
                 let source = source.unwrap_or_else(|| panic!("copia huérfana: {trade:?}"));
@@ -503,7 +503,7 @@ impl Sim {
             self.apply(Op::Close(0));
         }
         for account in [A, B] {
-            let manual: Vec<u64> = self.t(account).positions.iter().filter(|p| p.magic == 0).map(|p| p.id).collect();
+            let manual: Vec<PositionId> = self.t(account).positions.iter().filter(|p| p.magic == Magic(0)).map(|p| p.id).collect();
             manual.into_iter().for_each(|id| self.close(account, id, Volume(u64::MAX)));
         }
         self.wait(20_000);
