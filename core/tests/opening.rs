@@ -71,8 +71,10 @@ fn settling_does_not_end_without_a_new_price() {
     let frozen = w.broker_time();
     for _ in 0..20 {
         w.now += 500;
+        let now = w.now;
         let t = w.terminal(MASTER);
         t.seq += 1;
+        t.taken_at = now;
         t.server_time = frozen;
         let snapshot = t.clone();
         w.input(Input::Snapshot { account: MASTER, snapshot });
@@ -120,7 +122,7 @@ fn repeated_or_out_of_order_snapshots_do_nothing() {
     for seq in [old.seq, old.seq + 1] {
         let mut late = w.position(200, 0.5);
         late.opened_at = w.broker_time();
-        let snapshot = Snapshot { seq, positions: vec![late], server_time: w.broker_time(), ..old.clone() };
+        let snapshot = Snapshot { seq, positions: vec![late], server_time: w.broker_time(), taken_at: w.now, ..old.clone() };
         assert_eq!(w.input(Input::Snapshot { account: MASTER, snapshot }), []);
     }
 }
@@ -230,4 +232,25 @@ fn fill_or_kill_is_preferred() {
     assert_eq!(opening(&w.master_opens(100, 0.5)).2.filling, Filling::ImmediateOrCancel);
     w.specs(B, SymbolSpec { fok: true, ..spec() });
     assert_eq!(opening(&w.master_opens(101, 0.5)).2.filling, Filling::FillOrKill);
+}
+
+/// La foto se hizo hace `delay` milisegundos.
+fn delayed(delay: u64) -> (World, Vec<Action>) {
+    let mut w = two();
+    let p = w.position(100, 0.5);
+    let (taken_at, server_time) = (w.now, w.broker_time());
+    w.now += delay;
+    let t = w.terminal(MASTER);
+    t.seq += 1;
+    let snapshot = Snapshot { taken_at, server_time, positions: vec![p], ..t.clone() };
+    w.snap(A);
+    let actions = w.input(Input::Snapshot { account: MASTER, snapshot });
+    (w, actions)
+}
+
+#[test]
+fn an_order_expires_two_seconds_after_the_snapshot_was_taken() {
+    let (w, actions) = delayed(1_900);
+    assert_eq!(opening(&actions).2.expires_at, w.now + 100);
+    assert_eq!(not_copied(&delayed(2_000).1), [(100, Reason::Late)]);
 }

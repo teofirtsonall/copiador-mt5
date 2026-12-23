@@ -2,7 +2,6 @@
 
 use std::cmp::Reverse;
 
-use crate::copy;
 use crate::state::State;
 use crate::types::*;
 
@@ -13,6 +12,8 @@ const EXPIRY_MS: u64 = 2_000;
 
 pub struct Timing {
     pub now: u64,
+    /// Cuándo se hizo la foto: es la hora de detección.
+    pub taken_at: u64,
     /// La maestra ya estaba estabilizada antes de esta foto.
     pub settled: bool,
     /// Tiempo desde la foto válida anterior.
@@ -34,16 +35,16 @@ pub fn copy_new_trades(state: &mut State, timing: Timing, entropy: u64, out: &mu
             Some(reason) => Err(reason),
             None => {
                 trade.state = TradeState::Discarded;
-                assign(state, &position, balance, timing.now, magic(entropy, i as u64))
+                assign(state, &position, balance, &timing, magic(entropy, i as u64))
             }
         };
         match assigned {
-            Ok((copy, open)) => {
-                let (account, order) = (copy.slave, Order { magic: copy.magic, request: copy.request, command: Command::Open(open) });
+            Ok((mut copy, open)) => {
+                let send = copy.order(Command::Open(open));
                 trade.state = TradeState::Sent;
                 trade.copy = Some(copy);
                 out.push(Action::Save(trade.clone()));
-                out.push(Action::Send { account, order });
+                out.push(send);
             }
             Err(reason) => {
                 trade.reason = Some(reason);
@@ -60,7 +61,7 @@ fn too_late(timing: &Timing, age: i64) -> Option<Reason> {
         Some(Reason::Settling)
     } else if timing.gap > MAX_GAP_MS {
         Some(Reason::Gap)
-    } else if age > MAX_AGE_MS {
+    } else if age > MAX_AGE_MS || timing.now >= timing.taken_at + EXPIRY_MS {
         Some(Reason::Late)
     } else if age < -MAX_AHEAD_MS {
         Some(Reason::StaleClock)
@@ -69,8 +70,9 @@ fn too_late(timing: &Timing, age: i64) -> Option<Reason> {
     }
 }
 
-fn assign(state: &State, p: &Position, master_balance: i64, now: u64, magic: u64) -> Result<(Copy, Open), Reason> {
+fn assign(state: &State, p: &Position, master_balance: i64, timing: &Timing, magic: u64) -> Result<(Copy, Open), Reason> {
     let max_deviation = *state.config.symbols.get(&p.symbol).ok_or(Reason::SymbolNotConfigured)?;
+    let (now, expires_at) = (timing.now, timing.taken_at + EXPIRY_MS);
     let index = next_free_slave(state, now).ok_or(Reason::NoFreeSlave)?;
     let (slave, link) = (&state.config.slaves[index], &state.slaves[index]);
     let view = link.view(now).ok_or(Reason::NoFreeSlave)?;
@@ -107,20 +109,20 @@ fn assign(state: &State, p: &Position, master_balance: i64, now: u64, magic: u64
         turn,
         requested: volume,
         created_at: view.server_time,
-        expires_at: now + EXPIRY_MS,
-        request: copy::OPENING,
+        expires_at,
+        last_request: 0,
         confirmed: false,
         position: None,
         initial: Volume(0),
         untraced_since: None,
         master_peak: p.volume,
-        seen_sl: p.sl,
-        seen_tp: p.tp,
-        stops: None,
-        late_sl: Vec::new(),
-        late_tp: Vec::new(),
+        master_closed: false,
+        sl: StopField { seen: p.sl, ..StopField::default() },
+        tp: StopField { seen: p.tp, ..StopField::default() },
+        stops: Request::default(),
+        late_until: 0,
         reduction: None,
-        settled_volume: None,
+        skipped_volume: None,
         missing_in_slave: Missing::default(),
         missing_in_master: Missing::default(),
         closing: None,
@@ -134,7 +136,7 @@ fn assign(state: &State, p: &Position, master_balance: i64, now: u64, magic: u64
         reference: p.open_price,
         max_deviation,
         filling,
-        expires_at: now + EXPIRY_MS,
+        expires_at,
     };
     Ok((copy, open))
 }

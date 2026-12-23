@@ -13,10 +13,15 @@ pub struct State {
     pub(crate) slaves: Vec<Link>,
     pub(crate) trades: BTreeMap<TradeId, Trade>,
     /// Copias de operaciones ya terminadas que se están cerrando, por `magic`.
-    late: BTreeMap<u64, Retry>,
+    late_closes: BTreeMap<u64, Retry>,
     /// Posiciones ajenas de las que ya se avisó: cuenta y posición.
     foreign: BTreeSet<(u64, u64)>,
+    /// Hora del primer suceso, para avisar de las terminales que no llegan a conectar.
+    started: Option<u64>,
 }
+
+/// Conectar, sincronizar y mandar la primera foto lleva unos segundos.
+const STARTUP_MS: u64 = 10_000;
 
 impl State {
     pub fn new(config: Config) -> State {
@@ -26,8 +31,9 @@ impl State {
             master: Link::default(),
             slaves,
             trades: BTreeMap::new(),
-            late: BTreeMap::new(),
+            late_closes: BTreeMap::new(),
             foreign: BTreeSet::new(),
+            started: None,
         }
     }
 
@@ -68,11 +74,23 @@ impl State {
     }
 
     fn advance_trades(&mut self, now: u64, out: &mut Vec<Action>) {
-        for trade in self.trades.values_mut().filter(|t| !t.state.is_final()) {
-            let account = trade.copy.as_ref().map(|c| c.slave);
-            let Some(index) = self.config.slaves.iter().position(|s| Some(s.account) == account) else { continue };
-            copy::advance(trade, &Context { now, master: &self.master, slave: &self.slaves[index] }, out);
-        }
+        let unfinished: Vec<TradeId> = self.trades.values().filter(|t| !t.state.is_final()).map(|t| t.id).collect();
+        unfinished.into_iter().for_each(|id| self.change_trade(id, now, out, copy::advance));
+    }
+
+    /// Cambia una operación sin terminar, con las últimas fotos de sus dos cuentas.
+    fn change_trade(
+        &mut self,
+        id: TradeId,
+        now: u64,
+        out: &mut Vec<Action>,
+        change: impl FnOnce(&mut Trade, &Context, &mut Vec<Action>),
+    ) {
+        let Some(trade) = self.trades.get_mut(&id).filter(|t| !t.state.is_final()) else { return };
+        let account = trade.copy.as_ref().map(|c| c.slave);
+        let Some(index) = self.config.slaves.iter().position(|s| Some(s.account) == account) else { return };
+        let ctx = Context { now, master: &self.master, slave: &self.slaves[index] };
+        copy::save_first(trade, out, |trade, out| change(trade, &ctx, out));
     }
 
     /// Posiciones que no pertenecen a ninguna operación viva: copias tardías y ajenas.
@@ -80,9 +98,7 @@ impl State {
         for (slave, link) in self.config.slaves.iter().zip(&self.slaves) {
             let account = slave.account;
             for position in link.view(now).into_iter().flat_map(|v| &v.positions) {
-                let owner = self.trades.values().find(|t| {
-                    t.copy.as_ref().is_some_and(|c| c.slave == account && c.magic == position.magic)
-                });
+                let owner = self.trades.values().find(|t| t.is_copy(account, position.magic));
                 let Some(trade) = owner else {
                     if self.foreign.insert((account, position.id)) {
                         out.push(Action::Notify(Notice::ForeignPosition { account, position: position.id }));
@@ -92,7 +108,7 @@ impl State {
                 if !trade.state.is_final() {
                     continue;
                 }
-                let retry = self.late.entry(position.magic).or_insert_with(|| {
+                let retry = self.late_closes.entry(position.magic).or_insert_with(|| {
                     out.push(Action::Notify(Notice::LateCopy { trade: trade.id }));
                     Retry::default()
                 });
@@ -106,12 +122,13 @@ impl State {
     }
 
     fn check_terminals(&mut self, now: u64, out: &mut Vec<Action>) {
+        let overdue = now.saturating_sub(*self.started.get_or_insert(now)) >= STARTUP_MS;
         let accounts = std::iter::once(self.config.master).chain(self.config.slaves.iter().map(|s| s.account));
         let links = std::iter::once(&mut self.master).chain(&mut self.slaves);
         for (account, link) in accounts.zip(links) {
             let up = link.view(now).is_some();
-            if up != link.up {
-                link.up = up;
+            if link.up != Some(up) && (up || link.up.is_some() || overdue) {
+                link.up = Some(up);
                 out.push(Action::Notify(match up {
                     true => Notice::TerminalUp { account },
                     false => Notice::TerminalDown { account },
@@ -135,25 +152,11 @@ pub fn step(mut state: State, event: Event) -> (State, Vec<Action>) {
     match event.input {
         Input::Tick => {}
         Input::Result { account, magic, request, outcome } => {
-            let trade = state.trades.values_mut().filter(|t| !t.state.is_final()).find(|t| {
-                t.copy.as_ref().is_some_and(|c| (c.slave, c.magic) == (account, magic))
-            });
-            if let Some(trade) = trade {
-                let (before, mut effects) = (trade.clone(), Vec::new());
-                copy::answer(trade, request, outcome, now, &mut effects);
-                if *trade != before {
-                    out.push(Action::Save(trade.clone()));
-                }
-                out.append(&mut effects);
+            if let Some(id) = state.trades.values().find(|t| t.is_copy(account, magic)).map(|t| t.id) {
+                state.change_trade(id, now, &mut out, |trade, _, out| copy::answer(trade, request, outcome, now, out));
             }
         }
-        Input::Finish { trade } => {
-            if let Some(trade) = state.trades.get_mut(&trade).filter(|t| !t.state.is_final()) {
-                trade.state = TradeState::Closed;
-                trade.reason = Some(Reason::FinishedByUser);
-                out.push(Action::Save(trade.clone()));
-            }
-        }
+        Input::Finish { trade } => state.change_trade(trade, now, &mut out, copy::finish),
         Input::Connected { account } => {
             if let Some(link) = state.link(account) {
                 link.connect();
@@ -172,8 +175,9 @@ pub fn step(mut state: State, event: Event) -> (State, Vec<Action>) {
         Input::Snapshot { account, snapshot } if account == state.config.master => {
             let settled = state.master.settled();
             let previous = state.master.last_valid();
+            let taken_at = snapshot.taken_at.min(now);
             if state.master.receive(now, snapshot) {
-                let timing = opening::Timing { now, settled, gap: now.saturating_sub(previous) };
+                let timing = opening::Timing { now, taken_at, settled, gap: taken_at.saturating_sub(previous) };
                 opening::copy_new_trades(&mut state, timing, event.entropy, &mut out);
             }
         }

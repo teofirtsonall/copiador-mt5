@@ -81,9 +81,10 @@ impl World {
     }
 
     pub fn snap(&mut self, account: u64) -> Vec<Action> {
-        let time = self.broker_time();
+        let (now, time) = (self.now, self.broker_time());
         let terminal = self.terminal(account);
         terminal.seq += 1;
+        terminal.taken_at = now;
         terminal.server_time = time;
         let snapshot = terminal.clone();
         self.input(Input::Snapshot { account, snapshot })

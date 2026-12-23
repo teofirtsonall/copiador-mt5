@@ -276,3 +276,47 @@ fn a_repeated_stop_that_lands_late_does_not_undo_a_newer_one() {
     position(&mut w, A).sl = price(3595.0); // y ahora la repetición
     assert_eq!(changes(&w.snap(A)), [stops(Some(3597.0), None)]);
 }
+
+#[test]
+fn a_reduction_that_leaves_the_in_flight_list_still_waits_five_minutes() {
+    let mut w = open(1.0);
+    let sent = order(&master_volume(&mut w, 0.5));
+    w.terminal(A).in_flight = vec![sent.magic];
+    w.run(301_000);
+    w.terminal(A).in_flight.clear();
+    assert_eq!(changes(&w.run(299_000)), []);
+    assert_eq!(changes(&w.run(3_000)), [reduce(0.5)]);
+}
+
+#[test]
+fn a_reduction_waits_for_an_opening_still_in_flight() {
+    let mut w = open(1.0);
+    w.terminal(A).in_flight = vec![w.trade(100).copy.unwrap().magic];
+    w.snap(A);
+    assert_eq!(changes(&master_volume(&mut w, 0.5)), []);
+    w.terminal(A).in_flight.clear();
+    assert_eq!(changes(&w.snap(A)), [reduce(0.5)]);
+}
+
+#[test]
+fn a_stop_without_answer_is_repeated_until_it_is_applied() {
+    let mut w = open(1.0);
+    master_sl(&mut w, 3595.0);
+    let actions = w.run(100_000);
+    assert!(changes(&actions).len() >= 9, "{actions:?}");
+    assert_eq!(notices(&actions), []);
+}
+
+#[test]
+fn an_old_repeated_stop_set_by_the_user_much_later_is_respected() {
+    let mut w = open(1.0);
+    master_sl(&mut w, 3595.0);
+    w.run(10_500);
+    position(&mut w, A).sl = price(3595.0);
+    w.snap(A);
+    master_sl(&mut w, 3597.0);
+    position(&mut w, A).sl = price(3597.0);
+    w.run(310_000);
+    position(&mut w, A).sl = price(3595.0);
+    assert_eq!(changes(&w.run(1_000)), []);
+}

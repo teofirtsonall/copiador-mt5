@@ -328,3 +328,38 @@ fn broker_codes_are_classified_and_the_rest_is_ambiguous() {
         assert_eq!(Outcome::from_retcode(code), expected, "{code}");
     }
 }
+
+#[test]
+fn a_master_close_seen_while_the_copy_was_unknown_is_remembered() {
+    let mut w = two();
+    let (_, magic, open) = opening(&w.master_opens(100, 0.5));
+    w.run(3_000);
+    w.close(MASTER, 100);
+    w.snap(MASTER);
+    w.input(Input::Disconnected { account: MASTER });
+    w.fill(A, magic, &open, COPY);
+    assert_eq!(closes(&w.snap(A)), [(A, COPY)]);
+}
+
+#[test]
+fn the_user_cannot_end_a_trade_whose_copy_is_still_there() {
+    let mut w = two();
+    w.copied(100, 0.5);
+    let actions = w.input(Input::Finish { trade: id(100) });
+    assert_eq!(actions, [Action::Notify(Notice::CannotFinish { trade: id(100) })]);
+    // Tampoco si no se puede comprobar.
+    w.input(Input::Disconnected { account: A });
+    w.input(Input::Finish { trade: id(100) });
+    assert_eq!(w.trade(100).state, TradeState::Open);
+}
+
+#[test]
+fn a_terminal_that_never_connects_is_reported() {
+    let mut w = two();
+    w.copied(100, 0.5);
+    w.restart(config(vec![slave(A), slave(B)]));
+    w.input(Input::Disconnected { account: MASTER });
+    let actions = w.run_only(15_000, &[A, B]);
+    let down = Notice::TerminalDown { account: MASTER };
+    assert_eq!(notices(&actions).iter().filter(|n| **n == down).count(), 1);
+}

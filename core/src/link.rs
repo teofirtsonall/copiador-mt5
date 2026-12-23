@@ -18,8 +18,8 @@ pub struct Link {
     /// Hora del bróker al empezar la racha: hace falta un precio posterior.
     first_price: i64,
     settled: bool,
-    /// Ya se avisó de que está disponible.
-    pub up: bool,
+    /// Lo último que se avisó sobre si está disponible.
+    pub up: Option<bool>,
     pub specs: BTreeMap<String, SymbolSpec>,
 }
 
@@ -33,6 +33,7 @@ impl Link {
     }
 
     /// Devuelve `false` si la foto no aporta nada: repetida, atrasada o sin conexión.
+    /// Los plazos cuentan desde que se hizo la foto, no desde que llegó.
     pub fn receive(&mut self, now: u64, snapshot: Snapshot) -> bool {
         if !self.connected || snapshot.seq <= self.seq {
             return false;
@@ -43,14 +44,15 @@ impl Link {
             self.settled = false;
             return true;
         }
-        if self.view(now).is_none() {
-            self.valid_since = now;
+        let taken_at = snapshot.taken_at.min(now);
+        if self.view(taken_at).is_none() {
+            self.valid_since = taken_at;
             self.first_price = snapshot.server_time;
             self.settled = false;
-        } else if now - self.valid_since >= SETTLE_MS && snapshot.server_time > self.first_price {
+        } else if taken_at.saturating_sub(self.valid_since) >= SETTLE_MS && snapshot.server_time > self.first_price {
             self.settled = true;
         }
-        self.last_valid = now;
+        self.last_valid = taken_at;
         self.last = Some(snapshot);
         true
     }

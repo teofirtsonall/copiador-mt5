@@ -131,6 +131,8 @@ pub struct SymbolSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub seq: u64,
+    /// Contador de Windows cuando el EA hizo la foto; llega más tarde.
+    pub taken_at: u64,
     /// Cuenta esperada, terminal conectada al bróker e historial legible.
     pub valid: bool,
     pub trading_allowed: bool,
@@ -144,6 +146,12 @@ pub struct Snapshot {
     pub in_flight: Vec<u64>,
     /// Historial de las posiciones que pidió el coordinador.
     pub history: Vec<History>,
+}
+
+impl Snapshot {
+    pub(crate) fn position(&self, id: u64) -> Option<&Position> {
+        self.positions.iter().find(|p| p.id == id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,6 +206,21 @@ pub enum TradeState {
     Rejected,
 }
 
+impl Trade {
+    /// Cierto si `magic` es la copia de esta operación en esa cuenta.
+    pub(crate) fn is_copy(&self, account: u64, magic: u64) -> bool {
+        self.copy.as_ref().is_some_and(|c| c.slave == account && c.magic == magic)
+    }
+}
+
+impl Copy {
+    /// Numera la petición siguiente.
+    pub(crate) fn order(&mut self, command: Command) -> Action {
+        self.last_request += 1;
+        Action::Send { account: self.slave, order: Order { magic: self.magic, request: self.last_request, command } }
+    }
+}
+
 impl TradeState {
     pub fn is_final(self) -> bool {
         !matches!(self, TradeState::Sent | TradeState::Unknown | TradeState::Open | TradeState::Closing)
@@ -216,8 +239,8 @@ pub struct Copy {
     /// Hora del servidor de la seguidora al crearla: desde ahí se busca en su historial.
     pub created_at: i64,
     pub expires_at: u64,
-    /// Última petición numerada; una respuesta a otra anterior no cuenta.
-    pub request: u64,
+    /// Número de la última petición; una respuesta a otra anterior no cuenta.
+    pub last_request: u64,
     /// El bróker confirmó la apertura, aunque la posición aún no se vea.
     pub confirmed: bool,
     pub position: Option<u64>,
@@ -227,26 +250,29 @@ pub struct Copy {
     pub untraced_since: Option<u64>,
     /// Mayor volumen visto en la maestra: los recortes se calculan sobre él.
     pub master_peak: Volume,
-    /// Último SL y TP de la maestra ya procesados.
-    pub seen_sl: Price,
-    pub seen_tp: Price,
-    pub stops: Option<StopsChange>,
-    /// Valores repetidos por falta de respuesta: si aparecen más tarde, no los puso el usuario.
-    pub late_sl: Vec<Price>,
-    pub late_tp: Vec<Price>,
+    /// El cierre de la maestra ya está confirmado, aunque la copia aún sea dudosa.
+    pub master_closed: bool,
+    pub sl: StopField,
+    pub tp: StopField,
+    /// MT5 cambia SL y TP juntos: comparten petición.
+    pub stops: Request,
+    /// Hasta cuándo puede ejecutarse una petición de SL o TP sin respuesta.
+    pub late_until: u64,
     pub reduction: Option<Reduction>,
     /// Volumen que se aplazó o se rechazó; no se vuelve a pedir el mismo.
-    pub settled_volume: Option<Volume>,
+    pub skipped_volume: Option<Volume>,
     pub missing_in_slave: Missing,
     pub missing_in_master: Missing,
     pub closing: Option<Closing>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StopsChange {
-    pub sl: Option<FieldChange>,
-    pub tp: Option<FieldChange>,
-    pub request: Request,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StopField {
+    /// Último valor de la maestra ya procesado.
+    pub seen: Price,
+    pub change: Option<FieldChange>,
+    /// Valores repetidos por falta de respuesta: si aparecen más tarde, no los puso el usuario.
+    pub late: Vec<Price>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +294,8 @@ pub struct Reduction {
 pub struct Request {
     pub number: u64,
     pub sent_at: Option<u64>,
+    /// Desde cuándo el EA no la tiene pendiente.
+    pub untraced_since: Option<u64>,
     /// El bróker lo confirmó, aunque la foto aún no lo refleje.
     pub done: bool,
     pub repeats: u32,
@@ -378,6 +406,8 @@ pub enum Notice {
     /// Falta la posición en esa cuenta, pero el historial no confirma el cierre.
     CloseUnconfirmed { trade: TradeId, account: u64 },
     StillClosing { trade: TradeId },
+    /// Solo se puede dar por terminada una operación dudosa o cuya copia ya no se ve.
+    CannotFinish { trade: TradeId },
     /// No se pudo cambiar el SL o TP; la copia conserva el que tenía.
     StopsRejected { trade: TradeId },
     /// No se pudo recortar; la copia conserva su volumen.

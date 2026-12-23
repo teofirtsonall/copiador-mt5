@@ -189,7 +189,7 @@ impl Sim {
     fn send(&mut self, account: u64, order: Order) {
         let copy_of = |t: &&Trade| t.copy.as_ref().is_some_and(|c| c.magic == order.magic);
         let trade = self.disk.values().find(copy_of).expect("se envió sin guardar").clone();
-        assert!(trade.copy.as_ref().unwrap().request >= order.request, "petición sin guardar");
+        assert!(trade.copy.as_ref().unwrap().last_request >= order.request, "petición sin guardar");
         let (now, broker) = (self.now, BROKER + self.now as i64);
         let master = self.t(MASTER).positions.iter().find(|p| p.id == trade.id.position).cloned();
         match &order.command {
@@ -323,6 +323,7 @@ impl Sim {
         let known = |p: &&Pending| !p.fate.lost && matches!(p.order.command, Command::Open(_) | Command::Reduce { .. });
         let snapshot = Snapshot {
             seq: t.seq,
+            taken_at: now,
             valid: t.valid,
             trading_allowed: true,
             server_time,

@@ -5,7 +5,7 @@ use crate::link::Link;
 use crate::types::*;
 
 /// La apertura es siempre la primera petición de una copia.
-pub const OPENING: u64 = 1;
+const OPENING: u64 = 1;
 const NO_TRACE_MS: u64 = 300_000;
 const UNCONFIRMED_MS: u64 = 10_000;
 const FIRST_WARNING_MS: u64 = 5_000;
@@ -17,25 +17,41 @@ pub struct Context<'a> {
     pub slave: &'a Link,
 }
 
-/// Compara una operación sin terminar con las últimas fotos y hace lo que falte.
-pub fn advance(trade: &mut Trade, ctx: &Context, out: &mut Vec<Action>) {
+/// Aplica un cambio a la operación. Si altera algo, se guarda **antes** de lo que envíe.
+pub fn save_first(trade: &mut Trade, out: &mut Vec<Action>, change: impl FnOnce(&mut Trade, &mut Vec<Action>)) {
     let before = trade.clone();
     let mut effects = Vec::new();
-    if let Some(mut copy) = trade.copy.take() {
-        watch_master_volume(trade.id, &mut copy, ctx, &mut effects);
-        opened(trade, &mut copy, ctx, &mut effects);
-        closed_in_slave(trade, &mut copy, ctx, &mut effects);
-        closed_by_master(trade, &mut copy, ctx, &mut effects);
-        keep_closing(trade, &mut copy, ctx, &mut effects);
-        if trade.state == TradeState::Open {
-            changes::follow_master(trade.id, &mut copy, ctx, &mut effects);
-        }
-        trade.copy = Some(copy);
-    }
+    change(trade, &mut effects);
     if *trade != before {
         out.push(Action::Save(trade.clone()));
     }
     out.append(&mut effects);
+}
+
+/// Compara una operación sin terminar con las últimas fotos y hace lo que falte.
+pub fn advance(trade: &mut Trade, ctx: &Context, out: &mut Vec<Action>) {
+    let Some(mut copy) = trade.copy.take() else { return };
+    watch_master_volume(trade.id, &mut copy, ctx, out);
+    opened(trade, &mut copy, ctx, out);
+    closed_in_slave(trade, &mut copy, ctx, out);
+    closed_by_master(trade, &mut copy, ctx, out);
+    keep_closing(trade, &mut copy, ctx, out);
+    if trade.state == TradeState::Open {
+        changes::follow_master(trade.id, &mut copy, ctx, out);
+    }
+    trade.copy = Some(copy);
+}
+
+/// El usuario la da por terminada. No se admite si su copia sigue ahí o no se puede comprobar.
+pub fn finish(trade: &mut Trade, ctx: &Context, out: &mut Vec<Action>) {
+    let position = trade.copy.as_ref().and_then(|c| c.position);
+    let missing = ctx.slave.view(ctx.now).is_some_and(|v| position.is_some_and(|p| v.position(p).is_none()));
+    if trade.state == TradeState::Unknown || missing {
+        trade.state = TradeState::Closed;
+        trade.reason = Some(Reason::FinishedByUser);
+    } else {
+        out.push(Action::Notify(Notice::CannotFinish { trade: trade.id }));
+    }
 }
 
 /// Respuesta del EA a la petición `number` de esta operación.
@@ -79,7 +95,7 @@ fn doubt(trade: &mut Trade, out: &mut Vec<Action>) {
 
 fn watch_master_volume(id: TradeId, copy: &mut Copy, ctx: &Context, out: &mut Vec<Action>) {
     let view = ctx.master.view(ctx.now);
-    let position = view.and_then(|v| v.positions.iter().find(|p| p.id == id.position));
+    let position = view.and_then(|v| v.position(id.position));
     if let Some(position) = position.filter(|p| p.volume > copy.master_peak) {
         copy.master_peak = position.volume;
         out.push(Action::Notify(Notice::MasterGrew { trade: id }));
@@ -133,42 +149,42 @@ fn closed_in_slave(trade: &mut Trade, copy: &mut Copy, ctx: &Context, out: &mut 
 }
 
 fn closed_by_master(trade: &mut Trade, copy: &mut Copy, ctx: &Context, out: &mut Vec<Action>) {
-    if trade.state != TradeState::Open {
+    if trade.state == TradeState::Closing || trade.state.is_final() {
         return;
     }
-    if gone(ctx.master, ctx.now, trade.id.position, &mut copy.missing_in_master) {
+    copy.master_closed |= gone(ctx.master, ctx.now, trade.id.position, &mut copy.missing_in_master);
+    if copy.master_closed && trade.state == TradeState::Open {
         trade.state = TradeState::Closing;
         trade.reason = Some(Reason::ClosedByMaster);
-        copy.stops = None;
+        copy.stops = Request::default();
         copy.reduction = None;
         copy.closing = Some(Closing { since: ctx.now, warnings: 0, retry: Retry::default() });
-    } else if copy.missing_in_master.overdue(ctx.master) {
+    } else if !copy.master_closed && copy.missing_in_master.overdue(ctx.master) {
         let account = trade.id.master;
         out.push(Action::Notify(Notice::CloseUnconfirmed { trade: trade.id, account }));
     }
 }
 
 fn keep_closing(trade: &mut Trade, copy: &mut Copy, ctx: &Context, out: &mut Vec<Action>) {
-    let (TradeState::Closing, Some(closing), Some(position)) = (trade.state, &mut copy.closing, copy.position) else {
+    let (TradeState::Closing, Some(mut closing), Some(position)) = (trade.state, copy.closing, copy.position) else {
         return;
     };
-    let visible = ctx.slave.view(ctx.now).is_some_and(|v| v.positions.iter().any(|p| p.id == position));
+    let visible = ctx.slave.view(ctx.now).is_some_and(|v| v.position(position).is_some());
     if visible && closing.retry.due(ctx.now) {
-        copy.request += 1;
-        let order = Order { magic: copy.magic, request: copy.request, command: Command::Close { position } };
-        out.push(Action::Send { account: copy.slave, order });
+        out.push(copy.order(Command::Close { position }));
     }
     let warn_at = closing.since + FIRST_WARNING_MS + WARNING_EVERY_MS * u64::from(closing.warnings);
     if ctx.now >= warn_at {
         closing.warnings += 1;
         out.push(Action::Notify(Notice::StillClosing { trade: trade.id }));
     }
+    copy.closing = Some(closing);
 }
 
 /// La posición no está **y** el historial confirma que se cerró entera.
 fn gone(link: &Link, now: u64, position: u64, missing: &mut Missing) -> bool {
     let Some(view) = link.view(now) else { return false };
-    if view.positions.iter().any(|p| p.id == position) {
+    if view.position(position).is_some() {
         *missing = Missing::default();
         return false;
     }
@@ -206,9 +222,10 @@ impl Trade {
         }
         if let Some(copy) = &mut self.copy {
             copy.untraced_since = None;
-            let stops = copy.stops.as_mut().map(|c| &mut c.request);
-            for request in stops.into_iter().chain(copy.reduction.as_mut().map(|r| &mut r.request)) {
+            copy.late_until = now + changes::LATE_EXECUTION_MS;
+            for request in std::iter::once(&mut copy.stops).chain(copy.reduction.as_mut().map(|r| &mut r.request)) {
                 request.sent_at = request.sent_at.map(|_| now);
+                request.untraced_since = None;
                 request.next_at = now;
             }
             copy.missing_in_slave = Missing::default();
