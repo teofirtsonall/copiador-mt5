@@ -30,8 +30,15 @@ pub fn copy_new_trades(state: &mut State, timing: Timing, entropy: u64, out: &mu
 
     for (i, position) in new.into_iter().enumerate() {
         let id = TradeId { master, position: position.id };
-        let mut trade = Trade { id, state: TradeState::Ignored, reason: None, copy: None };
-        let assigned = match too_late(&timing, server_time - position.opened_at) {
+        let source = Source {
+            symbol: position.symbol.clone(),
+            side: position.side,
+            volume: position.volume,
+            price: position.open_price,
+            opened_at: position.opened_at,
+        };
+        let mut trade = Trade { id, state: TradeState::Ignored, reason: None, source, copy: None };
+        let assigned = match too_late(&timing, server_time.saturating_sub(position.opened_at)) {
             Some(reason) => Err(reason),
             None => {
                 trade.state = TradeState::Discarded;
@@ -113,6 +120,7 @@ fn assign(state: &State, p: &Position, master_balance: i64, timing: &Timing, mag
         last_request: 0,
         confirmed: false,
         position: None,
+        price: None,
         initial: Volume(0),
         untraced_since: None,
         master_peak: p.volume,

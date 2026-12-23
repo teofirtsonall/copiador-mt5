@@ -1,18 +1,27 @@
 # Copia este archivo como config.toml (git lo ignora) y pon tus datos.
 # Solo cuentas demo. Nunca escribas contraseñas aquí.
-# El coordinador todavía no lo lee: es el formato previsto.
+# Se lee al arrancar: para aplicar un cambio, reinicia el coordinador.
 
-clave_local = "texto-aleatorio"
+puerto = 7800
+clave_local = "cambia-este-texto" # la misma en cada EA
+divisa = "USD"                    # todas las cuentas deben usarla
 
 [maestra]
 cuenta = 1001
 servidor = "Broker-Demo"
 
+# En caso de empate, reciben operaciones en este orden.
 [[seguidora]]
 cuenta = 2001
 servidor = "Broker-Demo"
-lotaje = { modo = "multiplicador", factor = 0.5 }
-simbolos = { XAUUSD = "XAUUSD.a" } # solo si el nombre cambia
+lotaje = { modo = "mismo" }
 
+[[seguidora]]
+cuenta = 2002
+servidor = "Otro-Demo"
+lotaje = { modo = "multiplicador", factor = 0.5 } # o { modo = "proporcional" }
+simbolos = { XAUUSD = "XAUUSD.a" }                # solo si el nombre cambia
+
+# Solo se copian los símbolos que aparezcan aquí.
 [simbolo.XAUUSD]
-desviacion_maxima = 0.30
+desviacion_maxima = 0.30 # cuánto puede empeorar el precio, en unidades de precio

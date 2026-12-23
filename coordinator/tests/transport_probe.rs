@@ -5,7 +5,8 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
-use coordinator::probe::{self, Report, Result};
+use coordinator::Result;
+use coordinator::probe::{self, Report};
 
 fn probe_against(messages: u32, terminal: fn(TcpStream)) -> Result<Report> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

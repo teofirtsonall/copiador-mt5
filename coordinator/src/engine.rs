@@ -1,0 +1,366 @@
+//! Un solo hilo atiende todos los sucesos: los pasa a las reglas, guarda y envía.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::Path;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
+
+use copier_core::{
+    AccountId, Action, Event, Input, Notice, Order, Outcome, PositionId, State, Track, Trade, TradeId, step,
+};
+
+use crate::Result;
+use crate::config::Settings;
+use crate::notice;
+use crate::protocol::{self, FromTerminal, Hello, Role, ToTerminal};
+use crate::server::{Clock, Link};
+use crate::store::{Moment, Store};
+
+const TICK: Duration = Duration::from_millis(100);
+/// Sin fotos válidas en este tiempo, otra terminal puede ocupar su sitio.
+const REPLACEABLE_MS: u64 = 3_000;
+
+const HELP: &str = "Comandos: estado | terminar <operación> | salir";
+
+pub enum Message {
+    Hello(u64, Hello, Link),
+    Terminal(u64, std::result::Result<FromTerminal, String>),
+    Closed(u64),
+    Command(String, Sender<String>),
+}
+
+pub struct Engine {
+    settings: Settings,
+    /// Solo está vacío mientras `step` lo usa.
+    state: Option<State>,
+    store: Store,
+    clock: Clock,
+    print: Sender<String>,
+    connections: BTreeMap<AccountId, Connection>,
+    /// Cuentas de las que se avisó que no responden.
+    down: BTreeSet<AccountId>,
+    inputs: VecDeque<Input>,
+}
+
+struct Connection {
+    id: u64,
+    link: Link,
+    /// Última foto válida o, si aún no hay, el momento de conectar.
+    last_valid: u64,
+    tracked: Vec<Track>,
+}
+
+impl Engine {
+    pub fn new(settings: Settings, db: &Path, clock: Clock, print: Sender<String>) -> Result<Engine> {
+        let (store, trades) = Store::open(db)?;
+        let state = State::restore(settings.rules.clone(), trades, clock()).map_err(|e| notice::restore_error(&e))?;
+        Ok(Engine {
+            settings,
+            state: Some(state),
+            store,
+            clock,
+            print,
+            connections: BTreeMap::new(),
+            down: BTreeSet::new(),
+            inputs: VecDeque::new(),
+        })
+    }
+
+    /// Un error al guardar detiene el programa: sin registro no se puede operar con seguridad.
+    pub fn run(mut self, messages: Receiver<Message>) -> Result<()> {
+        let result = self.serve(messages);
+        self.connections.values().for_each(|c| c.link.close());
+        result
+    }
+
+    fn serve(&mut self, messages: Receiver<Message>) -> Result<()> {
+        let mut last_tick = std::time::Instant::now();
+        loop {
+            match messages.recv_timeout(TICK.saturating_sub(last_tick.elapsed())) {
+                Ok(Message::Hello(id, hello, link)) => self.hello(id, hello, link)?,
+                Ok(Message::Terminal(id, message)) => self.terminal(id, message)?,
+                Ok(Message::Closed(id)) => {
+                    if let Some(account) = self.account_of(id) {
+                        self.drop_connection(account)?;
+                    }
+                }
+                Ok(Message::Command(text, reply)) => {
+                    let answer = self.command(&text)?;
+                    let stop = answer.is_none();
+                    let _ = reply.send(answer.unwrap_or_else(|| "Cerrando".into()));
+                    if stop {
+                        return Ok(());
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
+            if last_tick.elapsed() >= TICK {
+                last_tick = std::time::Instant::now();
+                self.input(Input::Tick)?;
+            }
+        }
+    }
+
+    // --- Conexiones ---
+
+    fn hello(&mut self, id: u64, hello: Hello, link: Link) -> Result<()> {
+        let account = AccountId(hello.account.0);
+        if let Err(reason) = self.check(&hello) {
+            self.log(&format!("Conexión rechazada de la cuenta {}: {reason}", account.0))?;
+            link.refuse(&reason);
+            return Ok(());
+        }
+        if self.connections.contains_key(&account) {
+            self.drop_connection(account)?;
+        }
+        link.send(&ToTerminal::Welcome { version: protocol::VERSION, symbols: self.symbols_of(account) });
+        let connection = Connection { id, link, last_valid: (self.clock)(), tracked: Vec::new() };
+        self.connections.insert(account, connection);
+        self.input(Input::Connected { account })
+    }
+
+    /// Los de la configuración y los de sus copias sin terminar, aunque ya no estén en ella.
+    fn symbols_of(&self, account: AccountId) -> Vec<String> {
+        let mut symbols = self.settings.symbols_of(account);
+        for copy in self.unfinished().filter_map(|t| t.copy.as_ref()).filter(|c| c.slave == account) {
+            if !symbols.contains(&copy.symbol) {
+                symbols.push(copy.symbol.clone());
+            }
+        }
+        symbols
+    }
+
+    fn check(&self, hello: &Hello) -> std::result::Result<(), String> {
+        let account = AccountId(hello.account.0);
+        if hello.version != protocol::VERSION {
+            return Err(format!("la versión del EA es {} y se espera la {}", hello.version, protocol::VERSION));
+        }
+        if hello.key != self.settings.key {
+            return Err("la clave local no coincide".into());
+        }
+        let Some(server) = self.settings.servers.get(&account) else {
+            return Err("la cuenta no está en la configuración".into());
+        };
+        if hello.server != *server {
+            return Err(format!("el servidor es '{}' y en la configuración pone '{server}'", hello.server));
+        }
+        let role = if account == self.settings.rules.master { Role::Master } else { Role::Slave };
+        if hello.role != role {
+            return Err("el papel del EA, maestra o seguidora, no es el de la configuración".into());
+        }
+        if !hello.demo {
+            return Err("la cuenta no es demo".into());
+        }
+        if !hello.hedging {
+            return Err("la cuenta no es hedging".into());
+        }
+        if hello.currency != self.settings.currency {
+            return Err(format!("la divisa es {} y se espera {}", hello.currency, self.settings.currency));
+        }
+        let now = (self.clock)();
+        if self.connections.get(&account).is_some_and(|c| now.saturating_sub(c.last_valid) <= REPLACEABLE_MS) {
+            return Err("esa cuenta ya está conectada desde otra terminal".into());
+        }
+        Ok(())
+    }
+
+    fn account_of(&self, id: u64) -> Option<AccountId> {
+        self.connections.iter().find(|(_, c)| c.id == id).map(|(account, _)| *account)
+    }
+
+    fn drop_connection(&mut self, account: AccountId) -> Result<()> {
+        if let Some(connection) = self.connections.remove(&account) {
+            connection.link.close();
+        }
+        self.input(Input::Disconnected { account })
+    }
+
+    fn terminal(&mut self, id: u64, message: std::result::Result<FromTerminal, String>) -> Result<()> {
+        // Una conexión rechazada o sustituida puede tener mensajes en la cola.
+        let Some(account) = self.account_of(id) else { return Ok(()) };
+        match message {
+            Ok(FromTerminal::Snapshot(snapshot)) => {
+                if AccountId(snapshot.account.0) != account {
+                    self.log(&format!("La terminal de {} cambió de cuenta: se desconecta", account.0))?;
+                    return self.drop_connection(account);
+                }
+                let seq = snapshot.seq;
+                let valid = snapshot.valid;
+                let snapshot = match snapshot.into_core() {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => return self.reject_message(account, &error),
+                };
+                let connection = self.connections.get_mut(&account).expect("acaba de encontrarse");
+                if valid {
+                    connection.last_valid = (self.clock)();
+                }
+                connection.link.send(&ToTerminal::Ack { seq });
+                self.input(Input::Snapshot { account, snapshot })
+            }
+            Ok(FromTerminal::Symbols { symbols }) => {
+                self.input(Input::Symbols { account, specs: protocol::specs(symbols) })
+            }
+            Ok(FromTerminal::Result(result)) => {
+                let (magic, request, outcome) = (copier_core::Magic(result.magic.0), result.request, result.outcome());
+                if request == 1 {
+                    self.store.answered(account, magic, result.at)?;
+                }
+                if outcome != Outcome::Done {
+                    let detail = if result.sent { format!("código {}", result.retcode) } else { "no enviada".into() };
+                    self.log(&format!("Cuenta {}: petición {request} de {}: {detail}", account.0, magic.0))?;
+                }
+                self.input(Input::Result { account, magic, request, outcome })
+            }
+            Ok(FromTerminal::Received { magic, request, at }) => match request {
+                1 => self.store.received(account, copier_core::Magic(magic.0), at),
+                _ => Ok(()),
+            },
+            Ok(FromTerminal::Hello(_)) => self.reject_message(account, "saludo repetido"),
+            Err(error) => self.reject_message(account, &error),
+        }
+    }
+
+    fn reject_message(&mut self, account: AccountId, error: &str) -> Result<()> {
+        self.log(&format!("Mensaje no válido de la cuenta {}: {error}. Se desconecta", account.0))?;
+        self.drop_connection(account)
+    }
+
+    // --- Reglas ---
+
+    fn input(&mut self, input: Input) -> Result<()> {
+        self.inputs.push_back(input);
+        while let Some(input) = self.inputs.pop_front() {
+            let now = (self.clock)();
+            let detected_at = match &input {
+                Input::Snapshot { snapshot, .. } => snapshot.taken_at,
+                _ => now,
+            };
+            let state = self.state.take().expect("las reglas siempre devuelven el estado");
+            let (state, actions) = step(state, Event { now, entropy: getrandom::u64()?, input });
+            self.state = Some(state);
+            self.perform(actions, Moment { detected_at, decided_at: now })?;
+            self.update_tracking();
+        }
+        Ok(())
+    }
+
+    /// Ninguna orden sale antes de que lo anterior esté en disco.
+    fn perform(&mut self, actions: Vec<Action>, moment: Moment) -> Result<()> {
+        let mut unsaved: Vec<Trade> = Vec::new();
+        let mut notices = Vec::new();
+        for action in actions {
+            match action {
+                Action::Save(trade) => unsaved.push(trade),
+                Action::Send { account, order } => {
+                    self.save(&mut unsaved, moment)?;
+                    self.send(account, order);
+                }
+                Action::Notify(notice) => notices.push(notice),
+            }
+        }
+        self.save(&mut unsaved, moment)?;
+        notices.iter().try_for_each(|n| self.notify(n))
+    }
+
+    fn save(&mut self, trades: &mut Vec<Trade>, moment: Moment) -> Result<()> {
+        if !trades.is_empty() {
+            self.store.save(trades, moment)?;
+            trades.clear();
+        }
+        Ok(())
+    }
+
+    fn send(&mut self, account: AccountId, order: Order) {
+        let sent = self.connections.get(&account).is_some_and(|c| c.link.send(&ToTerminal::order(&order)));
+        if !sent {
+            let Order { magic, request, .. } = order;
+            self.inputs.push_back(Input::Result { account, magic, request, outcome: Outcome::NotSent });
+        }
+    }
+
+    fn update_tracking(&mut self) {
+        let Some(state) = &self.state else { return };
+        for (account, connection) in &mut self.connections {
+            let tracked = state.tracked(*account);
+            if tracked != connection.tracked {
+                connection.link.send(&ToTerminal::track(&tracked));
+                connection.tracked = tracked;
+            }
+        }
+    }
+
+    // --- Avisos y comandos ---
+
+    fn notify(&mut self, notice: &Notice) -> Result<()> {
+        let text = notice::text(notice);
+        self.log(&text)?;
+        match notice {
+            Notice::TerminalUp { account } => {
+                self.down.remove(account);
+                return Ok(()); // buena noticia: basta con la consola
+            }
+            Notice::TerminalDown { account } => {
+                self.down.insert(*account);
+            }
+            _ => {}
+        }
+        let master = self.settings.rules.master;
+        let master_sees_it = self.connections.contains_key(&master) && !self.down.contains(&master);
+        for (_, connection) in self.connections.iter().filter(|(a, _)| (**a == master) == master_sees_it) {
+            connection.link.send(&ToTerminal::Alert { text: text.clone() });
+        }
+        Ok(())
+    }
+
+    fn log(&self, text: &str) -> Result<()> {
+        let _ = self.print.send(format!("{}  {text}", self.store.local_time()?));
+        Ok(())
+    }
+
+    /// `None` si hay que parar.
+    fn command(&mut self, text: &str) -> Result<Option<String>> {
+        let answer = match text.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["salir"] => return Ok(None),
+            ["estado"] => self.status(),
+            ["terminar", position, confirmation @ ..] => {
+                let trade = position.parse().ok().map(|p| TradeId { master: self.settings.rules.master, position: PositionId(p) });
+                match trade.filter(|id| self.unfinished().any(|t| t.id == *id)) {
+                    None => format!("No hay ninguna operación {position} sin terminar"),
+                    Some(trade) if *confirmation == ["confirmar"] => {
+                        self.input(Input::Finish { trade })?;
+                        "Hecho. Comprueba el resultado con: estado".into()
+                    }
+                    Some(_) => format!(
+                        "El copiador dejará de vigilar la operación {position}. Hazlo solo si has comprobado en la \
+                         terminal que su copia está cerrada. Para seguir: terminar {position} confirmar"
+                    ),
+                }
+            }
+            _ => HELP.into(),
+        };
+        Ok(Some(answer))
+    }
+
+    fn unfinished(&self) -> impl Iterator<Item = &Trade> {
+        self.state.iter().flat_map(State::trades).filter(|t| !t.state.is_final())
+    }
+
+    fn status(&self) -> String {
+        let mut lines = Vec::new();
+        for account in self.settings.servers.keys() {
+            let role = if *account == self.settings.rules.master { "maestra" } else { "seguidora" };
+            let state = match self.connections.contains_key(account) {
+                false => "sin conexión",
+                true if self.down.contains(account) => "conectada, pero no responde",
+                true => "conectada",
+            };
+            lines.push(format!("{} ({role}): {state}", account.0));
+        }
+        for trade in self.unfinished() {
+            let slave = trade.copy.as_ref().map_or(0, |c| c.slave.0);
+            lines.push(format!("operación {}: {} en {slave}", trade.id.position.0, notice::state(trade.state)));
+        }
+        lines.join("\n")
+    }
+}

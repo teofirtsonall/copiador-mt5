@@ -109,6 +109,7 @@ fn opened(trade: &mut Trade, copy: &mut Copy, ctx: &Context, out: &mut Vec<Actio
         let history = view.history.iter().find(|h| h.magic == copy.magic);
         if let Some(id) = position.map(|p| p.id).or(history.map(|h| h.position)) {
             copy.position = Some(id);
+            copy.price = copy.price.or(position.map(|p| p.open_price));
             // Puede ejecutarse por tramos: vale el mayor volumen conocido.
             let executed = position.map(|p| p.volume).max(history.map(|h| h.volume_in));
             copy.initial = copy.initial.max(executed.unwrap_or_default());

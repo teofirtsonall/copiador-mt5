@@ -1,14 +1,16 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 /// Partes por unidad de [`Volume`], [`Price`] y factores: MT5 usa hasta 8 decimales.
 pub const UNIT: u64 = 100_000_000;
 
 /// Lotes en partes de 1e-8, para calcular sin errores de decimales.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Volume(pub u64);
 
 /// Precio en partes de 1e-8. En SL y TP, cero significa "sin valor", como en MT5.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Price(pub i64);
 
 impl Volume {
@@ -37,7 +39,7 @@ impl Price {
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
         pub struct $name(pub u64);
     };
 }
@@ -55,7 +57,7 @@ id!(
     Magic
 );
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Side {
     Buy,
     Sell,
@@ -200,22 +202,34 @@ pub struct History {
 
 // --- Operaciones ---
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TradeId {
     pub master: AccountId,
     pub position: PositionId,
 }
 
 /// Una operación de la maestra. Se guarda entera en cada cambio.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trade {
     pub id: TradeId,
     pub state: TradeState,
     pub reason: Option<Reason>,
+    pub source: Source,
     pub copy: Option<Copy>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Cómo era en la maestra al verla por primera vez, también si no se copió:
+/// permite estudiar después otras formas de reparto.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub symbol: String,
+    pub side: Side,
+    pub volume: Volume,
+    pub price: Price,
+    pub opened_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TradeState {
     Ignored,
     Discarded,
@@ -250,7 +264,7 @@ impl TradeState {
 }
 
 /// La parte de una operación que existe solo si se asignó a una seguidora.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Copy {
     pub slave: AccountId,
     pub symbol: String,
@@ -266,6 +280,8 @@ pub struct Copy {
     /// El bróker confirmó la apertura, aunque la posición aún no se vea.
     pub confirmed: bool,
     pub position: Option<PositionId>,
+    /// Precio al que se abrió; la diferencia con el de la maestra es el deslizamiento.
+    pub price: Option<Price>,
     /// Volumen ejecutado al abrir, que puede ser menor que el pedido.
     pub initial: Volume,
     /// Desde cuándo no hay rastro de una apertura dudosa.
@@ -288,7 +304,7 @@ pub struct Copy {
     pub closing: Option<Closing>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopField {
     /// Último valor de la maestra ya procesado.
     pub seen: Price,
@@ -297,14 +313,14 @@ pub struct StopField {
     pub late: Vec<Price>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldChange {
     pub target: Price,
     /// Valor de la copia antes de enviar: distingue "sin aplicar" de "lo cambió el usuario".
     pub previous: Price,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reduction {
     pub remaining: Volume,
     pub previous: Volume,
@@ -312,7 +328,7 @@ pub struct Reduction {
 }
 
 /// Un cambio en curso, o a la espera de repetirse si `sent_at` está vacío.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub number: u64,
     pub sent_at: Option<u64>,
@@ -325,26 +341,26 @@ pub struct Request {
 }
 
 /// La posición no está en la foto, pero el historial aún no confirma el cierre.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Missing {
     pub since: Option<u64>,
     pub warned: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Closing {
     pub since: u64,
     pub warnings: u32,
     pub retry: Retry,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Retry {
     pub attempts: u32,
     pub next_at: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Reason {
     /// Ya estaba abierta al conectar o mientras la lista se sincronizaba.
     Settling,

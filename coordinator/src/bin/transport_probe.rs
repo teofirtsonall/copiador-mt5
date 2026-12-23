@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use coordinator::probe::{self, Percentiles, Result};
+use coordinator::Result;
+use coordinator::probe::{self, Percentiles};
 
 const PORT: u16 = 7801;
 const TARGET: Duration = Duration::from_millis(50);

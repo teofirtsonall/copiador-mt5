@@ -2,7 +2,6 @@
 //!
 //! Solo intercambia `ping N` y `pong N`. No existe ningún mensaje de órdenes.
 
-use std::error::Error;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -11,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
-pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
+use crate::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Percentiles {

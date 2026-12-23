@@ -2,13 +2,20 @@
 
 Reparte cada operación de una cuenta maestra de MetaTrader 5 a una única cuenta seguidora libre.
 
-**Estado:** las reglas (`core`) están hechas y probadas con un bróker simulado. Faltan el coordinador y el EA definitivo, así que todavía no copia operaciones.
+**Estado:** las reglas (`core`) y el coordinador están hechos y probados con terminales simuladas. Falta el EA definitivo, así que todavía no copia operaciones.
 
 ## Pruebas automáticas
 
     cargo test
 
 Para probar más secuencias aleatorias: `PROPTEST_CASES=5000 cargo test --release -p copier-core --test random`
+
+## Coordinador
+
+1. Copiar `config.example.toml` como `config.toml` y poner tus cuentas demo.
+2. `cargo run --release`
+
+Comandos en su consola: `estado`, `terminar <operación>` y `salir`. El registro queda en `%LOCALAPPDATA%\copiador-mt5\registro.sqlite`. Los mensajes con el EA están en `docs/protocolo.md`.
 
 ## Medir la conexión con MT5
 

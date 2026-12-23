@@ -3,9 +3,15 @@ name = "coordinator"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+default-run = "coordinator"
 
 [dependencies]
+copier-core = { version = "0.1.0", path = "../core" }
+getrandom = "0.4.4"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
 
 [dev-dependencies]
 tempfile = "3.27.0"
