@@ -15,4 +15,4 @@ Reparte cada operación de una cuenta maestra de MetaTrader 5 a una única cuent
 3. En esta carpeta: `cargo run --release --bin transport_probe`
 4. Arrastrar `TransportProbe` a un gráfico. No necesita permiso para operar.
 
-El programa muestra los tiempos y si el percentil 95 está dentro de 50 ms.
+El programa muestra los tiempos y si el percentil 95 está dentro de 50 ms. Guarda sus datos en `%LOCALAPPDATA%\copiador-mt5`, que debe estar en un SSD.

@@ -1,6 +1,7 @@
 //! Uso: cargo run --release --bin transport_probe -- [mensajes]
 
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -30,16 +31,21 @@ fn measure() -> Result<bool> {
     let (stream, _) = listener.accept()?;
     println!("EA conectado. Midiendo {messages} mensajes...");
 
-    // En la carpeta del proyecto, para medir el disco que usará el coordinador.
-    let db = std::env::current_dir()?.join("transport_probe.sqlite");
+    // La misma carpeta que usará el registro: la del usuario suele estar en el
+    // disco del sistema. En un disco mecánico cada escritura cuesta unos 24 ms.
+    let data = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("falta LOCALAPPDATA")?)
+        .join("copiador-mt5");
+    std::fs::create_dir_all(&data)?;
+    let db = data.join("transport_probe.sqlite");
+    println!("Registro en {}", db.display());
     let report = probe::run(stream, &db, messages, Duration::from_secs(5))?;
     print_row("Ida y vuelta", report.round_trip);
     print_row("Solo disco", report.disk);
 
     let ok = report.round_trip.p95 <= TARGET;
     println!(
-        "Percentil 95 {} el límite de {} ms: {}",
-        if ok { "dentro de" } else { "por encima de" },
+        "Percentil 95 {} límite de {} ms: {}",
+        if ok { "dentro del" } else { "por encima del" },
         TARGET.as_millis(),
         if ok { "se sigue con TCP" } else { "hay que revisar el transporte" },
     );
