@@ -1,0 +1,7 @@
+/target
+/config.toml
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.ex5
+*.log
