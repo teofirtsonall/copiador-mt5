@@ -3,3 +3,6 @@ name = "copier-core"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"

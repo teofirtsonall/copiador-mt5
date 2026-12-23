@@ -1,0 +1,554 @@
+//! Secuencias aleatorias repetibles contra un bróker simulado. En cada paso se
+//! comprueba lo que nunca puede pasar; al final, que no quede nada a medias.
+//!
+//! El bróker responde dentro de cinco minutos: más tarde es un riesgo aceptado.
+
+mod common;
+use std::collections::{BTreeMap, BTreeSet};
+
+use common::*;
+use copier_core::*;
+use proptest::prelude::*;
+
+const ACCOUNTS: [u64; 3] = [MASTER, A, B];
+const GLITCH_MS: u64 = 2_000;
+const EA_SETTLE_MS: u64 = 5_000;
+
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Open(u64),
+    Close(usize),
+    /// Deja este tanto por ciento.
+    Reduce(usize, u64),
+    Stop(usize, i64),
+    ManualOpen(u64),
+    ManualClose(u64),
+    ManualStop(u64, i64),
+    Wait(u64),
+    /// Cómo tratará el bróker las próximas peticiones de esa cuenta.
+    Fate(u64, Fate),
+    Connect(u64, bool),
+    Valid(u64, bool),
+    Mute(u64, bool),
+    StaleSnapshot(u64),
+    Restart,
+    /// El coordinador cae tras ejecutar tantas acciones del próximo suceso que tenga más.
+    CrashAfter(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Fate {
+    delay: u64,
+    answer: Answer,
+    /// La respuesta se pierde y el EA olvida la petición, pero el bróker la ejecuta.
+    lost: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Answer {
+    Fill,
+    HalfFill,
+    Reject,
+    Retry,
+}
+
+const GOOD: Fate = Fate { delay: 200, answer: Answer::Fill, lost: false };
+
+#[derive(Clone, Debug)]
+struct Pending {
+    at: u64,
+    order: Order,
+    /// Volumen que se cerrará: el bróker no sabe de valores finales.
+    amount: Volume,
+    fate: Fate,
+}
+
+struct Terminal {
+    connected: bool,
+    valid: bool,
+    muted: bool,
+    /// Desde cuándo se está sincronizando con el bróker.
+    synced_at: u64,
+    fate: Fate,
+    seq: u64,
+    positions: Vec<Position>,
+    history: Vec<History>,
+    pending: Vec<Pending>,
+    last: Option<Snapshot>,
+}
+
+struct Sim {
+    state: Option<State>,
+    disk: BTreeMap<TradeId, Trade>,
+    now: u64,
+    entropy: u64,
+    next_id: u64,
+    crash_after: Option<usize>,
+    terminals: BTreeMap<u64, Terminal>,
+    /// Aperturas ejecutadas de cada operación de la maestra.
+    fills: BTreeMap<u64, u32>,
+    /// Volumen de cada operación de la maestra al verse por primera vez, y de cada copia al abrirse.
+    initial: BTreeMap<u64, Volume>,
+    seen: BTreeSet<u64>,
+    /// Copias con un rechazo o un cambio manual: no tienen por qué igualar a la maestra.
+    disturbed: BTreeSet<u64>,
+    copied: usize,
+}
+
+impl Sim {
+    fn new() -> Sim {
+        let terminal = |a| {
+            let t = Terminal {
+                connected: false,
+                valid: true,
+                muted: false,
+                synced_at: 0,
+                fate: GOOD,
+                seq: 0,
+                positions: vec![],
+                history: vec![],
+                pending: vec![],
+                last: None,
+            };
+            (a, t)
+        };
+        let mut sim = Sim {
+            state: Some(State::new(Sim::config())),
+            disk: BTreeMap::new(),
+            now: 10_000,
+            entropy: 0,
+            next_id: 1_000,
+            crash_after: None,
+            terminals: ACCOUNTS.map(terminal).into(),
+            fills: BTreeMap::new(),
+            initial: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            disturbed: BTreeSet::new(),
+            copied: 0,
+        };
+        ACCOUNTS.iter().for_each(|&a| sim.connect(a));
+        sim.wait(6_000);
+        sim
+    }
+
+    fn config() -> Config {
+        config(vec![slave(A), slave(B)])
+    }
+
+    fn t(&mut self, account: u64) -> &mut Terminal {
+        self.terminals.get_mut(&account).unwrap()
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn connect(&mut self, account: u64) {
+        let t = self.t(account);
+        t.connected = true;
+        t.seq = 0;
+        t.last = None;
+        self.input(Input::Connected { account });
+        self.input(Input::Symbols { account, specs: BTreeMap::from([(GOLD.into(), spec())]) });
+    }
+
+    fn restart(&mut self) {
+        let saved = self.disk.values().cloned().collect();
+        self.state = Some(State::restore(Sim::config(), saved, self.now).unwrap());
+        for account in ACCOUNTS {
+            if self.t(account).connected {
+                self.connect(account);
+            }
+        }
+    }
+
+    fn input(&mut self, input: Input) {
+        self.entropy += 1;
+        let event = Event { now: self.now, entropy: self.entropy, input };
+        let (state, mut actions) = step(self.state.take().unwrap(), event);
+        self.state = Some(state);
+        let crash = self.crash_after.filter(|&n| actions.len() > n);
+        actions.truncate(crash.unwrap_or(actions.len()));
+        for action in actions {
+            match action {
+                Action::Save(trade) => {
+                    self.disk.insert(trade.id, trade);
+                }
+                Action::Send { account, order } => self.send(account, order),
+                Action::Notify(_) => {}
+            }
+        }
+        if crash.is_some() {
+            self.crash_after = None;
+            self.restart();
+        }
+    }
+
+    /// Reglas sobre lo que ordena el coordinador, y después el EA.
+    fn send(&mut self, account: u64, order: Order) {
+        let copy_of = |t: &&Trade| t.copy.as_ref().is_some_and(|c| c.magic == order.magic);
+        let trade = self.disk.values().find(copy_of).expect("se envió sin guardar").clone();
+        assert!(trade.copy.as_ref().unwrap().request >= order.request, "petición sin guardar");
+        let (now, broker) = (self.now, BROKER + self.now as i64);
+        let master = self.t(MASTER).positions.iter().find(|p| p.id == trade.id.position).cloned();
+        match &order.command {
+            Command::Open(_) => {
+                if let Some(master) = master {
+                    assert!(broker - master.opened_at <= 3_000, "apertura tardía");
+                }
+            }
+            Command::Close { .. } => {
+                assert!(trade.state.is_final() || master.is_none(), "cierre sin confirmar");
+            }
+            Command::Change { .. } | Command::Reduce { .. } => {}
+        }
+
+        let t = self.t(account);
+        if !t.connected {
+            return;
+        }
+        let settled = t.valid && now >= t.synced_at + EA_SETTLE_MS;
+        let busy = t.pending.iter().any(|p| !p.fate.lost && !matches!(p.order.command, Command::Close { .. } | Command::Change { .. }));
+        let mut amount = Volume(0);
+        let accepted = match &order.command {
+            Command::Open(open) => {
+                let used = t.history.iter().any(|h| h.magic == order.magic);
+                settled && !busy && !used && t.positions.is_empty() && now <= open.expires_at
+            }
+            Command::Close { position } | Command::Change { position, .. } | Command::Reduce { position, .. } => {
+                let found = t.positions.iter().find(|p| p.id == *position);
+                if let Some(p) = found {
+                    assert_eq!(p.magic, order.magic, "se tocó una posición ajena");
+                    if let Command::Reduce { remaining, .. } = order.command {
+                        amount = Volume(p.volume.0.saturating_sub(remaining.0));
+                    }
+                }
+                let reduce = matches!(order.command, Command::Reduce { .. });
+                found.is_some() && t.valid && !(reduce && (busy || amount.0 == 0))
+            }
+        };
+        if accepted {
+            let fate = t.fate;
+            t.pending.push(Pending { at: now + fate.delay, order, amount, fate });
+        } else {
+            self.disturbed.insert(order.magic);
+            self.input(Input::Result { account, magic: order.magic, request: order.request, outcome: Outcome::NotSent });
+        }
+    }
+
+    fn execute(&mut self, account: u64, pending: Pending) {
+        let Pending { order, amount, fate, .. } = pending;
+        let outcome = match fate.answer {
+            Answer::Reject => Outcome::Rejected,
+            Answer::Retry => Outcome::Retryable,
+            Answer::Fill | Answer::HalfFill => Outcome::Done,
+        };
+        let half = fate.answer == Answer::HalfFill;
+        let part = |v: Volume| if half { Volume((v.0 / 2 / lots(0.01).0).max(1) * lots(0.01).0) } else { v };
+        if outcome == Outcome::Done {
+            match order.command {
+                Command::Open(open) => {
+                    let (id, opened_at) = (self.id(), BROKER + self.now as i64);
+                    let volume = part(open.volume);
+                    let owner = self.disk.values().find(|t| t.copy.as_ref().is_some_and(|c| c.magic == order.magic));
+                    let master = owner.unwrap().id.position;
+                    *self.fills.entry(master).or_default() += 1;
+                    assert!(self.fills[&master] == 1, "dos copias de la misma operación");
+                    assert!(volume <= self.initial[&master], "más volumen del debido");
+                    self.initial.insert(id, volume);
+                    self.copied += 1;
+                    let position = Position {
+                        id,
+                        magic: order.magic,
+                        symbol: open.symbol,
+                        side: open.side,
+                        volume,
+                        open_price: open.reference,
+                        sl: open.sl,
+                        tp: open.tp,
+                        opened_at,
+                    };
+                    self.open(account, position);
+                }
+                Command::Close { position } => self.close(account, position, Volume(u64::MAX)),
+                Command::Reduce { position, .. } => self.close(account, position, part(amount)),
+                Command::Change { position, sl, tp } => {
+                    if let Some(p) = self.t(account).positions.iter_mut().find(|p| p.id == position) {
+                        p.sl = sl.unwrap_or(p.sl);
+                        p.tp = tp.unwrap_or(p.tp);
+                    }
+                }
+            }
+        } else {
+            self.disturbed.insert(order.magic);
+        }
+        if !fate.lost && self.t(account).connected {
+            self.input(Input::Result { account, magic: order.magic, request: order.request, outcome });
+        }
+    }
+
+    fn open(&mut self, account: u64, p: Position) {
+        let history = History { position: p.id, magic: p.magic, volume_in: p.volume, volume_out: Volume(0) };
+        let t = self.t(account);
+        t.positions.push(p);
+        t.history.push(history);
+    }
+
+    fn close(&mut self, account: u64, id: u64, amount: Volume) {
+        let t = self.t(account);
+        let Some(p) = t.positions.iter_mut().find(|p| p.id == id) else { return };
+        let amount = amount.min(p.volume);
+        p.volume.0 -= amount.0;
+        t.history.iter_mut().find(|h| h.position == id).unwrap().volume_out.0 += amount.0;
+        t.positions.retain(|p| p.volume.0 > 0);
+    }
+
+    fn snapshot(&mut self, account: u64) {
+        let tracked = self.state.as_ref().unwrap().tracked(account);
+        let (now, server_time) = (self.now, BROKER + self.now as i64);
+        let t = self.t(account);
+        if !t.connected || t.muted {
+            return;
+        }
+        t.seq += 1;
+        // Al reconectar con el bróker, MT5 puede dar por buena una lista vacía.
+        let complete = t.valid && now >= t.synced_at + GLITCH_MS;
+        let wanted = |h: &&History| {
+            tracked.iter().any(|track| match track {
+                Track::Position(id) => h.position == *id,
+                Track::Magic { magic, .. } => h.magic == *magic,
+            })
+        };
+        let known = |p: &&Pending| !p.fate.lost && matches!(p.order.command, Command::Open(_) | Command::Reduce { .. });
+        let snapshot = Snapshot {
+            seq: t.seq,
+            valid: t.valid,
+            trading_allowed: true,
+            server_time,
+            balance: 100_000,
+            positions: if complete { t.positions.clone() } else { vec![] },
+            pending_orders: 0,
+            in_flight: t.pending.iter().filter(known).map(|p| p.order.magic).collect(),
+            history: if complete { t.history.iter().filter(wanted).cloned().collect() } else { vec![] },
+        };
+        t.last = Some(snapshot.clone());
+        if account == MASTER {
+            for p in &snapshot.positions {
+                if self.seen.insert(p.id) {
+                    self.initial.insert(p.id, p.volume);
+                }
+            }
+        }
+        self.input(Input::Snapshot { account, snapshot });
+    }
+
+    fn wait(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while self.now < end {
+            self.now = (self.now + if ms > 300_000 { 1_000 } else { 250 }).min(end);
+            for account in ACCOUNTS {
+                let now = self.now;
+                let t = self.t(account);
+                let (due, later) = std::mem::take(&mut t.pending).into_iter().partition(|p| p.at <= now);
+                t.pending = later;
+                let due: Vec<Pending> = due;
+                due.into_iter().for_each(|p| self.execute(account, p));
+                self.snapshot(account);
+            }
+            self.input(Input::Tick);
+            self.check();
+        }
+    }
+
+    fn check(&self) {
+        let master = &self.terminals[&MASTER].positions;
+        for account in [A, B] {
+            let copies: Vec<_> = self.terminals[&account].positions.iter().filter(|p| p.magic != 0).collect();
+            assert!(copies.len() <= 1, "dos posiciones del sistema en {account}");
+            for copy in copies {
+                let trade = self.disk.values().find(|t| t.copy.as_ref().is_some_and(|c| c.magic == copy.magic)).unwrap();
+                if trade.state.is_final() {
+                    continue;
+                }
+                if let Some(source) = master.iter().find(|p| p.id == trade.id.position) {
+                    assert!(copy.volume >= self.expected(copy, source), "se recortó de más");
+                }
+            }
+        }
+    }
+
+    /// Parte proporcional a lo que le queda a la maestra, en pasos enteros.
+    fn expected(&self, copy: &Position, source: &Position) -> Volume {
+        let step = lots(0.01).0;
+        let steps = |v: Volume| v.0 / step;
+        let share = steps(self.initial[&copy.id]) * steps(source.volume) / steps(self.initial[&source.id]);
+        Volume(share.max(1) * step)
+    }
+
+    fn apply(&mut self, op: Op) {
+        let pick = |list: &Vec<Position>, i: usize| (!list.is_empty()).then(|| list[i % list.len()].id);
+        let now = self.now;
+        match op {
+            Op::Open(steps) => {
+                let volume = Volume(steps * lots(0.01).0);
+                let id = self.id();
+                self.initial.insert(id, volume);
+                let p = self.new_position(id, volume);
+                self.open(MASTER, p);
+            }
+            Op::Close(i) => {
+                if let Some(id) = pick(&self.t(MASTER).positions, i) {
+                    self.close(MASTER, id, Volume(u64::MAX));
+                }
+            }
+            Op::Reduce(i, percent) => {
+                if let Some(id) = pick(&self.t(MASTER).positions, i) {
+                    let p = self.t(MASTER).positions.iter().find(|p| p.id == id).unwrap();
+                    let step = lots(0.01).0;
+                    let keep = (p.volume.0 / step * percent / 100).max(1) * step;
+                    let amount = Volume(p.volume.0 - keep);
+                    self.close(MASTER, id, amount);
+                }
+            }
+            Op::Stop(i, sl) => {
+                let list = &mut self.t(MASTER).positions;
+                if !list.is_empty() {
+                    let i = i % list.len();
+                    list[i].sl = price(3500.0 + sl as f64);
+                }
+            }
+            Op::ManualOpen(account) => {
+                let id = self.id();
+                let p = self.new_position(id, lots(0.05));
+                self.open(account, p);
+            }
+            Op::ManualClose(account) => {
+                if let Some(id) = pick(&self.t(account).positions, 0) {
+                    self.close(account, id, Volume(u64::MAX));
+                }
+            }
+            Op::ManualStop(account, sl) => {
+                if let Some(p) = self.t(account).positions.first_mut() {
+                    p.sl = price(3400.0 + sl as f64);
+                    let magic = p.magic;
+                    self.disturbed.insert(magic);
+                }
+            }
+            Op::Wait(ms) => self.wait(ms),
+            Op::Fate(account, fate) => self.t(account).fate = fate,
+            Op::Connect(account, true) if !self.t(account).connected => self.connect(account),
+            Op::Connect(account, false) if self.t(account).connected => {
+                self.t(account).connected = false;
+                self.input(Input::Disconnected { account });
+            }
+            Op::Connect(..) => {}
+            Op::Valid(account, valid) => {
+                let t = self.t(account);
+                if valid && !t.valid {
+                    t.synced_at = now;
+                }
+                t.valid = valid;
+            }
+            Op::Mute(account, muted) => self.t(account).muted = muted,
+            Op::StaleSnapshot(account) => {
+                if let Some(snapshot) = self.t(account).last.clone().filter(|_| self.terminals[&account].connected) {
+                    self.input(Input::Snapshot { account, snapshot });
+                }
+            }
+            Op::Restart => self.restart(),
+            Op::CrashAfter(n) => self.crash_after = Some(n),
+        }
+    }
+
+    fn new_position(&self, id: u64, volume: Volume) -> Position {
+        Position {
+            id,
+            magic: 0,
+            symbol: GOLD.into(),
+            side: Side::Buy,
+            volume,
+            open_price: price(3600.0),
+            sl: price(3590.0),
+            tp: price(3620.0),
+            opened_at: BROKER + self.now as i64,
+        }
+    }
+
+    /// Todo vuelve a funcionar: no debe quedar nada huérfano, distinto ni bloqueado.
+    fn settle(&mut self) {
+        self.crash_after = None;
+        for account in ACCOUNTS {
+            self.apply(Op::Fate(account, GOOD));
+            self.apply(Op::Connect(account, true));
+            self.apply(Op::Valid(account, true));
+            self.apply(Op::Mute(account, false));
+        }
+        self.wait(700_000);
+        let master = self.t(MASTER).positions.clone();
+        for account in [A, B] {
+            for copy in self.t(account).positions.clone().iter().filter(|p| p.magic != 0) {
+                let trade = self.disk.values().find(|t| t.copy.as_ref().is_some_and(|c| c.magic == copy.magic)).unwrap();
+                let source = master.iter().find(|p| p.id == trade.id.position);
+                let source = source.unwrap_or_else(|| panic!("copia huérfana: {trade:?}"));
+                assert_eq!(trade.state, TradeState::Open);
+                if !self.disturbed.contains(&copy.magic) {
+                    assert_eq!((copy.sl, copy.tp), (source.sl, source.tp), "SL o TP sin copiar: {trade:?}");
+                    assert_eq!(copy.volume, self.expected(copy, source), "recorte sin aplicar: {trade:?}");
+                }
+            }
+        }
+        while !self.t(MASTER).positions.is_empty() {
+            self.apply(Op::Close(0));
+        }
+        for account in [A, B] {
+            let manual: Vec<u64> = self.t(account).positions.iter().filter(|p| p.magic == 0).map(|p| p.id).collect();
+            manual.into_iter().for_each(|id| self.close(account, id, Volume(u64::MAX)));
+        }
+        self.wait(20_000);
+        assert!(self.disk.values().all(|t| t.state.is_final()), "operación bloqueada");
+        let before = self.copied;
+        self.apply(Op::Open(10));
+        self.wait(2_000);
+        assert_eq!(self.copied, before + 1, "ninguna cuenta quedó libre");
+    }
+}
+
+fn ops() -> impl Strategy<Value = Vec<Op>> {
+    let account = prop::sample::select(ACCOUNTS.to_vec());
+    let slave = prop::sample::select(vec![A, B]);
+    let answer = prop::sample::select(vec![Answer::Fill, Answer::Fill, Answer::HalfFill, Answer::Reject, Answer::Retry]);
+    let delay = prop_oneof![3 => 0..1_000u64, 1 => 1_000..60_000u64];
+    let fate = (delay, answer, any::<bool>()).prop_map(|(delay, answer, lost)| Fate { delay, answer, lost });
+    let op = prop_oneof![
+        8 => (1..100u64).prop_map(Op::Open),
+        4 => any::<usize>().prop_map(Op::Close),
+        5 => (any::<usize>(), 1..100u64).prop_map(|(i, p)| Op::Reduce(i, p)),
+        5 => (any::<usize>(), 0..90i64).prop_map(|(i, p)| Op::Stop(i, p)),
+        1 => slave.clone().prop_map(Op::ManualOpen),
+        2 => slave.clone().prop_map(Op::ManualClose),
+        1 => (slave.clone(), 0..90i64).prop_map(|(a, p)| Op::ManualStop(a, p)),
+        12 => (50..2_500u64).prop_map(Op::Wait),
+        3 => (5_000..40_000u64).prop_map(Op::Wait),
+        1 => Just(Op::Wait(310_000)),
+        5 => (slave, fate).prop_map(|(a, f)| Op::Fate(a, f)),
+        3 => (account.clone(), any::<bool>()).prop_map(|(a, on)| Op::Connect(a, on)),
+        3 => (account.clone(), any::<bool>()).prop_map(|(a, on)| Op::Valid(a, on)),
+        2 => (account.clone(), any::<bool>()).prop_map(|(a, on)| Op::Mute(a, on)),
+        1 => account.prop_map(Op::StaleSnapshot),
+        2 => Just(Op::Restart),
+        2 => (0..4usize).prop_map(Op::CrashAfter),
+    ];
+    prop::collection::vec(op, 1..60)
+}
+
+proptest! {
+    #[test]
+    fn nothing_forbidden_ever_happens(ops in ops()) {
+        let mut sim = Sim::new();
+        for op in ops {
+            sim.apply(op);
+        }
+        sim.settle();
+    }
+}

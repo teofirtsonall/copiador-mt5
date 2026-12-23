@@ -1,0 +1,409 @@
+use std::collections::BTreeMap;
+
+/// Partes por unidad de [`Volume`], [`Price`] y factores: MT5 usa hasta 8 decimales.
+pub const UNIT: u64 = 100_000_000;
+
+/// Lotes en partes de 1e-8, para calcular sin errores de decimales.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Volume(pub u64);
+
+/// Precio en partes de 1e-8. En SL y TP, cero significa "sin valor", como en MT5.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Price(pub i64);
+
+impl Volume {
+    pub fn lots(lots: f64) -> Self {
+        Volume((lots * UNIT as f64).round() as u64)
+    }
+
+    /// `self × part / whole`; cero si `whole` es cero.
+    pub(crate) fn scaled(self, part: u64, whole: u64) -> Self {
+        let product = u128::from(self.0) * u128::from(part);
+        Volume(u64::try_from(product.checked_div(whole.into()).unwrap_or(0)).unwrap_or(u64::MAX))
+    }
+
+    pub(crate) fn floor_to(self, step: Volume) -> Self {
+        Volume(self.0 - self.0 % step.0)
+    }
+}
+
+impl Price {
+    pub fn new(price: f64) -> Self {
+        Price((price * UNIT as f64).round() as i64)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Buy,
+    Sell,
+}
+
+// --- Configuración ---
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub master: u64,
+    pub slaves: Vec<SlaveConfig>,
+    /// Símbolos que se copian, con el nombre de la maestra, y su desviación máxima.
+    pub symbols: BTreeMap<String, Price>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlaveConfig {
+    pub account: u64,
+    pub lot: LotMode,
+    /// Nombre en la maestra -> nombre en la seguidora, solo si cambia.
+    pub symbols: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LotMode {
+    Same,
+    /// Factor en partes de [`UNIT`].
+    Multiplier(u64),
+    /// Según el saldo de la seguidora respecto al de la maestra.
+    Proportional,
+}
+
+// --- Entradas ---
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    /// Contador monótono de Windows, en milisegundos.
+    pub now: u64,
+    /// Número aleatorio nuevo en cada suceso; de él salen los `magic`.
+    pub entropy: u64,
+    pub input: Input,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Input {
+    Tick,
+    Connected { account: u64 },
+    Disconnected { account: u64 },
+    Symbols { account: u64, specs: BTreeMap<String, SymbolSpec> },
+    Snapshot { account: u64, snapshot: Snapshot },
+    /// Lo que respondió el EA a una orden.
+    Result { account: u64, magic: u64, request: u64, outcome: Outcome },
+    /// El usuario da por terminada una operación bloqueada.
+    Finish { trade: TradeId },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Done,
+    /// Rechazo definitivo: repetir no serviría.
+    Rejected,
+    /// Rechazo que puede no repetirse, como un cambio de precio.
+    Retryable,
+    /// El EA no llegó a enviarla al bróker.
+    NotSent,
+    /// Pudo ejecutarse o no.
+    Ambiguous,
+}
+
+impl Outcome {
+    /// Clasifica un código de respuesta de MT5. Lo que no se conoce es dudoso.
+    pub fn from_retcode(code: u32) -> Outcome {
+        match code {
+            10009 | 10010 => Outcome::Done,
+            10004 | 10020 | 10021 | 10024 | 10028 | 10029 => Outcome::Retryable,
+            10006 | 10007 | 10013..=10019 | 10022 | 10025..=10027 | 10030 | 10032..=10036 | 10038 | 10040 | 10042..=10046 => {
+                Outcome::Rejected
+            }
+            _ => Outcome::Ambiguous,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolSpec {
+    pub min: Volume,
+    pub max: Volume,
+    pub step: Volume,
+    pub contract_size: u64,
+    pub fok: bool,
+    pub ioc: bool,
+}
+
+/// Estado completo de una terminal en un instante.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub seq: u64,
+    /// Cuenta esperada, terminal conectada al bróker e historial legible.
+    pub valid: bool,
+    pub trading_allowed: bool,
+    /// Hora del último precio recibido del bróker (`TimeCurrent`), en milisegundos.
+    pub server_time: i64,
+    /// Saldo en céntimos.
+    pub balance: i64,
+    pub positions: Vec<Position>,
+    pub pending_orders: u32,
+    /// `magic` de las aperturas y recortes enviados al bróker sin resultado final.
+    pub in_flight: Vec<u64>,
+    /// Historial de las posiciones que pidió el coordinador.
+    pub history: Vec<History>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub id: u64,
+    pub magic: u64,
+    pub symbol: String,
+    pub side: Side,
+    pub volume: Volume,
+    pub open_price: Price,
+    pub sl: Price,
+    pub tp: Price,
+    pub opened_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct History {
+    pub position: u64,
+    /// `magic` de la operación de apertura.
+    pub magic: u64,
+    pub volume_in: Volume,
+    pub volume_out: Volume,
+}
+
+// --- Operaciones ---
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TradeId {
+    pub master: u64,
+    pub position: u64,
+}
+
+/// Una operación de la maestra. Se guarda entera en cada cambio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trade {
+    pub id: TradeId,
+    pub state: TradeState,
+    pub reason: Option<Reason>,
+    pub copy: Option<Copy>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TradeState {
+    Ignored,
+    Discarded,
+    Sent,
+    /// Pudo abrirse o no; la cuenta sigue reservada.
+    Unknown,
+    Open,
+    Closing,
+    Closed,
+    Rejected,
+}
+
+impl TradeState {
+    pub fn is_final(self) -> bool {
+        !matches!(self, TradeState::Sent | TradeState::Unknown | TradeState::Open | TradeState::Closing)
+    }
+}
+
+/// La parte de una operación que existe solo si se asignó a una seguidora.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copy {
+    pub slave: u64,
+    pub symbol: String,
+    pub magic: u64,
+    /// Número de orden de la asignación; decide a quién le toca después.
+    pub turn: u64,
+    pub requested: Volume,
+    /// Hora del servidor de la seguidora al crearla: desde ahí se busca en su historial.
+    pub created_at: i64,
+    pub expires_at: u64,
+    /// Última petición numerada; una respuesta a otra anterior no cuenta.
+    pub request: u64,
+    /// El bróker confirmó la apertura, aunque la posición aún no se vea.
+    pub confirmed: bool,
+    pub position: Option<u64>,
+    /// Volumen ejecutado al abrir, que puede ser menor que el pedido.
+    pub initial: Volume,
+    /// Desde cuándo no hay rastro de una apertura dudosa.
+    pub untraced_since: Option<u64>,
+    /// Mayor volumen visto en la maestra: los recortes se calculan sobre él.
+    pub master_peak: Volume,
+    /// Último SL y TP de la maestra ya procesados.
+    pub seen_sl: Price,
+    pub seen_tp: Price,
+    pub stops: Option<StopsChange>,
+    /// Valores repetidos por falta de respuesta: si aparecen más tarde, no los puso el usuario.
+    pub late_sl: Vec<Price>,
+    pub late_tp: Vec<Price>,
+    pub reduction: Option<Reduction>,
+    /// Volumen que se aplazó o se rechazó; no se vuelve a pedir el mismo.
+    pub settled_volume: Option<Volume>,
+    pub missing_in_slave: Missing,
+    pub missing_in_master: Missing,
+    pub closing: Option<Closing>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StopsChange {
+    pub sl: Option<FieldChange>,
+    pub tp: Option<FieldChange>,
+    pub request: Request,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldChange {
+    pub target: Price,
+    /// Valor de la copia antes de enviar: distingue "sin aplicar" de "lo cambió el usuario".
+    pub previous: Price,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reduction {
+    pub remaining: Volume,
+    pub previous: Volume,
+    pub request: Request,
+}
+
+/// Un cambio en curso, o a la espera de repetirse si `sent_at` está vacío.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    pub number: u64,
+    pub sent_at: Option<u64>,
+    /// El bróker lo confirmó, aunque la foto aún no lo refleje.
+    pub done: bool,
+    pub repeats: u32,
+    pub next_at: u64,
+}
+
+/// La posición no está en la foto, pero el historial aún no confirma el cierre.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Missing {
+    pub since: Option<u64>,
+    pub warned: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Closing {
+    pub since: u64,
+    pub warnings: u32,
+    pub retry: Retry,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Retry {
+    pub attempts: u32,
+    pub next_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// Ya estaba abierta al conectar o mientras la lista se sincronizaba.
+    Settling,
+    /// Apareció tras un hueco sin fotos.
+    Gap,
+    /// Se abrió hace demasiado.
+    Late,
+    /// Su hora es posterior a la del último precio.
+    StaleClock,
+    SymbolNotConfigured,
+    MissingSpec,
+    ContractSize,
+    FillingMode,
+    BelowMinimum,
+    AboveMaximum,
+    NoFreeSlave,
+    /// La rechazó el bróker.
+    Broker,
+    /// La rechazó el EA: caducada, precio peor que el máximo o cuenta ocupada.
+    NotSent,
+    /// Cinco minutos sin rastro en la cuenta.
+    NoTrace,
+    ClosedByMaster,
+    ClosedInSlave,
+    FinishedByUser,
+}
+
+// --- Acciones ---
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Debe estar en disco antes de ejecutar las acciones siguientes.
+    Save(Trade),
+    Send { account: u64, order: Order },
+    Notify(Notice),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Order {
+    pub magic: u64,
+    pub request: u64,
+    pub command: Command,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Open(Open),
+    /// Cierre total; repetirlo no tiene peligro.
+    Close { position: u64 },
+    /// Valores finales; un campo ausente no se toca.
+    Change { position: u64, sl: Option<Price>, tp: Option<Price> },
+    /// Cierre parcial hasta dejar este volumen.
+    Reduce { position: u64, remaining: Volume },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    pub symbol: String,
+    pub side: Side,
+    pub volume: Volume,
+    pub sl: Price,
+    pub tp: Price,
+    /// Precio de la maestra y cuánto puede empeorar.
+    pub reference: Price,
+    pub max_deviation: Price,
+    pub filling: Filling,
+    pub expires_at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filling {
+    FillOrKill,
+    ImmediateOrCancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    NotCopied { trade: TradeId, reason: Reason },
+    Rejected { trade: TradeId, reason: Reason },
+    Unresolved { trade: TradeId },
+    /// Falta la posición en esa cuenta, pero el historial no confirma el cierre.
+    CloseUnconfirmed { trade: TradeId, account: u64 },
+    StillClosing { trade: TradeId },
+    /// No se pudo cambiar el SL o TP; la copia conserva el que tenía.
+    StopsRejected { trade: TradeId },
+    /// No se pudo recortar; la copia conserva su volumen.
+    ReductionRejected { trade: TradeId },
+    /// Falta por cerrar menos del mínimo del bróker; lo absorbe el siguiente recorte.
+    ReductionDeferred { trade: TradeId },
+    /// La maestra aumentó el volumen; la copia no lo sigue.
+    MasterGrew { trade: TradeId },
+    /// Apareció la copia de una operación ya terminada; se cierra.
+    LateCopy { trade: TradeId },
+    /// Una posición que no abrió el sistema ocupa la cuenta.
+    ForeignPosition { account: u64, position: u64 },
+    TerminalDown { account: u64 },
+    TerminalUp { account: u64 },
+}
+
+/// Qué debe buscar un EA en su historial e incluir en sus fotos.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Track {
+    Position(u64),
+    /// Aún no se conoce la posición: buscar la apertura con este `magic`.
+    Magic { magic: u64, since: i64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestoreError {
+    /// La cuenta ya no está en la configuración, pero tiene una operación sin terminar.
+    AccountRemoved { trade: TradeId, account: u64 },
+}
