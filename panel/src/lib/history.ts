@@ -1,4 +1,4 @@
-import type { Operation, OperationSide, PanelState } from "@/lib/types";
+import type { Copy, Operation, OperationSide, PanelState } from "@/lib/types";
 
 import { openIn } from "./live";
 import { copyPosition, foreign } from "./operar";
@@ -195,9 +195,12 @@ export function withState(ops: Operation[], state: PanelState, from: number, gon
   return list.sort((a, b) => b.opened_at - a.opened_at);
 }
 
-/** Cambia cuando se abre o se cierra algo en una cuenta, cambia una copia o se guardan resultados: hay que volver a preguntar. */
+/** De una copia, lo que cambia el historial. Un SL que se mueve sin parar aplazaría la consulta una y otra vez. */
+const settled = ({ status }: Copy) => (status === "unconfirmed" || status === "not_copied" ? status : "");
+
+/** Cambia cuando se abre o se cierra algo en una cuenta, se resuelve una copia o se guardan resultados: hay que volver a preguntar. */
 export const signature = (state: PanelState): string =>
-  JSON.stringify([state.results, state.accounts.map((a) => [a.account, a.positions.map((p) => p.id)]), state.copies.map((c) => [c.master, c.account, c.position, c.status])]);
+  JSON.stringify([state.results, state.accounts.map((a) => [a.account, a.positions.map((p) => p.id)]), state.copies.map((c) => [c.master, c.account, c.position, settled(c)])]);
 
 // --- Motivos ---
 

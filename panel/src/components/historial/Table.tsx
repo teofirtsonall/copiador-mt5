@@ -39,16 +39,21 @@ export function Result({ cells, now }: { cells: Cell[]; now: Date }) {
   );
 }
 
-function copied(op: OperationView): { text: string; warn: boolean } {
+/** `more` va en otra línea si no cabe en la misma. */
+function copied(op: OperationView): { text: string; more?: string; warn: boolean } {
   if (op.kind === "foreign") return { text: "Abierta a mano", warn: false };
   const copies = op.sides.filter((s) => s.account !== op.account);
-  const done = copies.filter((s) => s.status !== "not_copied");
-  const doubt = copies.filter((s) => s.status === "unconfirmed" || (s.status === "open" && s.position === null)).length;
+  const missed = copies.filter((s) => s.status === "not_copied").length;
+  // Con su posición conocida se copió seguro: la duda es si sigue abierta, y eso va en su columna.
+  const doubt = copies.filter((s) => s.position === null && (s.status === "unconfirmed" || s.status === "open")).length;
+  const count = `En ${copies.length - missed - doubt} de ${copies.length}`;
   if (!copies.length) return { text: "–", warn: false };
-  if (!done.length) return { text: "No copiada", warn: true };
-  if (doubt) return { text: doubt < copies.length ? `${doubt} sin confirmar` : "Sin confirmar", warn: true };
-  if (done.length === copies.length && op.sides.every((s) => s.status === "open")) return { text: "Abierta", warn: false };
-  return { text: `En ${done.length} de ${copies.length}`, warn: done.length < copies.length };
+  if (missed === copies.length) return { text: "No copiada", warn: true };
+  if (doubt === copies.length) return { text: "Sin confirmar", warn: true };
+  const unsure = `${doubt} sin confirmar`;
+  if (doubt) return missed ? { text: `${count}, `, more: unsure, warn: true } : { text: unsure, warn: true };
+  if (op.sides.every((s) => s.status === "open")) return { text: "Abierta", warn: false };
+  return { text: count, warn: missed > 0 };
 }
 
 export function Table({ rows, now, groups, message, selected, onSelect }: Props) {
@@ -71,7 +76,7 @@ export function Table({ rows, now, groups, message, selected, onSelect }: Props)
                     <button aria-pressed={op === selected} onClick={() => onSelect(op)}>{dayName(dayOf(op.opened_at), now)}, {hour(op.opened_at)}</button>
                   </td>
                   <td>{operationName(op)}</td>
-                  <td className={copy.warn ? "wa" : "mu"}>{copy.text}</td>
+                  <td className={copy.warn ? "wa" : "mu"}>{copy.text}<wbr />{copy.more}</td>
                   {groups.map((g) => <td key={g.accounts[0]} className="r"><Result now={now} cells={g.accounts.flatMap((a) => cells[a] ?? [])} /></td>)}
                 </tr>
               );

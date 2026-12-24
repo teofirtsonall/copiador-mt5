@@ -152,6 +152,7 @@ td button:focus-visible::after { outline: 2px solid var(--ac); outline-offset: -
 .tb thead th { position: sticky; top: 0; z-index: 1; height: 38px; background: var(--cb); }
 .tb :is(td, th) { padding: 0 12px; }
 .tb td { height: 37px; }
+.tb .wa { line-height: 1.2; }
 .tb.long :is(td, th) { padding: 0 6px 0 12px; }
 .tb.long .r { padding: 0 12px 0 0; }
 .tb th.r { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }

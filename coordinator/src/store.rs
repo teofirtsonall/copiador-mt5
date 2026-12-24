@@ -256,25 +256,27 @@ fn name<T: Serialize>(value: &T) -> Result<String> {
 fn convert(db: &Connection, path: &Path, version: i64, changes: &str) -> Result<()> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let backup = path.with_file_name(format!("{stem}-v{version}.sqlite"));
-    let intact = format!("El registro sigue intacto en {}", path.display());
+    let unchanged = format!("No se ha cambiado nada en {}", path.display());
     let steps = format!("de la versión {version} a la {SCHEMA_VERSION}");
-    back_up(db, &backup).map_err(|e| {
-        format!("no se pudo copiar el registro antes de convertirlo {steps}: {e}. {intact}. La copia iba a ser {}", backup.display())
+    let new = back_up(db, &backup).map_err(|e| {
+        format!("no se pudo copiar el registro antes de convertirlo {steps}: {e}. {unchanged}. La copia iba a ser {}", backup.display())
     })?;
     db.execute_batch(&format!("BEGIN; {changes} COMMIT;")).map_err(|e| {
         let why = match e {
             rusqlite::Error::SqlInputError { msg, .. } => msg, // sin las instrucciones enteras
             other => other.to_string(),
         };
-        format!("no se pudo convertir el registro {steps}: {why}. {intact}, y hay una copia en {}", backup.display()).into()
+        let age = if new { "" } else { ", de un intento anterior: puede no tener lo último" };
+        format!("no se pudo convertir el registro {steps}: {why}. {unchanged}, y hay una copia en {}{age}", backup.display()).into()
     })
 }
 
 /// Deja `registro-v2.sqlite` junto al registro, si no existe. Solo recibe ese nombre
 /// cuando está completa y en disco: a medias, impediría hacer otra.
-fn back_up(db: &Connection, backup: &Path) -> Result<()> {
+/// Falso si ya estaba.
+fn back_up(db: &Connection, backup: &Path) -> Result<bool> {
     if backup.try_exists()? {
-        return Ok(());
+        return Ok(false);
     }
     let unfinished = backup.with_extension("sqlite.nuevo");
     if unfinished.try_exists()? {
@@ -282,5 +284,6 @@ fn back_up(db: &Connection, backup: &Path) -> Result<()> {
     }
     db.execute("VACUUM INTO ?1", [unfinished.to_str().ok_or("la ruta no es texto válido")?])?;
     std::fs::OpenOptions::new().write(true).open(&unfinished)?.sync_all()?;
-    Ok(std::fs::rename(&unfinished, backup)?)
+    std::fs::rename(&unfinished, backup)?;
+    Ok(true)
 }

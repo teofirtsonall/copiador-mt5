@@ -233,10 +233,10 @@ test("sin dato", async ({ page, office }) => {
   await expect(page.locator(".tip")).toHaveText("Mié 23Maestra+7,00Seguidora 1Sin datoSeguidora 2+3,00");
   await expect(detail(page)).toContainText("Falta el resultado de Seguidora 1 en el historial de MT5. No suma.");
   await photo(page, "sin-dato", false);
-  // A una cuenta caída o sin recuperar aún no se le ha preguntado: no se dice que MT5 no lo tenga.
+  // De una cuenta caída o sin recuperar no se dice que MT5 no lo tenga, ni que se le vaya a pedir.
   const waiting = (change: object) => office.fake.stored({ accounts: scene().accounts.map((a, i) => (i === 1 ? { ...a, ...change } : a)) });
   waiting({ up: false });
-  await expect(detail(page)).toContainText("Falta el resultado de Seguidora 1. Se pedirá a MT5 cuando se conecte.");
+  await expect(detail(page)).toContainText("Falta el resultado de Seguidora 1, que está desconectada.");
   await expect(detail(page)).not.toContainText("en el historial de MT5");
   await photo(page, "resultado-de-una-desconectada");
   waiting({ recovered: false });
@@ -419,8 +419,8 @@ test("copias que cerraron antes del periodo, y una que no se sabe si sigue abier
   office.history = HISTORY; // de esa no trae nada
   await open(page);
   await expect(row(page, "Jue 1 oct, 10:00")).toContainText("AbiertaCerrada antesSin confirmar");
-  await expect(row(page, "Jue 1 oct, 10:00").locator("td").nth(2)).toHaveText("1 sin confirmar");
-  await expect(row(page, "Jue 1 oct, 10:00").locator("td").nth(2)).toHaveClass("wa");
+  await expect(row(page, "Jue 1 oct, 10:00").locator("td").nth(2)).toHaveText("En 2 de 2"); // se copió: la duda es si sigue abierta
+  await expect(row(page, "Jue 1 oct, 10:00").locator("td").nth(2)).toHaveClass("mu");
   await fits(page);
   await row(page, "Jue 1 oct, 10:00").click();
   await expect(detail(page)).toHaveText(/Seguidora 1–Cerrada antesSeguidora 2–Sin confirmar.*Abierta en Seguidora 1.*Abierta en Seguidora 2/);
@@ -444,6 +444,13 @@ test("copias que cerraron antes del periodo, y una que no se sabe si sigue abier
   sent.sides[1].position = null;
   office.fake.stored();
   await expect(row(page, "Hoy, 11:00").locator("td").nth(2)).toHaveText("Sin confirmar");
+  // Lo que falta por confirmar no tapa la que no se copió.
+  Object.assign(sent.sides[1], { status: "not_copied", reason: "Broker" });
+  office.fake.stored();
+  await expect(row(page, "Hoy, 11:00").locator("td").nth(2)).toHaveText("En 0 de 2, 1 sin confirmar");
+  await expect(row(page, "Hoy, 11:00").locator("td").nth(2)).toHaveClass("wa");
+  await fits(page);
+  await photo(page, "no-copiada-y-sin-confirmar");
 });
 
 test("una respuesta vieja nunca pisa a la nueva", async ({ page, office }) => {
@@ -544,6 +551,17 @@ test("10 seguidoras: dos barras por día, y cada cuenta en su detalle", async ({
   await expect(row(page, "Mié 23, 09:47")).toContainText("+15,10+15,10");
   expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
   await photo(page, "10-seguidoras-una");
+  // Tres sin copiar y dos sin confirmar.
+  const mixed = structuredClone(office.history.find((op) => op.opened_at === at(23, 9, 47))!);
+  Object.assign(mixed, { position: "mixta", opened_at: at(23, 9, 48) });
+  mixed.sides.forEach((s, i) => Object.assign(s, { position: `mixta-${i}` }, i > 7 ? { status: "not_copied", position: null, profit: null, closed_at: null, reason: "Broker" }
+    : i > 5 ? { status: "open", position: null, profit: null, closed_at: null } : {}));
+  office.history = [mixed, ...office.history];
+  office.fake.stored();
+  await summary(page, "Todas las cuentas").click();
+  await expect(row(page, "Mié 23, 09:48").first().locator("td").nth(2)).toHaveText("En 5 de 10, 2 sin confirmar");
+  expect(await table(page).evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await photo(page, "10-seguidoras-sin-confirmar");
   // Una cerró al día siguiente.
   office.history = office.history.map((op) => (op.opened_at === at(23, 9, 47)
     ? { ...op, sides: op.sides.map((s) => (s.account === "2005" ? { ...s, closed_at: at(24, 8) } : s)) } : op));

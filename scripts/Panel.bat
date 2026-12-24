@@ -61,7 +61,7 @@ echo Instálalo desde https://nodejs.org, versión LTS, y abre Panel.bat otra ve
 goto fin
 
 :sin_compilar
-echo El panel aún no está preparado. Hay que hacerlo una sola vez, y necesita internet:
+echo El panel no está preparado. Hay que hacerlo la primera vez y después de cada actualización, con internet:
 echo.
 echo   1. Pulsa Inicio, escribe cmd y abre "Símbolo del sistema".
 echo   2. Copia estas líneas, una a una, y pulsa Intro en cada una:

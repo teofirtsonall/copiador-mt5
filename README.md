@@ -21,7 +21,7 @@ Comandos en su consola: `estado`, `terminar <operación> <seguidora>` y `salir`.
 
 Una página web, solo en este PC, para ver las cuentas mientras operas. Necesita [Node.js](https://nodejs.org), versión LTS.
 
-La primera vez, y cada vez que cambie el código, en la carpeta `panel`:
+La primera vez y después de cada actualización, con el panel cerrado y en la carpeta `panel`:
 
     npm install
     npm run build
@@ -49,7 +49,7 @@ En **cada** terminal, maestra y seguidoras:
 3. Ponerlo en un solo gráfico, con su papel, el número de cuenta y la misma clave local que en `config.toml`.
 4. Solo en las seguidoras: activar el trading algorítmico y el parámetro que autoriza copiar órdenes.
 
-Si algo falta, el gráfico y la pestaña Expertos dicen qué es. La maestra nunca abre posiciones; solo mueve o cierra las suyas desde el panel si activas en ella el trading algorítmico y «Maestra: autorizo mover y cerrar desde el panel».
+Si algo falta, el gráfico y la pestaña Expertos dicen qué es. El EA de la maestra nunca abre posiciones. Su parámetro «Maestra: autorizo mover y cerrar desde el panel» aún no sirve de nada, porque el panel todavía no puede hacerlo: déjalo desactivado.
 
 Para probarlo sin MT5 (compila el mismo EA con un bróker simulado; necesita Visual Studio y Python):
 

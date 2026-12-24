@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, expect, test } from "vitest";
 
-import type { Operation, OperationSide, PanelState } from "@/lib/types";
+import type { CopyStatus, Operation, OperationSide, PanelState } from "@/lib/types";
 
 import { account, foreign, HISTORY, operation, side } from "../../test/history";
 import { BUY, copyState, position, scene, SELL } from "../../test/scenes";
@@ -236,8 +236,11 @@ test("al guardarse resultados se vuelve a preguntar", () => {
   expect(signature({ ...state, results: 1 })).not.toBe(signature(state));
   expect(signature({ ...state, at: 0, notices: [] })).toBe(signature(state));
   // Una copia que se resuelve tarde: si no, se quedaría «Sin confirmar».
-  const doubtful = { ...state, copies: state.copies.map((c, i) => (i ? c : { ...c, status: "unconfirmed" as const })) };
-  expect(signature(doubtful)).not.toBe(signature(state));
+  const first = (status: CopyStatus) => signature({ ...state, copies: state.copies.map((c, i) => (i ? c : { ...c, status })) });
+  expect(first("unconfirmed")).not.toBe(first("not_copied"));
+  expect(first("unconfirmed")).not.toBe(first("same"));
+  // Al mover el SL cambia sin parar, y al historial no le afecta.
+  expect(first("changing")).toBe(first("same"));
 });
 
 test("Late y Settling dicen todo lo que abarcan en core/src/opening.rs", () => {
