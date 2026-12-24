@@ -11,7 +11,7 @@ import {
 } from "ai";
 
 import { requiredEnv } from "@/lib/env";
-import { storeTurn } from "@/lib/history";
+import { storeTurn } from "@/lib/chat-history";
 import { resolveRequestedModel } from "@/lib/models";
 import { ownsThread } from "@/lib/openui";
 import { appTools } from "@/lib/tools";

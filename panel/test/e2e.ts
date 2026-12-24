@@ -1,16 +1,20 @@
 import { join } from "node:path";
 import { test as base, expect, type Page } from "@playwright/test";
 
-import type { Candle, PanelState } from "@/lib/types";
+import type { Candle, Operation, PanelState } from "@/lib/types";
 
 import { CONTROL, PORT } from "./e2e-config";
 import { FakeCoordinator } from "./fake-coordinator";
+import { answered, HISTORY, OPEN } from "./history";
 import { candles as usual, scene } from "./scenes";
 
 type Office = {
   fake: FakeCoordinator;
   /** Lo que verá la página, ya abierta o por abrir. Las velas, iguales para todos o por símbolo. */
   show: (state: PanelState, candles?: Candle[] | Record<string, Candle[]>) => void;
+  /** El registro del coordinador, y los días de cada consulta que ha atendido. */
+  history: Operation[];
+  asked: number[];
 };
 /** Errores de la consola que la prueba provoca. */
 type Local = { expected?: RegExp };
@@ -32,9 +36,12 @@ export const test = base.extend<{ office: Office; local: Local }, { fake: FakeCo
         if (own) fake.panel()?.send({ type: "candles", symbol, reset: true, candles: own });
       }
     };
-    fake.answer = ({ id, action, symbols }) => {
+    const reply = { type: "reply", ok: true, error: null, data: null };
+    fake.answer = ({ id, action, symbols, from, to }) => {
       if (action === "chart") draw(symbols);
-      return { type: "reply", id, ok: true, error: null, data: null };
+      if (action !== "history") return { ...reply, id };
+      office.asked.push(Math.round((to - from) / 86_400_000));
+      return { ...reply, id, data: answered(office.history, from, to) };
     };
     const show: Office["show"] = (state, next = usual(3649.5)) => {
       candles = next;
@@ -42,8 +49,9 @@ export const test = base.extend<{ office: Office; local: Local }, { fake: FakeCo
       fake.panel()?.send({ ...state, type: "state" });
       draw(state.symbols.map((s) => s.name));
     };
+    const office: Office = { fake, show, history: [...OPEN, ...HISTORY], asked: [] };
     show(scene());
-    await use({ fake, show });
+    await use(office);
     // Una prueba puede haberlo parado o hecho rechazar.
     await fake.stop();
     fake.panels.length = 0;
@@ -70,10 +78,10 @@ export const test = base.extend<{ office: Office; local: Local }, { fake: FakeCo
 export const server = (what: "stop" | "start") => fetch(`http://127.0.0.1:${CONTROL}/${what}`);
 
 /** Con CAPTURAS, guarda ahí la pantalla para compararla con el boceto. */
-export async function photo(page: Page, name: string): Promise<void> {
+export async function photo(page: Page, name: string, aside = true): Promise<void> {
   if (!process.env.CAPTURAS) return;
   await page.evaluate(() => document.fonts.ready);
-  await page.mouse.move(640, 5);
+  if (aside) await page.mouse.move(640, 5);
   await page.screenshot({ path: join(process.env.CAPTURAS, `panel-${name}.png`) });
 }
 

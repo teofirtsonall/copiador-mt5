@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 
 import { Accounts } from "@/components/operar/Accounts";
 import { Money } from "@/components/operar/bits";
@@ -17,12 +18,20 @@ import { digitsOf, valueAt } from "@/lib/operar";
 
 const NOTHING = { up: false, positions: [] };
 
-export default function Operar() {
-  const [choice, setChoice] = useState(NOTHING_CHOSEN);
+const LOADING = <main className="cols" aria-busy><div className="box" /><div className="ce"><div className="box" /><div className="two"><div className="box" /><div className="box" /></div></div><div className="box" /></main>;
+
+export default function Page() {
+  return <Suspense fallback={LOADING}><Operar /></Suspense>;
+}
+
+function Operar() {
+  // Desde el historial se llega con una operación ya elegida.
+  const asked = useSearchParams().get("operacion");
+  const [choice, setChoice] = useState({ ...NOTHING_CHOSEN, trade: asked });
   const live = useLive(choice.symbol);
   const { state, chart, now } = live;
 
-  if (!state) return <main className="cols" aria-busy><div className="box" /><div className="ce"><div className="box" /><div className="two"><div className="box" /><div className="box" /></div></div><div className="box" /></main>;
+  if (!state) return LOADING;
 
   const master = state.accounts.find((a) => a.role === "master");
   const settled = settle(state, choice);

@@ -81,6 +81,22 @@ export class Link {
     });
   }
 
+  /** Espera a que haya conexión, como mucho ese tiempo: tras reiniciarse el coordinador, cada una vuelve cuando le toca. */
+  async back(ms: number): Promise<void> {
+    if (this.connected()) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => done(), ms);
+      const leave = this.subscribe((m) => {
+        if (m.type === "connection" && m.status === "up") queueMicrotask(() => done());
+      });
+      const done = () => {
+        clearTimeout(timer);
+        leave();
+        resolve();
+      };
+    });
+  }
+
   /**
    * Empieza por lo que ya se sabe. Las velas solo llegan a quien da un símbolo, que se
    * pide al coordinador mientras alguien lo mire.

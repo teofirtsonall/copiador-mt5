@@ -11,7 +11,7 @@ import { GET as live } from "@/app/api/live/route";
 import type { LiveMessage } from "@/lib/types";
 
 import { examples, FakeCoordinator, STATE } from "../../test/fake-coordinator";
-import type { Link } from "./link";
+import { type Link, sharedLink } from "./link";
 import { getHistory, getState } from "./read";
 
 const KEY = "clave-muy-secreta";
@@ -195,4 +195,17 @@ test("ningún archivo que use read.ts llega a command.ts", () => {
   expect([...seen].map((p) => p.slice(src.length + 1).replaceAll("\\", "/")).sort()).toEqual([
     "lib/types.ts", "server/config.ts", "server/error.ts", "server/link.ts", "server/read.ts",
   ]);
+});
+
+test("/api/history espera un momento si su conexión aún no ha vuelto", async () => {
+  expect((await ask("?from=1&to=2")).status).toBe(200);
+  await fake.stop();
+  await until(() => expect(sharedLink("read").connected()).toBe(false));
+  await fake.listen();
+  expect((await ask("?from=1&to=2")).status).toBe(200);
+  await fake.stop();
+  await until(() => expect(sharedLink("read").connected()).toBe(false));
+  const started = performance.now();
+  expect((await ask("?from=1&to=2")).status).toBe(503);
+  expect(performance.now() - started).toBeLessThan(2500);
 });
