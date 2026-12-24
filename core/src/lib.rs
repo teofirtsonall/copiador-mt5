@@ -1,4 +1,4 @@
-//! Reglas del copiador: reparto, volumen y estados.
+//! Reglas del copiador: qué se copia, volumen y estados.
 //!
 //! Sin red, disco ni reloj: [`step`] recibe el estado y un suceso, y devuelve el
 //! estado nuevo y las acciones, que el coordinador ejecuta en orden.

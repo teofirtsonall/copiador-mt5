@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use coordinator::config::Settings;
-use coordinator::{Coordinator, Result, system_clock};
+use coordinator::{Coordinator, HELP, Result, system_clock};
 
 fn main() -> ExitCode {
     match run() {
@@ -32,7 +32,7 @@ fn run() -> Result<()> {
     let db = data.join("registro.sqlite");
     let coordinator = Coordinator::start(settings, &db, listener, system_clock(), Box::new(|line| println!("{line}")))?;
     println!("Coordinador en marcha en 127.0.0.1:{port}. Registro en {}", db.display());
-    println!("Comandos: estado | terminar <operación> | salir");
+    println!("{HELP}");
 
     let console = coordinator.console();
     std::thread::spawn(move || {

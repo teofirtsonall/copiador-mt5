@@ -174,8 +174,14 @@ impl World {
         terminal.history.push(History { position: id, magic, volume_in, volume_out: volume_in });
     }
 
+    /// La de `A`, o la única si no se copió en ninguna.
     pub fn trade(&self, position: u64) -> Trade {
-        let id = TradeId { master: MASTER, position: PositionId(position) };
+        let mut trades = self.state.as_ref().unwrap().trades();
+        trades.find(|t| t.id.position.0 == position && t.id.slave.is_none_or(|s| s == A)).unwrap().clone()
+    }
+
+    pub fn trade_in(&self, account: AccountId, position: u64) -> Trade {
+        let id = trade_id(account, position);
         self.state.as_ref().unwrap().trades().find(|t| t.id == id).unwrap().clone()
     }
 
@@ -236,9 +242,30 @@ pub fn notices(actions: &[Action]) -> Vec<Notice> {
     actions.iter().filter_map(notice).collect()
 }
 
+pub fn trade_id(slave: AccountId, position: u64) -> TradeId {
+    TradeId { master: MASTER, position: PositionId(position), slave: Some(slave) }
+}
+
+pub fn openings(actions: &[Action]) -> Vec<(AccountId, Magic, Open)> {
+    let open = |(account, order): (AccountId, Order)| match order.command {
+        Command::Open(open) => Some((account, order.magic, open)),
+        _ => None,
+    };
+    sends(actions).into_iter().filter_map(open).collect()
+}
+
+/// Operación, seguidoras que no la copiaron (ninguna si el motivo es común) y motivo.
+pub fn skipped(actions: &[Action]) -> Vec<(u64, Vec<AccountId>, Reason)> {
+    let reason = |n: Notice| match n {
+        Notice::NotCopied { position, slaves, reason } => Some((position.0, slaves, reason)),
+        _ => None,
+    };
+    notices(actions).into_iter().filter_map(reason).collect()
+}
+
 pub fn not_copied(actions: &[Action]) -> Vec<(u64, Reason)> {
     let reason = |n: Notice| match n {
-        Notice::NotCopied { trade, reason } => Some((trade.position.0, reason)),
+        Notice::NotCopied { position, reason, .. } => Some((position.0, reason)),
         _ => None,
     };
     notices(actions).into_iter().filter_map(reason).collect()

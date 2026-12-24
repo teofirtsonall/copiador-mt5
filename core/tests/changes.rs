@@ -36,7 +36,7 @@ fn order(actions: &[Action]) -> Order {
     sends(actions).remove(0).1
 }
 
-const TRADE: TradeId = TradeId { master: MASTER, position: PositionId(100) };
+const TRADE: TradeId = TradeId { master: MASTER, position: PositionId(100), slave: Some(A) };
 
 #[test]
 fn only_the_field_that_changed_is_sent_once() {

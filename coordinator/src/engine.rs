@@ -20,7 +20,7 @@ const TICK: Duration = Duration::from_millis(100);
 /// Sin fotos válidas en este tiempo, otra terminal puede ocupar su sitio.
 const REPLACEABLE_MS: u64 = 3_000;
 
-const HELP: &str = "Comandos: estado | terminar <operación> | salir";
+pub const HELP: &str = "Comandos: estado | terminar <operación> <seguidora> | salir";
 
 pub enum Message {
     Hello(u64, Hello, Link),
@@ -261,6 +261,8 @@ impl Engine {
             }
         }
         self.save(&mut unsaved, moment)?;
+        // Lo que ocurre en la maestra se repite por cada copia: basta con decirlo una vez.
+        notices.dedup_by_key(|n| notice::text(n));
         notices.iter().try_for_each(|n| self.notify(n))
     }
 
@@ -324,17 +326,21 @@ impl Engine {
         let answer = match text.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["salir"] => return Ok(None),
             ["estado"] => self.status(),
-            ["terminar", position, confirmation @ ..] => {
-                let trade = position.parse().ok().map(|p| TradeId { master: self.settings.rules.master, position: PositionId(p) });
+            ["terminar", position, slave, confirmation @ ..] => {
+                let trade = position.parse().ok().zip(slave.parse().ok()).map(|(p, s)| TradeId {
+                    master: self.settings.rules.master,
+                    position: PositionId(p),
+                    slave: Some(AccountId(s)),
+                });
                 match trade.filter(|id| self.unfinished().any(|t| t.id == *id)) {
-                    None => format!("No hay ninguna operación {position} sin terminar"),
+                    None => format!("No hay ninguna operación {position} sin terminar en {slave}"),
                     Some(trade) if *confirmation == ["confirmar"] => {
                         self.input(Input::Finish { trade })?;
                         "Hecho. Comprueba el resultado con: estado".into()
                     }
                     Some(_) => format!(
-                        "El copiador dejará de vigilar la operación {position}. Hazlo solo si has comprobado en la \
-                         terminal que su copia está cerrada. Para seguir: terminar {position} confirmar"
+                        "El copiador dejará de vigilar la operación {position} en {slave}. Hazlo solo si has comprobado en \
+                         esa terminal que su copia está cerrada. Para seguir: terminar {position} {slave} confirmar"
                     ),
                 }
             }
@@ -359,7 +365,7 @@ impl Engine {
             lines.push(format!("{} ({role}): {state}", account.0));
         }
         for trade in self.unfinished() {
-            let slave = trade.copy.as_ref().map_or(0, |c| c.slave.0);
+            let slave = notice::slave(&trade.id).0;
             lines.push(format!("operación {}: {} en {slave}", trade.id.position.0, notice::state(trade.state)));
         }
         lines.join("\n")

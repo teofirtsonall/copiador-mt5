@@ -9,24 +9,25 @@ use rusqlite::{Connection, params};
 
 use crate::Result;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// `data` es la operación completa, para seguir tras un reinicio; el resto, para consultar.
 const SCHEMA: &str = "
 CREATE TABLE trade (
     master INTEGER NOT NULL,
     position INTEGER NOT NULL,
+    slave INTEGER NOT NULL, -- cero si el motivo de no copiarla es común a todas
     state TEXT NOT NULL,
-    slave INTEGER,
     magic INTEGER,
     updated_at INTEGER NOT NULL, -- milisegundos desde 1970
     data TEXT NOT NULL,
-    PRIMARY KEY (master, position)
+    PRIMARY KEY (master, position, slave)
 );
 CREATE TABLE trade_event (
     id INTEGER PRIMARY KEY,
     master INTEGER NOT NULL,
     position INTEGER NOT NULL,
+    slave INTEGER NOT NULL,
     at INTEGER NOT NULL, -- milisegundos desde 1970
     state TEXT NOT NULL,
     reason TEXT
@@ -38,7 +39,18 @@ CREATE TABLE timing ( -- contador de Windows, en milisegundos
     received_at INTEGER,
     answered_at INTEGER
 );
-PRAGMA user_version = 1;";
+PRAGMA user_version = 2;";
+
+/// En la versión 1 cada operación iba a una sola seguidora.
+const FROM_V1: [&str; 2] = [
+    "ALTER TABLE trade RENAME TO trade_v1; ALTER TABLE trade_event RENAME TO event_v1; ALTER TABLE timing RENAME TO timing_v1;",
+    "INSERT INTO trade SELECT master, position, coalesce(slave, 0), state, magic, updated_at,
+         json_set(data, '$.id.slave', slave) FROM trade_v1;
+     INSERT INTO trade_event SELECT e.id, e.master, e.position, coalesce(t.slave, 0), e.at, e.state, e.reason
+         FROM event_v1 e LEFT JOIN trade_v1 t USING (master, position);
+     INSERT INTO timing SELECT * FROM timing_v1;
+     DROP TABLE trade_v1; DROP TABLE event_v1; DROP TABLE timing_v1;",
+];
 
 pub struct Store {
     db: Connection,
@@ -59,6 +71,7 @@ impl Store {
         db.pragma_update(None, "synchronous", "FULL")?;
         match db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
             0 => db.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?,
+            1 => db.execute_batch(&format!("BEGIN; {} {SCHEMA} {} COMMIT;", FROM_V1[0], FROM_V1[1]))?,
             SCHEMA_VERSION => {}
             other => return Err(format!("el registro es de otra versión del programa ({other})").into()),
         }
@@ -78,15 +91,15 @@ impl Store {
         for trade in trades {
             let (master, position) = (trade.id.master.0 as i64, trade.id.position.0 as i64);
             let state = format!("{:?}", trade.state);
-            let copy = trade.copy.as_ref();
-            let magic = copy.map(|c| c.magic.0 as i64);
+            let slave = trade.id.slave.map_or(0, |a| a.0 as i64);
+            let magic = trade.copy.as_ref().map(|c| c.magic.0 as i64);
             tx.execute(
                 "INSERT OR REPLACE INTO trade VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     master,
                     position,
+                    slave,
                     state,
-                    copy.map(|c| c.slave.0 as i64),
                     magic,
                     at,
                     serde_json::to_string(trade)?
@@ -94,8 +107,8 @@ impl Store {
             )?;
             if self.states.get(&trade.id) != Some(&trade.state) {
                 tx.execute(
-                    "INSERT INTO trade_event (master, position, at, state, reason) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![master, position, at, state, trade.reason.map(|r| format!("{r:?}"))],
+                    "INSERT INTO trade_event (master, position, slave, at, state, reason) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![master, position, slave, at, state, trade.reason.map(|r| format!("{r:?}"))],
                 )?;
             }
             if trade.state == TradeState::Sent {

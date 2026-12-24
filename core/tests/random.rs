@@ -85,8 +85,8 @@ struct Sim {
     next_id: u64,
     crash_after: Option<usize>,
     terminals: BTreeMap<AccountId, Terminal>,
-    /// Aperturas ejecutadas de cada operación de la maestra.
-    fills: BTreeMap<PositionId, u32>,
+    /// Aperturas ejecutadas de cada operación de la maestra en cada seguidora.
+    fills: BTreeMap<(PositionId, AccountId), u32>,
     /// Volumen de cada operación de la maestra al verse por primera vez, y de cada copia al abrirse.
     initial: BTreeMap<PositionId, Volume>,
     seen: BTreeSet<PositionId>,
@@ -253,8 +253,10 @@ impl Sim {
                     let volume = part(open.volume);
                     let owner = self.disk.values().find(|t| t.copy.as_ref().is_some_and(|c| c.magic == order.magic));
                     let master = owner.unwrap().id.position;
-                    *self.fills.entry(master).or_default() += 1;
-                    assert!(self.fills[&master] == 1, "dos copias de la misma operación");
+                    assert_eq!(owner.unwrap().id.slave, Some(account), "copia en otra cuenta");
+                    let fills = self.fills.entry((master, account)).or_default();
+                    *fills += 1;
+                    assert!(*fills == 1, "dos copias de la misma operación en una cuenta");
                     assert!(volume <= self.initial[&master], "más volumen del debido");
                     self.initial.insert(id, volume);
                     self.copied += 1;
@@ -511,7 +513,7 @@ impl Sim {
         let before = self.copied;
         self.apply(Op::Open(10));
         self.wait(2_000);
-        assert_eq!(self.copied, before + 1, "ninguna cuenta quedó libre");
+        assert_eq!(self.copied, before + 2, "alguna cuenta no quedó libre");
     }
 }
 

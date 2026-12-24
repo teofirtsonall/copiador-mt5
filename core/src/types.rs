@@ -202,13 +202,16 @@ pub struct History {
 
 // --- Operaciones ---
 
+/// Cada operación de la maestra da lugar a una por seguidora, que siguen caminos separados.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TradeId {
     pub master: AccountId,
     pub position: PositionId,
+    /// Vacía si no se copió en ninguna por un motivo común a todas.
+    pub slave: Option<AccountId>,
 }
 
-/// Una operación de la maestra. Se guarda entera en cada cambio.
+/// Una operación de la maestra en una seguidora. Se guarda entera en cada cambio.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trade {
     pub id: TradeId,
@@ -218,8 +221,7 @@ pub struct Trade {
     pub copy: Option<Copy>,
 }
 
-/// Cómo era en la maestra al verla por primera vez, también si no se copió:
-/// permite estudiar después otras formas de reparto.
+/// Cómo era en la maestra al verla por primera vez, también si no se copió.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub symbol: String,
@@ -263,14 +265,12 @@ impl TradeState {
     }
 }
 
-/// La parte de una operación que existe solo si se asignó a una seguidora.
+/// La parte de una operación que existe solo si se envió a la seguidora.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Copy {
     pub slave: AccountId,
     pub symbol: String,
     pub magic: Magic,
-    /// Número de orden de la asignación; decide a quién le toca después.
-    pub turn: u64,
     pub requested: Volume,
     /// Hora del servidor de la seguidora al crearla: desde ahí se busca en su historial.
     pub created_at: i64,
@@ -376,7 +376,9 @@ pub enum Reason {
     FillingMode,
     BelowMinimum,
     AboveMaximum,
-    NoFreeSlave,
+    /// La cuenta tenía otra posición, no respondía o no permitía operar.
+    #[serde(alias = "NoFreeSlave")]
+    SlaveNotFree,
     /// La rechazó el bróker.
     Broker,
     /// La rechazó el EA: caducada, precio peor que el máximo o cuenta ocupada.
@@ -438,7 +440,8 @@ pub enum Filling {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {
-    NotCopied { trade: TradeId, reason: Reason },
+    /// Sin cuentas si el motivo es común a todas.
+    NotCopied { position: PositionId, slaves: Vec<AccountId>, reason: Reason },
     Rejected { trade: TradeId, reason: Reason },
     Unresolved { trade: TradeId },
     /// Falta la posición en esa cuenta, pero el historial no confirma el cierre.

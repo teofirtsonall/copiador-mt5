@@ -23,7 +23,7 @@ pub struct Office {
     pub log: Arc<Mutex<Vec<String>>>,
     pub clock: Clock,
     port: u16,
-    dir: tempfile::TempDir,
+    pub dir: tempfile::TempDir,
 }
 
 const SAME: &str = "modo = \"mismo\"";
@@ -75,9 +75,18 @@ impl Office {
         Connection::open(self.dir.path().join("registro.sqlite")).unwrap()
     }
 
+    /// El estado en todas las seguidoras; si no es el mismo, los dos: "Open Closed".
     pub fn state(&self, position: u64) -> String {
-        let query = "SELECT state FROM trade WHERE position = ?1";
-        self.db().query_row(query, [position as i64], |r| r.get(0)).unwrap_or_default()
+        let db = self.db();
+        let mut query = db.prepare("SELECT state FROM trade WHERE position = ?1 ORDER BY slave").unwrap();
+        let mut states: Vec<String> = query.query_map([position as i64], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        states.dedup();
+        states.join(" ")
+    }
+
+    pub fn state_in(&self, account: u64, position: u64) -> String {
+        let query = "SELECT state FROM trade WHERE position = ?1 AND slave = ?2";
+        self.db().query_row(query, [position as i64, account as i64], |r| r.get(0)).unwrap_or_default()
     }
 
     pub fn logged(&self, text: &str) -> bool {

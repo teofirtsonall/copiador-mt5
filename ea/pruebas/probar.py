@@ -109,7 +109,8 @@ class Office:
         try: return db.execute(sql).fetchall()
         finally: db.close()
 
-    def states(self): return [s for s, in self.query("SELECT state FROM trade ORDER BY position")]
+    def states(self): return [s for s, in self.query("SELECT state FROM trade ORDER BY position, slave")]
+    def all(self, state, trades=1): return self.states() == [state] * 2 * trades  # una por seguidora
     def logged(self, text): return text in (self.dir / "coordinador.log").read_text("utf-8", "replace")
 
     def shut(self):
@@ -119,39 +120,39 @@ class Office:
 
 def ciclos(office):
     m, a, b = office.staffed()
+    def both(what, check): eventually(what, lambda: a.copy and b.copy and check(a.copy) and check(b.copy))
     for n in range(1, 5):
         id = m.open()
-        eventually("se copia", lambda: a.copy or b.copy)
-        slave = a if a.copy else b
-        assert (slave.copy["volume"], slave.copy["sl"], slave.copy["tp"]) == (0.5, 3590, 3620)
+        both("se copia en las dos", lambda c: (c["volume"], c["sl"], c["tp"]) == (0.5, 3590, 3620))
         m.ask(f"sltp {id} 3595 3620")
-        eventually("copia el SL", lambda: slave.copy["sl"] == 3595)
-        assert slave.copy["tp"] == 3620
+        both("copia el SL", lambda c: (c["sl"], c["tp"]) == (3595, 3620))
         m.ask(f"sltp {id} 3595 3630")
-        eventually("copia el TP", lambda: (slave.copy["sl"], slave.copy["tp"]) == (3595, 3630))
+        both("copia el TP", lambda c: (c["sl"], c["tp"]) == (3595, 3630))
         m.close(id, 0.3)
-        eventually("copia el parcial", lambda: slave.copy["volume"] == 0.2)
+        both("copia el parcial", lambda c: c["volume"] == 0.2)
         m.close(id, 0.2)
-        eventually("se cierra", lambda: not slave.positions and office.states()[-1] == "Closed")
+        eventually("se cierra", lambda: not a.positions and not b.positions and office.all("Closed", n))
     assert (m.state["opens"], m.state["changes"], m.state["closes"]) == (0, 0, 0)
-    assert a.state["opens"] == b.state["opens"] == 2
+    assert a.state["opens"] == b.state["opens"] == 4
     times = office.query("SELECT received_at - detected_at, answered_at - received_at FROM timing")
-    assert len(times) == 4 and all(0 <= r < 1000 and 100 < w < 1000 for r, w in times), times
+    assert len(times) == 8 and all(0 <= r < 1000 and 100 < w < 1000 for r, w in times), times
     office.note = f"detección→recepción {sorted(r for r, _ in times)} ms"
 
 
-def reparto_y_corte_de_seguidora(office):
+def corte_de_seguidora(office):
     m, a, b = office.staffed()
-    ids = [m.open() for _ in range(3)]
-    eventually("dos copias y un descarte", lambda: sorted(office.states()) == ["Discarded", "Open", "Open"])
+    first = m.open()
+    eventually("se copia en las dos", lambda: office.all("Open"))
+    second = m.open()
+    eventually("la segunda se descarta", lambda: office.states() == ["Open"] * 2 + ["Discarded"] * 2)
     assert len(a.positions) == len(b.positions) == 1
     a.set("online", 0)
-    eventually("se avisa en la maestra", lambda: any("2001" in x for x in m.state["alerts"]))
-    for id in ids: m.close(id, 0.5)
+    eventually("se avisa en la maestra", lambda: any("2001 no responde" in x for x in m.state["alerts"]))
+    for id in (first, second): m.close(id, 0.5)
     eventually("la otra cierra", lambda: not b.positions)
     a.set("blank", 1); a.set("online", 1)  # MT5 vuelve con la lista aún vacía
     time.sleep(2)
-    assert sorted(office.states()) == ["Closed", "Closing", "Discarded"]
+    assert office.states() == ["Closing", "Closed", "Discarded", "Discarded"]
     a.set("blank", 0)
     eventually("cierra al volver", lambda: not a.positions and "Closing" not in office.states(), 15)
     assert (a.state["opens"], a.state["closes"]) == (1, 1)
@@ -160,7 +161,7 @@ def reparto_y_corte_de_seguidora(office):
 def corte_de_maestra(office):
     m, a, b = office.staffed()
     m.open()
-    eventually("se copia", lambda: office.states() == ["Open"])
+    eventually("se copia", lambda: office.all("Open"))
     m.set("online", 0)
     eventually("avisan las seguidoras", lambda: any("1001" in x for x in a.state["alerts"]) and b.state["alerts"])
     m.open()  # abierta durante el corte: llega tarde
@@ -169,44 +170,41 @@ def corte_de_maestra(office):
     m.set("blank", 0)
     office.settle(m)
     time.sleep(1)
-    assert len(a.positions) + len(b.positions) == 1 and a.state["closes"] + b.state["closes"] == 0
-    assert a.state["opens"] + b.state["opens"] == 1
+    for t in (a, b): assert (len(t.positions), t.state["opens"], t.state["closes"]) == (1, 1, 0)
 
 
 def matar_coordinador(office):
     m, a, b = office.staffed(latency=700)
     id = m.open()
-    eventually("la orden sale", lambda: a.state["pending"] or b.state["pending"])
+    eventually("las órdenes salen", lambda: a.state["pending"] and b.state["pending"])
     office.kill()
     eventually("alerta en las terminales", lambda: all(t.state["alerts"] for t in (m, a, b)))
-    slave = a if a.copy else b
     m.close(id, 0.2)
     office.start()
-    eventually("la reconoce", lambda: office.states() == ["Open"], 15)
-    eventually("aplica el parcial pendiente", lambda: slave.copy["volume"] == 0.3)
+    eventually("las reconoce", lambda: office.all("Open"), 15)
+    eventually("aplica el parcial pendiente", lambda: a.copy["volume"] == b.copy["volume"] == 0.3)
     m.close(id, 0.3)
-    eventually("se cierra", lambda: office.states() == ["Closed"] and not slave.positions)
-    assert a.state["opens"] + b.state["opens"] == 1
+    eventually("se cierran", lambda: office.all("Closed") and not a.positions and not b.positions)
+    assert a.state["opens"] == b.state["opens"] == 1
 
 
 def cerrada_durante_la_caida(office):
     m, a, b = office.staffed(latency=700)
     m.open()
-    eventually("la orden sale", lambda: a.state["pending"] or b.state["pending"])
+    eventually("las órdenes salen", lambda: a.state["pending"] and b.state["pending"])
     office.kill()
-    eventually("se abre sin coordinador", lambda: a.copy or b.copy)
-    slave = a if a.copy else b
-    slave.close(slave.copy["id"], 0.5)  # salta su SL: solo queda en el historial
+    eventually("se abren sin coordinador", lambda: a.copy and b.copy)
+    a.close(a.copy["id"], 0.5)  # salta su SL: solo queda en el historial
     office.start()
-    eventually("la encuentra por su magic", lambda: office.states() == ["Closed"], 15)
-    assert a.state["opens"] + b.state["opens"] == 1
+    eventually("la encuentra por su magic; la otra sigue", lambda: office.states() == ["Closed", "Open"], 15)
+    assert a.state["opens"] == b.state["opens"] == 1 and b.copy
 
 
 def respuestas_perdidas(office):
     m, a, b = office.staffed(lose=1, result_ms=3000)
     id = m.open()
-    eventually("se copia", lambda: a.copy or b.copy)
-    slave = a if a.copy else b
+    eventually("se copia", lambda: a.copy and b.copy)
+    slave = a
     m.close(id, 0.1)
     time.sleep(1)
     assert slave.state["closes"] == 0  # espera a saber qué pasó con la apertura
@@ -216,14 +214,14 @@ def respuestas_perdidas(office):
     time.sleep(4)
     assert (slave.state["opens"], slave.state["closes"], slave.state["pending"]) == (1, 2, 0)
     m.close(id, 0.3)
-    eventually("se cierra", lambda: office.states() == ["Closed"])
+    eventually("se cierra", lambda: office.all("Closed"))
 
 
 def respuesta_colocada_y_reinicio_del_ea(office):
     m, a, b = office.staffed(placed=1, fill=0.6)
     id = m.open()
-    eventually("se copia lo ejecutado", lambda: office.states() == ["Open"])
-    slave = a if a.copy else b
+    eventually("se copia lo ejecutado", lambda: office.all("Open"))
+    slave = a
     assert slave.copy["volume"] == 0.3
     eventually("el historial da el resultado", lambda: slave.state["pending"] == 0)
     assert slave.ask("restart") == m.ask("restart") == "0"
@@ -231,7 +229,7 @@ def respuesta_colocada_y_reinicio_del_ea(office):
     m.close(id, 0.25)
     eventually("parcial en proporción", lambda: slave.copy["volume"] == 0.15, 12)
     m.close(id, 0.25)
-    eventually("se cierra", lambda: office.states() == ["Closed"])
+    eventually("se cierra", lambda: office.all("Closed"))
     assert slave.state["opens"] == 1
 
 
@@ -243,7 +241,7 @@ def rechazos(office):
         before, known = a.state["opens"], len(office.states())
         a.set(name, value)
         id = m.open()
-        eventually(what, lambda: len(office.states()) > known and office.states()[-1] == "Rejected")
+        eventually(what, lambda: len(office.states()) > known and office.states()[-2:] == ["Rejected", "Discarded"])
         assert a.state["opens"] == before + opens and not a.positions, what
         a.set(name, normal)
         m.close(id, 0.5)
@@ -261,7 +259,7 @@ def rechazos(office):
     a.set("algo", 0)
     time.sleep(0.7)
     m.open()
-    eventually("sin permiso no está libre", lambda: office.states()[-1] == "Discarded")
+    eventually("sin permiso no está libre", lambda: office.states()[-2:] == ["Discarded"] * 2)
     b_state = b.state
     assert b_state["opens"] + b_state["closes"] + b_state["changes"] == 0 and len(b_state["positions"]) == 1
 
@@ -269,8 +267,8 @@ def rechazos(office):
 def trading_apagado(office):
     m, a, b = office.staffed()
     id = int(m.ask("open 0.5 0 0"))
-    eventually("se copia", lambda: a.copy or b.copy)
-    slave = a if a.copy else b
+    eventually("se copia", lambda: a.copy and b.copy)
+    slave = a
     slave.set("algo", 0)
     m.ask(f"sltp {id} 3590 0")
     m.close(id, 0.2)
@@ -284,8 +282,8 @@ def trading_apagado(office):
 def reinicio_con_orden_en_vuelo(office):
     m, a, b = office.staffed(lose=1)
     id = m.open()
-    eventually("se copia", lambda: a.copy or b.copy)
-    slave = a if a.copy else b
+    eventually("se copia", lambda: a.copy and b.copy)
+    slave = a
     slave.ask("restart")  # cambiar de gráfico: el resultado ya no llegará
     m.close(id, 0.2)
     eventually("el recorte no espera un minuto", lambda: slave.copy["volume"] == 0.3, 12)
@@ -305,8 +303,8 @@ def cuentas_no_admitidas(office):
         time.sleep(0.3)
     sin_permiso, b = office.terminal(A, trade=False), office.terminal(B)
     office.settle(m, sin_permiso, b)
-    m.open(); m.open()
-    eventually("solo copia la autorizada", lambda: sorted(office.states()) == ["Discarded", "Open"])
+    m.open()
+    eventually("solo copia la autorizada", lambda: office.states() == ["Discarded", "Open"])
     assert sin_permiso.state["opens"] == 0 and b.state["opens"] == 1
     b.set("login", 7)  # alguien entra con otra cuenta
     eventually("se desconecta", lambda: not b.state["ready"] and "parámetros" in b.state["problem"])
@@ -314,7 +312,7 @@ def cuentas_no_admitidas(office):
 
 def lotajes(office):
     m, a, b = office.staffed(balance=250)
-    m.open(0.4); m.open(0.4)
+    m.open(0.4)
     eventually("dos copias", lambda: a.copy and b.copy)
     assert (a.copy["volume"], b.copy["volume"]) == (0.2, 0.1)
 
@@ -418,7 +416,7 @@ def defensas(office):
 
 
 LOTS = {A: '{ modo = "multiplicador", factor = 0.5 }', B: '{ modo = "proporcional" }'}
-TESTS = [ciclos, reparto_y_corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrada_durante_la_caida, respuestas_perdidas,
+TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrada_durante_la_caida, respuestas_perdidas,
          respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
          reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas]
 

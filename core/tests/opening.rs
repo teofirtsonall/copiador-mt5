@@ -1,4 +1,4 @@
-//! Qué operaciones se copian, a qué cuenta y con qué volumen.
+//! Qué operaciones se copian, en qué cuentas y con qué volumen.
 
 mod common;
 use common::*;
@@ -8,32 +8,44 @@ fn two() -> World {
     World::ready(config(vec![slave(A), slave(B)]))
 }
 
+fn one() -> World {
+    World::ready(config(vec![slave(A)]))
+}
+
 fn with_lot(lot: LotMode) -> World {
     World::ready(config(vec![SlaveConfig { lot, ..slave(A) }]))
 }
 
 #[test]
-fn a_new_trade_goes_to_one_slave_with_its_stops() {
+fn a_new_trade_goes_to_every_slave_with_its_stops() {
     let mut w = two();
-    let actions = w.master_opens(100, 0.5);
-    let (account, magic, open) = opening(&actions);
-    assert_eq!(account, A);
-    assert!(magic.0 > 0 && magic.0 <= i64::MAX as u64);
-    assert_eq!((open.volume, open.sl, open.tp), (lots(0.5), price(3590.0), price(3620.0)));
-    assert_eq!((open.reference, open.max_deviation), (price(3600.0), price(0.3)));
-    assert_eq!(open.expires_at, w.now + 2_000);
+    let sent = openings(&w.master_opens(100, 0.5));
+    assert_eq!(sent.iter().map(|s| s.0).collect::<Vec<_>>(), [A, B]);
+    assert_ne!(sent[0].1, sent[1].1);
+    for (_, magic, open) in sent {
+        assert!(magic.0 > 0 && magic.0 <= i64::MAX as u64);
+        assert_eq!((open.volume, open.sl, open.tp), (lots(0.5), price(3590.0), price(3620.0)));
+        assert_eq!((open.reference, open.max_deviation), (price(3600.0), price(0.3)));
+        assert_eq!(open.expires_at, w.now + 2_000);
+    }
 }
 
 #[test]
-fn it_is_saved_before_it_is_sent() {
+fn everything_is_saved_before_anything_is_sent() {
     let actions = two().master_opens(100, 0.5);
-    let [Action::Save(trade), Action::Send { order, .. }] = actions.as_slice() else { panic!("{actions:?}") };
-    assert_eq!(trade.state, TradeState::Sent);
-    assert_eq!(trade.copy.as_ref().unwrap().magic, order.magic);
+    let [Action::Save(a), Action::Save(b), Action::Send { order: to_a, .. }, Action::Send { order: to_b, .. }] =
+        actions.as_slice()
+    else {
+        panic!("{actions:?}")
+    };
+    for (trade, order) in [(a, to_a), (b, to_b)] {
+        assert_eq!(trade.state, TradeState::Sent);
+        assert_eq!(trade.copy.as_ref().unwrap().magic, order.magic);
+    }
 }
 
 #[test]
-fn simultaneous_trades_are_spread_and_the_one_left_over_is_discarded() {
+fn of_several_simultaneous_trades_only_the_oldest_is_copied() {
     let mut w = two();
     for (id, age) in [(102, 0), (101, 10), (100, 0)] {
         let mut p = w.position(id, 0.1);
@@ -41,11 +53,31 @@ fn simultaneous_trades_are_spread_and_the_one_left_over_is_discarded() {
         w.terminal(MASTER).positions.push(p);
     }
     let actions = w.snap(MASTER);
-    let sent = sends(&actions);
-    assert_eq!(sent.iter().map(|s| s.0).collect::<Vec<_>>(), [A, B]);
-    assert_ne!(sent[0].1.magic, sent[1].1.magic);
-    // Primero la más antigua (101) y después por identificador (100).
-    assert_eq!(not_copied(&actions), [(102, Reason::NoFreeSlave)]);
+    assert_eq!(openings(&actions).iter().map(|s| s.0).collect::<Vec<_>>(), [A, B]);
+    assert_eq!(w.trade(101).state, TradeState::Sent);
+    // Cada seguidora admite una sola posición: un aviso por operación, no por cuenta.
+    let busy = |id| (id, vec![A, B], Reason::SlaveNotFree);
+    assert_eq!(skipped(&actions), [busy(100), busy(102)]);
+}
+
+#[test]
+fn what_a_busy_slave_missed_is_not_opened_when_it_becomes_free() {
+    let mut w = two();
+    let manual = w.position(900, 1.0);
+    w.terminal(A).positions.push(manual);
+    w.snap(A);
+    w.master_opens(100, 0.5);
+    w.close(A, PositionId(900));
+    assert_eq!(sends(&w.run(3_000)), []);
+    assert_eq!(w.trade_in(A, 100).state, TradeState::Discarded);
+}
+
+#[test]
+fn each_slave_can_fail_for_its_own_reason() {
+    let mut w = World::ready(config(vec![SlaveConfig { lot: LotMode::Multiplier(UNIT / 10), ..slave(A) }, slave(B)]));
+    let actions = w.master_opens(100, 0.05);
+    assert_eq!(opening(&actions).0, B);
+    assert_eq!(skipped(&actions), [(100, vec![A], Reason::BelowMinimum)]);
 }
 
 #[test]
@@ -110,7 +142,7 @@ fn trades_with_an_old_or_impossible_time_are_ignored() {
         w.terminal(MASTER).positions.push(p);
         let actions = w.snap(MASTER);
         assert_eq!(not_copied(&actions).first().map(|n| n.1), expected, "{offset}");
-        assert_eq!(sends(&actions).len(), usize::from(expected.is_none()), "{offset}");
+        assert_eq!(sends(&actions).len(), if expected.is_none() { 2 } else { 0 }, "{offset}");
     }
 }
 
@@ -162,7 +194,9 @@ fn a_busy_or_unavailable_slave_is_skipped() {
     for (name, change) in cases {
         let mut w = two();
         change(&mut w);
-        assert_eq!(opening(&w.master_opens(100, 0.5)).0, B, "{name}");
+        let actions = w.master_opens(100, 0.5);
+        assert_eq!(opening(&actions).0, B, "{name}");
+        assert_eq!(skipped(&actions), [(100, vec![A], Reason::SlaveNotFree)], "{name}");
     }
 }
 
@@ -202,18 +236,18 @@ fn symbols_must_be_configured_known_and_equivalent() {
     let mut p = w.position(100, 0.5);
     p.symbol = "EURUSD".into();
     w.terminal(MASTER).positions.push(p);
-    assert_eq!(not_copied(&w.snap(MASTER)), [(100, Reason::SymbolNotConfigured)]);
+    assert_eq!(skipped(&w.snap(MASTER)), [(100, vec![], Reason::SymbolNotConfigured)]); // un solo aviso para todas
 
     let cases = [
         (SymbolSpec { contract_size: 10, ..spec() }, Reason::ContractSize),
         (SymbolSpec { ioc: false, ..spec() }, Reason::FillingMode),
     ];
     for (spec, reason) in cases {
-        let mut w = two();
+        let mut w = one();
         w.specs(A, spec);
         assert_eq!(not_copied(&w.master_opens(100, 0.5)), [(100, reason)]);
     }
-    let mut w = two();
+    let mut w = one();
     w.input(Input::Symbols { account: A, specs: Default::default() });
     assert_eq!(not_copied(&w.master_opens(100, 0.5)), [(100, Reason::MissingSpec)]);
 }
@@ -229,14 +263,14 @@ fn the_symbol_can_have_another_name_in_the_slave() {
 #[test]
 fn fill_or_kill_is_preferred() {
     let mut w = two();
-    assert_eq!(opening(&w.master_opens(100, 0.5)).2.filling, Filling::ImmediateOrCancel);
     w.specs(B, SymbolSpec { fok: true, ..spec() });
-    assert_eq!(opening(&w.master_opens(101, 0.5)).2.filling, Filling::FillOrKill);
+    let fillings: Vec<Filling> = openings(&w.master_opens(100, 0.5)).into_iter().map(|o| o.2.filling).collect();
+    assert_eq!(fillings, [Filling::ImmediateOrCancel, Filling::FillOrKill]);
 }
 
 /// La foto se hizo hace `delay` milisegundos.
 fn delayed(delay: u64) -> (World, Vec<Action>) {
-    let mut w = two();
+    let mut w = one();
     let p = w.position(100, 0.5);
     let (taken_at, server_time) = (w.now, w.broker_time());
     w.now += delay;

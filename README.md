@@ -1,8 +1,8 @@
 # Copiador MT5
 
-Reparte cada operación de una cuenta maestra de MetaTrader 5 a una única cuenta seguidora libre.
+Copia cada operación de una cuenta maestra de MetaTrader 5 en todas las cuentas seguidoras. Cada seguidora tiene como máximo una posición: si está ocupada, esa operación no se copia en ella y se avisa.
 
-**Estado:** las reglas, el coordinador y el EA están hechos y probados con un MT5 simulado. Falta probarlos juntos en cuentas demo.
+**Estado:** las reglas, el coordinador y el EA están hechos y probados con un MT5 simulado. La versión que copia en una sola seguidora pasó las pruebas en cuentas demo; falta repetirlas copiando en todas.
 
 ## Pruebas automáticas
 
@@ -15,7 +15,7 @@ Para probar más secuencias aleatorias: `PROPTEST_CASES=5000 cargo test --releas
 1. Copiar `config.example.toml` como `config.toml` y poner tus cuentas demo.
 2. `cargo run --release`
 
-Comandos en su consola: `estado`, `terminar <operación>` y `salir`. El registro queda en `%LOCALAPPDATA%\copiador-mt5\registro.sqlite`. Los mensajes con el EA están en `docs/protocolo.md`.
+Comandos en su consola: `estado`, `terminar <operación> <seguidora>` y `salir`. El registro queda en `%LOCALAPPDATA%\copiador-mt5\registro.sqlite`. Los mensajes con el EA están en `docs/protocolo.md`.
 
 ## EA `CopyAgent`
 

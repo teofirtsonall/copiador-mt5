@@ -1,6 +1,4 @@
-//! Qué posiciones nuevas de la maestra se copian, a qué cuenta y con qué volumen.
-
-use std::cmp::Reverse;
+//! Qué posiciones nuevas de la maestra se copian, en qué cuentas y con qué volumen.
 
 use crate::state::State;
 use crate::types::*;
@@ -23,44 +21,77 @@ pub struct Timing {
 pub fn copy_new_trades(state: &mut State, timing: Timing, entropy: u64, out: &mut Vec<Action>) {
     let Some(snapshot) = state.master.view(timing.now) else { return };
     let (server_time, balance) = (snapshot.server_time, snapshot.balance);
-    let master = state.config.master;
     let mut new: Vec<Position> = snapshot.positions.clone();
-    new.retain(|p| !state.trades.contains_key(&TradeId { master, position: p.id }));
+    new.retain(|p| !already_seen(state, p.id));
     new.sort_by_key(|p| (p.opened_at, p.id));
 
-    for (i, position) in new.into_iter().enumerate() {
-        let id = TradeId { master, position: position.id };
-        let source = Source {
-            symbol: position.symbol.clone(),
-            side: position.side,
-            volume: position.volume,
-            price: position.open_price,
-            opened_at: position.opened_at,
-        };
-        let mut trade = Trade { id, state: TradeState::Ignored, reason: None, source, copy: None };
-        let assigned = match too_late(&timing, server_time.saturating_sub(position.opened_at)) {
-            Some(reason) => Err(reason),
-            None => {
-                trade.state = TradeState::Discarded;
-                assign(state, &position, balance, &timing, magic(entropy, i as u64))
-            }
-        };
-        match assigned {
-            Ok((mut copy, open)) => {
-                let send = copy.order(Command::Open(open));
-                trade.state = TradeState::Sent;
-                trade.copy = Some(copy);
-                out.push(Action::Save(trade.clone()));
-                out.push(send);
-            }
-            Err(reason) => {
-                trade.reason = Some(reason);
-                out.push(Action::Save(trade.clone()));
-                out.push(Action::Notify(Notice::NotCopied { trade: id, reason }));
+    let mut magics = (0..).map(|i| magic(entropy, i));
+    // Todo se guarda de una vez y después salen las órdenes: ninguna cuenta espera al disco por otra.
+    let mut sends = Vec::new();
+    for position in new {
+        let late = too_late(&timing, server_time.saturating_sub(position.opened_at));
+        let unknown = (!state.config.symbols.contains_key(&position.symbol)).then_some(Reason::SymbolNotConfigured);
+        if let Some(reason) = late.or(unknown) {
+            let outcome = if late.is_some() { TradeState::Ignored } else { TradeState::Discarded };
+            record(state, &position, None, outcome, Err(reason), out);
+            out.push(Action::Notify(Notice::NotCopied { position: position.id, slaves: vec![], reason }));
+            continue;
+        }
+        let mut skipped: Vec<(Reason, Vec<AccountId>)> = Vec::new();
+        for index in 0..state.slaves.len() {
+            let account = state.config.slaves[index].account;
+            let copied = prepare(state, index, &position, balance, &timing, magics.next().expect("no se acaban"));
+            match copied {
+                Ok((mut copy, open)) => {
+                    sends.push(copy.order(Command::Open(open)));
+                    record(state, &position, Some(account), TradeState::Sent, Ok(copy), out);
+                }
+                Err(reason) => {
+                    record(state, &position, Some(account), TradeState::Discarded, Err(reason), out);
+                    match skipped.iter_mut().find(|(r, _)| *r == reason) {
+                        Some((_, accounts)) => accounts.push(account),
+                        None => skipped.push((reason, vec![account])),
+                    }
+                }
             }
         }
-        state.trades.insert(id, trade);
+        for (reason, slaves) in skipped {
+            out.push(Action::Notify(Notice::NotCopied { position: position.id, slaves, reason }));
+        }
     }
+    out.append(&mut sends);
+}
+
+/// Una operación se decide una sola vez para todas las seguidoras: la que no pudo copiarla no la abre después.
+fn already_seen(state: &State, position: PositionId) -> bool {
+    let first = TradeId { master: state.config.master, position, slave: None };
+    let next = state.trades.range(first..).next();
+    next.is_some_and(|(id, _)| (id.master, id.position) == (first.master, position))
+}
+
+fn record(
+    state: &mut State,
+    p: &Position,
+    slave: Option<AccountId>,
+    outcome: TradeState,
+    copied: Result<Copy, Reason>,
+    out: &mut Vec<Action>,
+) {
+    let id = TradeId { master: state.config.master, position: p.id, slave };
+    let source = Source {
+        symbol: p.symbol.clone(),
+        side: p.side,
+        volume: p.volume,
+        price: p.open_price,
+        opened_at: p.opened_at,
+    };
+    let (copy, reason) = match copied {
+        Ok(copy) => (Some(copy), None),
+        Err(reason) => (None, Some(reason)),
+    };
+    let trade = Trade { id, state: outcome, reason, source, copy };
+    out.push(Action::Save(trade.clone()));
+    state.trades.insert(id, trade);
 }
 
 fn too_late(timing: &Timing, age: i64) -> Option<Reason> {
@@ -77,12 +108,19 @@ fn too_late(timing: &Timing, age: i64) -> Option<Reason> {
     }
 }
 
-fn assign(state: &State, p: &Position, master_balance: i64, timing: &Timing, magic: Magic) -> Result<(Copy, Open), Reason> {
+/// La copia y la orden de apertura para esa seguidora, o por qué no se puede.
+fn prepare(
+    state: &State,
+    index: usize,
+    p: &Position,
+    master_balance: i64,
+    timing: &Timing,
+    magic: Magic,
+) -> Result<(Copy, Open), Reason> {
     let max_deviation = *state.config.symbols.get(&p.symbol).ok_or(Reason::SymbolNotConfigured)?;
     let (now, expires_at) = (timing.now, timing.taken_at + EXPIRY_MS);
-    let index = next_free_slave(state, now).ok_or(Reason::NoFreeSlave)?;
     let (slave, link) = (&state.config.slaves[index], &state.slaves[index]);
-    let view = link.view(now).ok_or(Reason::NoFreeSlave)?;
+    let view = link.view(now).filter(|v| is_free(state, index, v)).ok_or(Reason::SlaveNotFree)?;
 
     let symbol = slave.symbols.get(&p.symbol).unwrap_or(&p.symbol);
     let master_spec = state.master.specs.get(&p.symbol).ok_or(Reason::MissingSpec)?;
@@ -108,12 +146,10 @@ fn assign(state: &State, p: &Position, master_balance: i64, timing: &Timing, mag
         return Err(Reason::AboveMaximum);
     }
 
-    let turn = 1 + state.trades.values().filter_map(|t| t.copy.as_ref()).map(|c| c.turn).max().unwrap_or(0);
     let copy = Copy {
         slave: slave.account,
         symbol: symbol.clone(),
         magic,
-        turn,
         requested: volume,
         created_at: view.server_time,
         expires_at,
@@ -149,20 +185,12 @@ fn assign(state: &State, p: &Position, master_balance: i64, timing: &Timing, mag
     Ok((copy, open))
 }
 
-/// La que lleva más tiempo sin recibir una operación; en empate, la primera de la configuración.
-fn next_free_slave(state: &State, now: u64) -> Option<usize> {
-    let copies = |account| state.trades.values().filter(move |t| t.copy.as_ref().is_some_and(|c| c.slave == account));
-    let free = |&i: &usize| {
-        let (account, link) = (state.config.slaves[i].account, &state.slaves[i]);
-        let idle = link.view(now).is_some_and(|s| {
-            s.trading_allowed && s.positions.is_empty() && s.pending_orders == 0 && s.in_flight.is_empty()
-        });
-        idle && link.settled() && copies(account).all(|t| t.state.is_final())
-    };
-    let last_turn = |i: usize| {
-        copies(state.config.slaves[i].account).filter_map(|t| t.copy.as_ref()).map(|c| c.turn).max()
-    };
-    (0..state.slaves.len()).filter(free).max_by_key(|&i| (Reverse(last_turn(i)), Reverse(i)))
+/// Una seguidora tiene como máximo una posición, sea o no del sistema.
+fn is_free(state: &State, index: usize, view: &Snapshot) -> bool {
+    let account = state.config.slaves[index].account;
+    let unfinished = state.trades.values().any(|t| t.id.slave == Some(account) && !t.state.is_final());
+    let idle = view.positions.is_empty() && view.pending_orders == 0 && view.in_flight.is_empty();
+    idle && view.trading_allowed && state.slaves[index].settled() && !unfinished
 }
 
 /// Positivo y de 63 bits. Mezcla el azar del suceso (splitmix64) para sacar varios de uno.

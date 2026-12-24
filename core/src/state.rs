@@ -61,7 +61,7 @@ impl State {
     /// Lo que el EA de esa cuenta debe buscar en su historial.
     pub fn tracked(&self, account: AccountId) -> Vec<Track> {
         let unfinished = self.trades.values().filter(|t| !t.state.is_final());
-        unfinished
+        let mut tracked: Vec<Track> = unfinished
             .filter_map(|trade| {
                 let copy = trade.copy.as_ref()?;
                 if trade.id.master == account {
@@ -70,7 +70,9 @@ impl State {
                 let search = Track::Magic { magic: copy.magic, since: copy.created_at };
                 (copy.slave == account).then(|| copy.position.map_or(search, Track::Position))
             })
-            .collect()
+            .collect();
+        tracked.dedup(); // la maestra, una vez aunque tenga varias copias
+        tracked
     }
 
     fn advance_trades(&mut self, now: u64, out: &mut Vec<Action>) {
