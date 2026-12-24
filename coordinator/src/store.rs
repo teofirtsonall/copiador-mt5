@@ -117,6 +117,11 @@ impl Store {
         Ok((Store { db, panel, states }, trades))
     }
 
+    /// Cómo quedó guardada esa operación.
+    pub fn state(&self, trade: TradeId) -> Option<TradeState> {
+        self.states.get(&trade).copied()
+    }
+
     /// Guarda todas o ninguna. Al volver sin error, están en disco.
     pub fn save(&mut self, trades: &[Trade], moment: Moment) -> Result<()> {
         let at = unix_ms()?;

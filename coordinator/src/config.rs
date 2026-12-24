@@ -105,7 +105,7 @@ impl Settings {
                     return Err(format!("la cuenta {} tiene un factor no válido: {factor}", account.0).into());
                 }
             };
-            slaves.push(SlaveConfig { account, lot, symbols: slave.simbolos });
+            slaves.push(SlaveConfig { account, lot, symbols: slave.simbolos, paused: false });
         }
 
         let mut symbols = BTreeMap::new();
@@ -121,7 +121,7 @@ impl Settings {
             currency: file.divisa,
             servers,
             names,
-            rules: Config { master, slaves, symbols },
+            rules: Config { master, slaves, symbols, paused: false },
         })
     }
 

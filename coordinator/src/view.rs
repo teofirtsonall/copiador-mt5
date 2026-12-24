@@ -44,7 +44,7 @@ pub fn state<'a>(
 ) -> PanelState {
     let unknown = Account::default();
     let rules = &settings.rules;
-    let account = |account: AccountId, role: Role, lot: Option<Lot>| {
+    let account = |account: AccountId, role: Role, lot: Option<Lot>, paused: bool| {
         let seen = accounts.get(&account).unwrap_or(&unknown);
         let (offset, recovered) = results(account);
         let position = |p: &Position| PositionState {
@@ -68,18 +68,18 @@ pub fn state<'a>(
             recovered,
             balance: seen.balance,
             trade_problem: seen.trade_problem.clone(),
-            paused: false,
+            paused,
             lot,
             positions: seen.positions.iter().map(position).collect(),
         }
     };
-    let slaves = rules.slaves.iter().map(|s| account(s.account, Role::Slave, Some(lot(s.lot))));
+    let slaves = rules.slaves.iter().map(|s| account(s.account, Role::Slave, Some(lot(s.lot)), s.paused));
     PanelState {
         at,
-        paused: false,
+        paused: rules.paused,
         results: stored,
         master_order: None,
-        accounts: std::iter::once(account(rules.master, Role::Master, None)).chain(slaves).collect(),
+        accounts: std::iter::once(account(rules.master, Role::Master, None, false)).chain(slaves).collect(),
         copies: copies(settings, accounts, trades),
         symbols: symbols(settings, accounts),
         notices: notices.map(|(at, text)| NoticeState { at, text }).collect(),
@@ -347,6 +347,7 @@ mod tests {
             (open(), None, same, true, Same),
             (trade(S::Closing), None, same, true, Closing),
             (trade(S::Closing), same, same, false, ClosesOnReturn),
+            (trade(S::Closing), same, same, true, Closing), // la cerró el usuario; la maestra sigue
             // Apareció cuando ya había terminado.
             (trade(S::Rejected), same, same, true, Closing),
             (trade(S::Rejected), None, same, false, ClosesOnReturn),
@@ -435,6 +436,18 @@ mod tests {
             (4, 2002, Closing, Some(9), None),
         ];
         assert_eq!(copies, expected);
+    }
+
+    #[test]
+    fn a_pause_is_shown_where_it_was_set() {
+        let mut settings = Settings::parse(CONFIG).unwrap();
+        let mut paused = |all: bool, second: bool| {
+            (settings.rules.paused, settings.rules.slaves[1].paused) = (all, second);
+            let state = state(&settings, &BTreeMap::new(), std::iter::empty(), |_| (None, true), 0, std::iter::empty(), 0);
+            (state.paused, state.accounts.iter().map(|a| a.paused).collect::<Vec<_>>())
+        };
+        assert_eq!(paused(false, true), (false, vec![false, false, true]));
+        assert_eq!(paused(true, false), (true, vec![false, false, false]));
     }
 
     #[test]

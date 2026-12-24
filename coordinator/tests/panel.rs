@@ -520,6 +520,7 @@ fn notices_for_the_panel_have_no_account_numbers() {
     let all = [
         (Notice::NotCopied { position, slaves: vec![], reason: Reason::Late }, "Compra de GOLD no copiada: se abrió"),
         (Notice::NotCopied { position, slaves: vec![account, AccountId(B)], reason }, "Compra de GOLD no copiada en Ana, Luis: "),
+        (Notice::NotCopied { position, slaves: vec![account], reason: Reason::Paused }, "Compra de GOLD no copiada en Ana: el copiado está en pausa."),
         (Notice::Rejected { trade, reason: Reason::Broker }, "Compra de GOLD no abierta en Ana: la rechazó el bróker."),
         (Notice::Unresolved { trade }, "Compra de GOLD en Ana"),
         (Notice::CloseUnconfirmed { trade, account }, "Compra de GOLD ya no aparece en Ana"),
@@ -549,4 +550,102 @@ fn notices_for_the_panel_have_no_account_numbers() {
             assert!(!text.contains(|c: char| c.is_ascii_digit()), "{text}");
         }
     }
+}
+
+// --- El aviso de que se copió ---
+
+/// Los avisos de copias que ve el panel, el más reciente primero.
+fn copied(panel: &Panel) -> Vec<String> {
+    let texts = panel.states().last().map(|s| s.notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>());
+    texts.unwrap_or_default().into_iter().filter(|t| t.contains(" copiada en ") && !t.contains("no copiada")).collect()
+}
+
+/// Da tiempo a que saliera otro, y comprueba que son esos.
+fn only(panel: &Panel, expected: &[&str]) {
+    eventually(&format!("avisa: {expected:?}"), || copied(panel) == expected);
+    sleep(Duration::from_millis(600));
+    assert_eq!(copied(panel), expected);
+}
+
+#[test]
+fn the_panel_is_told_once_that_every_slave_copied() {
+    let mut office = Office::open();
+    let [master, a, b] = office.staffed();
+    let panel = Panel::open(&office, false);
+    master.open(1, 0.5);
+    let once = ["Compra de GOLD copiada en las 2 seguidoras."];
+    only(&panel, &once);
+    // Es solo para el panel: ni en la consola ni en MT5.
+    assert!(!office.logged("copiada en"));
+    assert!([&master, &a, &b].iter().all(|t| t.with(|t| t.alerts.iter().all(|a| !a.contains("copiada en")))));
+
+    // Ni al volver una seguidora ni al reiniciar el coordinador se repite.
+    let keep = |t: Terminal| {
+        let kept = t.with(|t| (t.positions.clone(), t.history.clone()));
+        t.disconnect();
+        kept
+    };
+    let back = |office: &Office, account: u64, kept: (Vec<Position>, Vec<coordinator::protocol::History>)| {
+        office.terminal_with(account, |t| (t.positions, t.history) = kept)
+    };
+    let a = back(&office, A, keep(a));
+    eventually("vuelve", || a.with(|t| t.acks > 3));
+    only(&panel, &once);
+    office.stop();
+    let kept = [master, a, b].map(keep);
+    office.start(&[A, B]).unwrap();
+    let panel = Panel::open(&office, false);
+    let [master, a, b] = kept;
+    let terminals = [back(&office, MASTER, master), back(&office, A, a), back(&office, B, b)];
+    eventually("vuelven", || terminals.iter().all(|t| t.with(|t| t.acks > 3)));
+    only(&panel, &once);
+    // Lo que pase después con las copias, tampoco.
+    terminals[0].close(1);
+    eventually("se cierran", || office.state(1) == "Closed");
+    only(&panel, &once);
+}
+
+#[test]
+fn the_only_slave_is_not_counted() {
+    let office = Office::with(settings(&[(A, "modo = \"mismo\"")], "GOLD"), print_to);
+    let [master, _a] = [MASTER, A].map(|x| office.terminal(x));
+    sleep(Duration::from_millis(1_300));
+    let panel = Panel::open(&office, false);
+    master.open(1, 0.5);
+    only(&panel, &["Compra de GOLD copiada en la seguidora."]);
+}
+
+#[test]
+fn if_only_some_copied_the_notice_names_them() {
+    let office = Office::open();
+    let [master, a, b] = office.staffed();
+    let panel = Panel::open(&office, false);
+    a.with(|t| t.open_by_hand(900));
+    eventually("se ve la ajena", || panel.shows(|s| s.accounts[1].positions.len() == 1));
+    master.open(1, 0.5);
+    only(&panel, &["Compra de GOLD copiada en Seguidora 2."]);
+    // Si no se copia en ninguna no se dice nada: ya sale por qué.
+    master.open(2, 0.5);
+    eventually("se descarta", || office.state(2) == "Discarded");
+    only(&panel, &["Compra de GOLD copiada en Seguidora 2."]);
+    assert_eq!(b.with(|t| t.positions.len()), 1);
+}
+
+#[test]
+fn a_copy_confirmed_later_has_its_own_notice() {
+    let office = Office::open();
+    let [master, a, _b] = office.staffed();
+    let panel = Panel::open(&office, false);
+    a.with(|t| t.frozen = true);
+    master.open(1, 0.5);
+    // Mientras se espera a la otra no se dice nada; al pasar a dudosa, lo que ya se sabe.
+    eventually("la segunda se copia", || office.state_in(B, 1) == "Open");
+    assert_eq!((office.state_in(A, 1).as_str(), copied(&panel)), ("Sent", vec![]));
+    only(&panel, &["Compra de GOLD copiada en Seguidora 2."]);
+    let now = (office.clock)();
+    a.with(|t| {
+        let order = t.orders[0].clone();
+        t.execute(order, now);
+    });
+    only(&panel, &["Compra de GOLD copiada en Seguidora 1.", "Compra de GOLD copiada en Seguidora 2."]);
 }

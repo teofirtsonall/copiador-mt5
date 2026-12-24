@@ -5,6 +5,7 @@
 
 mod common;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use common::*;
 use copier_core::*;
@@ -31,6 +32,12 @@ enum Op {
     Valid(AccountId, bool),
     Mute(AccountId, bool),
     StaleSnapshot(AccountId),
+    /// Pausa o reanuda esa seguidora, o todas.
+    Pause(Option<AccountId>, bool),
+    /// Lotaje nuevo, en tanto por ciento.
+    Lot(AccountId, u64),
+    /// El usuario cierra una copia, o lo intenta con una que ya no se puede.
+    UserClose(usize),
     Restart,
     /// El coordinador cae tras ejecutar tantas acciones del próximo suceso que tenga más.
     CrashAfter(usize),
@@ -77,8 +84,36 @@ struct Terminal {
     last: Option<Snapshot>,
 }
 
+/// Lo que llegó a pasar en todas las secuencias: sin esto, una operación que no hiciera nada no se notaría.
+#[derive(Debug)]
+struct Counts {
+    skipped_by_pause: AtomicUsize,
+    followed_in_pause: AtomicUsize,
+    closed_in_pause: AtomicUsize,
+    opened_with_new_lot: AtomicUsize,
+    reduced_after_new_lot: AtomicUsize,
+    closed_by_user: AtomicUsize,
+    user_close_refused: AtomicUsize,
+}
+
+static COUNTS: Counts = Counts {
+    skipped_by_pause: AtomicUsize::new(0),
+    followed_in_pause: AtomicUsize::new(0),
+    closed_in_pause: AtomicUsize::new(0),
+    opened_with_new_lot: AtomicUsize::new(0),
+    reduced_after_new_lot: AtomicUsize::new(0),
+    closed_by_user: AtomicUsize::new(0),
+    user_close_refused: AtomicUsize::new(0),
+};
+
+fn count(counter: &AtomicUsize) {
+    counter.fetch_add(1, Relaxed);
+}
+
 struct Sim {
     state: Option<State>,
+    /// La que el coordinador tiene guardada: también vale tras un reinicio.
+    config: Config,
     disk: BTreeMap<TradeId, Trade>,
     now: u64,
     entropy: u64,
@@ -92,6 +127,12 @@ struct Sim {
     seen: BTreeSet<PositionId>,
     /// Copias con un rechazo o un cambio manual: no tienen por qué igualar a la maestra.
     disturbed: BTreeSet<Magic>,
+    /// Lo que se abrió en la maestra con cada seguidora en pausa.
+    opened_in_pause: BTreeSet<(PositionId, AccountId)>,
+    /// Copias abiertas que el usuario mandó cerrar.
+    user_closed: BTreeSet<TradeId>,
+    /// El lotaje con el que se abrió cada copia.
+    lots: BTreeMap<Magic, LotMode>,
     copied: usize,
 }
 
@@ -113,7 +154,8 @@ impl Sim {
             (a, t)
         };
         let mut sim = Sim {
-            state: Some(State::new(Sim::config())),
+            state: Some(State::new(config(vec![slave(A), slave(B)]))),
+            config: config(vec![slave(A), slave(B)]),
             disk: BTreeMap::new(),
             now: 10_000,
             entropy: 0,
@@ -124,6 +166,9 @@ impl Sim {
             initial: BTreeMap::new(),
             seen: BTreeSet::new(),
             disturbed: BTreeSet::new(),
+            opened_in_pause: BTreeSet::new(),
+            user_closed: BTreeSet::new(),
+            lots: BTreeMap::new(),
             copied: 0,
         };
         ACCOUNTS.iter().for_each(|&a| sim.connect(a));
@@ -131,8 +176,12 @@ impl Sim {
         sim
     }
 
-    fn config() -> Config {
-        config(vec![slave(A), slave(B)])
+    fn slave(&self, account: AccountId) -> &SlaveConfig {
+        self.config.slaves.iter().find(|s| s.account == account).unwrap()
+    }
+
+    fn paused(&self, account: AccountId) -> bool {
+        self.config.paused || self.slave(account).paused
     }
 
     fn t(&mut self, account: AccountId) -> &mut Terminal {
@@ -155,7 +204,7 @@ impl Sim {
 
     fn restart(&mut self) {
         let saved = self.disk.values().cloned().collect();
-        self.state = Some(State::restore(Sim::config(), saved, self.now).unwrap());
+        self.state = Some(State::restore(self.config.clone(), saved, self.now).unwrap());
         for account in ACCOUNTS {
             if self.t(account).connected {
                 self.connect(account);
@@ -173,6 +222,13 @@ impl Sim {
         for action in actions {
             match action {
                 Action::Save(trade) => {
+                    let old = self.disk.get(&trade.id);
+                    if old.is_none() && trade.reason == Some(Reason::Paused) {
+                        count(&COUNTS.skipped_by_pause);
+                    }
+                    if trade.state == TradeState::Closed && trade.reason == Some(Reason::ClosedByUser) {
+                        count(&COUNTS.closed_by_user);
+                    }
                     self.disk.insert(trade.id, trade);
                 }
                 Action::Send { account, order } => self.send(account, order),
@@ -192,16 +248,38 @@ impl Sim {
         assert!(trade.copy.as_ref().unwrap().last_request >= order.request, "petición sin guardar");
         let (now, broker) = (self.now, BROKER + self.now as i64);
         let master = self.t(MASTER).positions.iter().find(|p| p.id == trade.id.position).cloned();
+        let (paused, lot) = (self.paused(account), self.slave(account).lot);
         match &order.command {
-            Command::Open(_) => {
+            Command::Open(open) => {
+                assert!(!paused, "apertura en pausa");
+                assert!(!self.opened_in_pause.contains(&(trade.id.position, account)), "se copió lo abierto en pausa");
+                let percent = if let LotMode::Multiplier(factor) = lot { factor / (UNIT / 100) } else { 100 };
+                let step = lots(0.01).0;
+                let expected = self.initial[&trade.id.position].0 / step * percent / 100 * step;
+                assert_eq!(open.volume, Volume(expected), "no es el lotaje de ahora");
+                self.lots.insert(order.magic, lot);
+                if lot != LotMode::Same {
+                    count(&COUNTS.opened_with_new_lot);
+                }
                 if let Some(master) = master {
                     assert!(broker - master.opened_at <= 3_000, "apertura tardía");
                 }
             }
             Command::Close { .. } => {
-                assert!(trade.state.is_final() || master.is_none(), "cierre sin confirmar");
+                let asked = self.user_closed.contains(&trade.id);
+                assert!(trade.state.is_final() || master.is_none() || asked, "cierre sin confirmar");
+                if paused {
+                    count(&COUNTS.closed_in_pause);
+                }
             }
-            Command::Change { .. } | Command::Reduce { .. } => {}
+            Command::Change { .. } | Command::Reduce { .. } => {
+                if paused {
+                    count(&COUNTS.followed_in_pause);
+                }
+                if matches!(order.command, Command::Reduce { .. }) && self.lots[&order.magic] != lot {
+                    count(&COUNTS.reduced_after_new_lot);
+                }
+            }
         }
 
         let t = self.t(account);
@@ -399,6 +477,8 @@ impl Sim {
                 self.initial.insert(id, volume);
                 let p = self.new_position(id, volume);
                 self.open(MASTER, p);
+                let paused = [A, B].into_iter().filter(|a| self.paused(*a)).map(|a| (id, a)).collect::<Vec<_>>();
+                self.opened_in_pause.extend(paused);
             }
             Op::Close(i) => {
                 if let Some(id) = pick(&self.t(MASTER).positions, i) {
@@ -459,6 +539,32 @@ impl Sim {
                     self.input(Input::Snapshot { account, snapshot });
                 }
             }
+            Op::Pause(account, paused) => {
+                match account {
+                    None => self.config.paused = paused,
+                    Some(account) => self.config.slaves.iter_mut().filter(|s| s.account == account).for_each(|s| s.paused = paused),
+                }
+                self.input(Input::Configure { config: self.config.clone() });
+            }
+            Op::Lot(account, percent) => {
+                let lot = LotMode::Multiplier(UNIT / 100 * percent);
+                self.config.slaves.iter_mut().filter(|s| s.account == account).for_each(|s| s.lot = lot);
+                self.input(Input::Configure { config: self.config.clone() });
+            }
+            Op::UserClose(i) => {
+                // Una de cada cuatro veces vale cualquiera, también las terminadas.
+                let wanted = |t: &&Trade| i % 4 == 0 || !t.state.is_final();
+                let trades: Vec<(TradeId, TradeState)> = self.disk.values().filter(wanted).map(|t| (t.id, t.state)).collect();
+                if let Some(&(trade, state)) = trades.get(i / 4 % trades.len().max(1)) {
+                    let connected = trade.slave.is_some_and(|a| self.terminals[&a].connected);
+                    if state == TradeState::Open && connected {
+                        self.user_closed.insert(trade);
+                    } else {
+                        count(&COUNTS.user_close_refused);
+                    }
+                    self.input(Input::CloseCopy { trade });
+                }
+            }
             Op::Restart => self.restart(),
             Op::CrashAfter(n) => self.crash_after = Some(n),
         }
@@ -479,6 +585,7 @@ impl Sim {
     }
 
     /// Todo vuelve a funcionar: no debe quedar nada huérfano, distinto ni bloqueado.
+    /// Las pausas siguen puestas: solo impiden copiar lo nuevo.
     fn settle(&mut self) {
         self.crash_after = None;
         for account in ACCOUNTS {
@@ -510,6 +617,10 @@ impl Sim {
         }
         self.wait(20_000);
         assert!(self.disk.values().all(|t| t.state.is_final()), "operación bloqueada");
+        for account in [None, Some(A), Some(B)] {
+            self.apply(Op::Pause(account, false));
+        }
+        self.wait(1_000);
         let before = self.copied;
         self.apply(Op::Open(10));
         self.wait(2_000);
@@ -523,6 +634,7 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
     let answer = prop::sample::select(vec![Answer::Fill, Answer::Fill, Answer::HalfFill, Answer::Reject, Answer::Retry]);
     let delay = prop_oneof![3 => 0..1_000u64, 1 => 1_000..60_000u64];
     let fate = (delay, answer, any::<bool>()).prop_map(|(delay, answer, lost)| Fate { delay, answer, lost });
+    let whom = prop::sample::select(vec![None, None, Some(A), Some(B)]);
     let op = prop_oneof![
         8 => (1..100u64).prop_map(Op::Open),
         4 => any::<usize>().prop_map(Op::Close),
@@ -534,6 +646,9 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         12 => (50..2_500u64).prop_map(Op::Wait),
         3 => (5_000..40_000u64).prop_map(Op::Wait),
         1 => Just(Op::Wait(310_000)),
+        5 => (whom, prop::bool::weighted(0.4)).prop_map(|(a, on)| Op::Pause(a, on)),
+        5 => (slave.clone(), 10..=100u64).prop_map(|(a, percent)| Op::Lot(a, percent)),
+        3 => any::<usize>().prop_map(Op::UserClose),
         5 => (slave, fate).prop_map(|(a, f)| Op::Fate(a, f)),
         3 => (account.clone(), any::<bool>()).prop_map(|(a, on)| Op::Connect(a, on)),
         3 => (account.clone(), any::<bool>()).prop_map(|(a, on)| Op::Valid(a, on)),
@@ -542,12 +657,21 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
         2 => Just(Op::Restart),
         2 => (0..4usize).prop_map(Op::CrashAfter),
     ];
-    prop::collection::vec(op, 1..60)
+    prop::collection::vec(op, 1..80)
+}
+
+#[test]
+fn nothing_forbidden_ever_happens() {
+    sequences();
+    println!("{COUNTS:#?}");
+    // Seguir con otro lotaje o en pausa pasa pocas veces: con 256 secuencias podría faltar por azar.
+    let Counts { skipped_by_pause, closed_in_pause, opened_with_new_lot, closed_by_user, user_close_refused, .. } = &COUNTS;
+    let all = [skipped_by_pause, closed_in_pause, opened_with_new_lot, closed_by_user, user_close_refused];
+    assert!(all.iter().all(|n| n.load(Relaxed) > 0), "algo nuevo no llegó a pasar en ninguna secuencia: {COUNTS:#?}");
 }
 
 proptest! {
-    #[test]
-    fn nothing_forbidden_ever_happens(ops in ops()) {
+    fn sequences(ops in ops()) {
         let mut sim = Sim::new();
         for op in ops {
             sim.apply(op);

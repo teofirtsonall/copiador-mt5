@@ -6,7 +6,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use copier_core::{
-    AccountId, Action, Event, Input, Notice, Order, Outcome, PositionId, Snapshot, State, Track, Trade, TradeId, step,
+    AccountId, Action, Event, Input, Notice, Order, Outcome, PositionId, Snapshot, State, Track, Trade, TradeId,
+    TradeState, step,
 };
 
 use crate::Result;
@@ -53,6 +54,8 @@ pub struct Engine {
     results: Results,
     /// Las veces que se han guardado resultados nuevos.
     stored: u64,
+    /// Copias confirmadas sin avisar aún: su operación, y en qué seguidoras.
+    copied: BTreeMap<TradeId, BTreeSet<AccountId>>,
     /// Avisos sin guardar: esperan a que las reglas terminen.
     notices: Vec<(i64, String)>,
     /// Ya se dijo que no se puede guardar lo del panel.
@@ -91,6 +94,7 @@ impl Engine {
             inputs: VecDeque::new(),
             results: Results::default(),
             stored: 0,
+            copied: BTreeMap::new(),
             notices: Vec::new(),
             unsaved: false,
             panels: Panels::default(),
@@ -331,7 +335,10 @@ impl Engine {
         let mut notices = Vec::new();
         for action in actions {
             match action {
-                Action::Save(trade) => unsaved.push(trade),
+                Action::Save(trade) => {
+                    self.note_copied(&trade);
+                    unsaved.push(trade);
+                }
                 Action::Send { account, order } => {
                     self.save(&mut unsaved, moment)?;
                     self.send(account, order);
@@ -342,7 +349,8 @@ impl Engine {
         self.save(&mut unsaved, moment)?;
         // Lo que ocurre en la maestra se repite por cada copia: basta con decirlo una vez.
         notices.dedup_by_key(|n| notice::text(n));
-        notices.iter().try_for_each(|n| self.notify(n))
+        notices.iter().try_for_each(|n| self.notify(n))?;
+        self.announce_copies()
     }
 
     fn save(&mut self, trades: &mut Vec<Trade>, moment: Moment) -> Result<()> {
@@ -373,6 +381,49 @@ impl Engine {
     }
 
     // --- Para el panel: siempre después de las reglas, y si falla se sigue copiando ---
+
+    /// Se compara con lo guardado: así no se repite tras un reinicio.
+    fn note_copied(&mut self, trade: &Trade) {
+        let confirmed = trade.copy.as_ref().filter(|c| c.position.is_some());
+        let waited = matches!(self.store.state(trade.id), Some(TradeState::Sent | TradeState::Unknown));
+        if let Some(copy) = confirmed.filter(|_| waited) {
+            self.copied.entry(TradeId { slave: None, ..trade.id }).or_default().insert(copy.slave);
+        }
+    }
+
+    /// Un aviso por operación, cuando ya no se espera respuesta de ninguna seguidora. Una dudosa
+    /// puede tardar mucho: no se la espera, y tendrá el suyo.
+    fn announce_copies(&mut self) -> Result<()> {
+        if self.copied.is_empty() {
+            return Ok(());
+        }
+        let sent = self.unfinished().filter(|t| t.state == TradeState::Sent);
+        let sent: BTreeSet<TradeId> = sent.map(|t| TradeId { slave: None, ..t.id }).collect();
+        let (waiting, ready) = std::mem::take(&mut self.copied).into_iter().partition(|(operation, _)| sent.contains(operation));
+        self.copied = waiting;
+        let ready: BTreeMap<TradeId, BTreeSet<AccountId>> = ready;
+        for (operation, copied) in ready {
+            let slaves = self.settings.rules.slaves.iter().map(|s| s.account);
+            let accounts: Vec<AccountId> = slaves.filter(|a| copied.contains(a)).collect();
+            let total = self.settings.rules.slaves.len();
+            let text = self.with_names(|names| notice::copied(operation.position, &accounts, total, names));
+            self.remember(unix_ms()?, text);
+        }
+        Ok(())
+    }
+
+    fn with_names(&self, say: impl FnOnce(&Names) -> String) -> String {
+        let source = |p: PositionId| {
+            self.state.iter().flat_map(State::trades).find(|t| t.id.position == p).map(|t| &t.source)
+        };
+        say(&Names { accounts: &self.settings.names, source: &source })
+    }
+
+    fn remember(&mut self, at: i64, text: String) {
+        self.notices.push((at, text.clone()));
+        self.recent.push_front((at, text));
+        self.recent.truncate(NOTICES_SHOWN);
+    }
 
     fn ask_results(&mut self, account: AccountId, snapshot: &Snapshot) -> Result<()> {
         let known = self.results.offset(account);
@@ -443,14 +494,8 @@ impl Engine {
     fn notify(&mut self, notice: &Notice) -> Result<()> {
         let text = notice::text(notice);
         self.log(&text)?;
-        let source = |p: PositionId| {
-            self.state.iter().flat_map(State::trades).find(|t| t.id.position == p).map(|t| &t.source)
-        };
-        let for_panel = notice::for_panel(notice, &Names { accounts: &self.settings.names, source: &source });
         let at = unix_ms()?;
-        self.notices.push((at, for_panel.clone()));
-        self.recent.push_front((at, for_panel));
-        self.recent.truncate(NOTICES_SHOWN);
+        self.remember(at, self.with_names(|names| notice::for_panel(notice, names)));
         match notice {
             Notice::TerminalUp { account } => {
                 self.down.remove(account);

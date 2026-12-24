@@ -71,6 +71,8 @@ pub struct Config {
     pub slaves: Vec<SlaveConfig>,
     /// Símbolos que se copian, con el nombre de la maestra, y su desviación máxima.
     pub symbols: BTreeMap<String, Price>,
+    /// Ninguna seguidora copia operaciones nuevas; lo abierto se sigue igual.
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +81,14 @@ pub struct SlaveConfig {
     pub lot: LotMode,
     /// Nombre en la maestra -> nombre en la seguidora, solo si cambia.
     pub symbols: BTreeMap<String, String>,
+    /// Como [`Config::paused`], solo en esta.
+    pub paused: bool,
+}
+
+impl Config {
+    pub(crate) fn pauses(&self, slave: &SlaveConfig) -> bool {
+        self.paused || slave.paused
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +122,10 @@ pub enum Input {
     Result { account: AccountId, magic: Magic, request: u64, outcome: Outcome },
     /// El usuario da por terminada una operación bloqueada.
     Finish { trade: TradeId },
+    /// Pausas, lotajes y símbolos nuevos para las operaciones siguientes. Con otras cuentas no cambia nada.
+    Configure { config: Config },
+    /// El usuario cierra esta copia; la maestra y las demás siguen. Solo si está abierta y se ve su cuenta.
+    CloseCopy { trade: TradeId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +388,8 @@ pub enum Reason {
     /// Su hora es posterior a la del último precio.
     StaleClock,
     SymbolNotConfigured,
+    /// Se abrió con el copiado en pausa.
+    Paused,
     MissingSpec,
     ContractSize,
     FillingMode,
@@ -390,6 +406,8 @@ pub enum Reason {
     NoTrace,
     ClosedByMaster,
     ClosedInSlave,
+    /// El usuario cerró solo esta copia.
+    ClosedByUser,
     FinishedByUser,
 }
 

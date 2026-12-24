@@ -21,11 +21,11 @@ pub fn price(v: f64) -> Price {
 }
 
 pub fn slave(account: AccountId) -> SlaveConfig {
-    SlaveConfig { account, lot: LotMode::Same, symbols: BTreeMap::new() }
+    SlaveConfig { account, lot: LotMode::Same, symbols: BTreeMap::new(), paused: false }
 }
 
 pub fn config(slaves: Vec<SlaveConfig>) -> Config {
-    Config { master: MASTER, slaves, symbols: BTreeMap::from([(GOLD.into(), price(0.3))]) }
+    Config { master: MASTER, slaves, symbols: BTreeMap::from([(GOLD.into(), price(0.3))]), paused: false }
 }
 
 pub fn spec() -> SymbolSpec {
@@ -34,6 +34,7 @@ pub fn spec() -> SymbolSpec {
 
 pub struct World {
     pub state: Option<State>,
+    pub config: Config,
     pub now: u64,
     pub terminals: BTreeMap<AccountId, Snapshot>,
     entropy: u64,
@@ -49,7 +50,7 @@ impl World {
 
     pub fn cold(config: Config) -> World {
         let accounts: Vec<AccountId> = std::iter::once(config.master).chain(config.slaves.iter().map(|s| s.account)).collect();
-        let mut w = World { state: Some(State::new(config)), now: 1_000, terminals: BTreeMap::new(), entropy: 7 };
+        let mut w = World { state: Some(State::new(config.clone())), config, now: 1_000, terminals: BTreeMap::new(), entropy: 7 };
         for account in accounts {
             let snapshot = Snapshot { valid: true, trading_allowed: true, balance: 100_000, ..Default::default() };
             w.terminals.insert(account, snapshot);
@@ -74,6 +75,20 @@ impl World {
         let (state, actions) = step(self.state.take().unwrap(), event);
         self.state = Some(state);
         actions
+    }
+
+    /// Cambia la configuración en marcha.
+    pub fn configure(&mut self, change: impl FnOnce(&mut Config)) -> Vec<Action> {
+        change(&mut self.config);
+        self.input(Input::Configure { config: self.config.clone() })
+    }
+
+    /// Pausa o reanuda una seguidora, o todas.
+    pub fn pause(&mut self, account: Option<AccountId>, paused: bool) -> Vec<Action> {
+        self.configure(|config| match account {
+            None => config.paused = paused,
+            Some(account) => config.slaves.iter_mut().filter(|s| s.account == account).for_each(|s| s.paused = paused),
+        })
     }
 
     pub fn terminal(&mut self, account: AccountId) -> &mut Snapshot {
@@ -193,6 +208,7 @@ impl World {
     pub fn restart(&mut self, config: Config) -> Vec<Action> {
         let saved = self.state.as_ref().unwrap().trades().cloned().collect();
         self.now += 5_000;
+        self.config = config.clone();
         self.state = Some(State::restore(config, saved, self.now).unwrap());
         let accounts: Vec<AccountId> = self.terminals.keys().copied().collect();
         accounts.into_iter().flat_map(|account| self.connect(account)).collect()

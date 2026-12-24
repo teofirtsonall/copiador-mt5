@@ -93,7 +93,8 @@ Con `read_only: true` solo se admite `history`. De momento funcionan `history` y
 - **Cuentas.** `up` dice si responde. Si no, se ven su saldo y sus posiciones de la última foto válida, y `down_since` dice desde cuándo; es `null` si aún no se sabe si responde. `balance` es `null` hasta la primera foto. En las posiciones, un `sl` o `tp` igual a cero significa «sin valor», y `symbol` es el nombre en esa cuenta.
 - **Resultados.** `results` crece cada vez que se guardan resultados de cierres que no estaban, y vuelve a cero al arrancar el coordinador: si cambia, hay que volver a pedir el historial. En cada cuenta, `recovered` es falso hasta que se guarda todo lo que cerró sin verlo el coordinador antes de su primera conexión desde que arrancó, para lo que hace falta la hora del bróker; también si aún no se ha conectado. Mientras lo sea, al historial puede faltarle algo de ella, y no se puede decir que no hay operaciones.
 - **Símbolos.** Los configurados y los de posiciones abiertas que no lo están (`configured: false`). `digits`, `tick_size` y `tick_value` son `null` si no se conocen o no son posibles; un `tick_value` de 0 tampoco lo es. `missing_in` son las cuentas que han mandado sus símbolos y no lo tienen.
-- **Avisos.** Los 20 últimos, el más reciente primero, con nombres y sin números de cuenta. La consola sigue usando números.
+- **Pausas.** `paused` es la general y, en cada cuenta, la suya: una seguidora no copia operaciones nuevas si está puesta cualquiera de las dos. Lo abierto se sigue igual.
+- **Avisos.** Los 20 últimos, el más reciente primero, con nombres y sin números de cuenta. La consola sigue usando números. «Compra de GOLD copiada en las 2 seguidoras.» sale solo aquí, cuando ninguna seguidora tiene la apertura pendiente de respuesta, y nombra las cuentas si no fueron todas. Una copia que se confirma más tarde tiene su propio aviso.
 
 **`copies`.** Una entrada por seguidora para cada posición abierta de la maestra, y una por cada copia sin terminar. `position` es la de la copia, si se conoce, y `reason`, el nombre del motivo; es `null` si no hay motivo.
 
@@ -129,10 +130,10 @@ Así, una misma operación puede salir en varios periodos, siempre con todos sus
 | `closed` | Hay resultado. Es el único con `close_price`, `closed_at`, `profit` y `closed_by` |
 | `open` | No hay resultado y la copia no ha terminado; en la maestra, alguna de sus copias, y no se sabe que ella cerrara |
 | `no_data` | No hay resultado y ya terminó: no suma. Se ve unos instantes tras cada cierre. En la maestra, también si no se copió, o si todas sus copias cerraron antes: puede seguir abierta, el registro no lo distingue, pero `state` la muestra |
-| `not_copied` | No se abrió en esa cuenta. `reason` dice por qué |
+| `not_copied` | No se abrió en esa cuenta. `reason` dice por qué; `Paused`, si se abrió en la maestra durante una pausa |
 
 - `profit` va en la divisa de la cuenta, con comisión y swap, redondeado a céntimos.
-- `closed_by`: `user`, `sl`, `tp`, `stop_out`, `master` (la copia se cerró porque cerró la maestra), `panel` (un EA cerró en la maestra) u `other`.
+- `closed_by`: `user`, `sl`, `tp`, `stop_out`, `master` (la copia se cerró porque cerró la maestra), `panel` (un EA cerró en la maestra, o el usuario mandó cerrar esa copia) u `other`.
 - `delay_ms` va desde que se detectó en la maestra hasta que respondió el bróker. Es `null` en la maestra, en lo no copiado y si no se midió.
-- `reason` es el último motivo registrado de esa copia, también si se cerró (`ClosedByMaster`, `ClosedInSlave`…), u `Off` si el copiador no vio la operación.
+- `reason` es el último motivo registrado de esa copia, también si se cerró (`ClosedByMaster`, `ClosedInSlave`, `ClosedByUser`…), u `Off` si el copiador no vio la operación.
 - Solo salen las cuentas de la configuración actual. Un motivo común a todas se repite en cada seguidora. Si el copiador vio la operación y no hay nada registrado de una seguidora, es que entonces no participaba, y no sale. Cada resultado sale una sola vez: si una seguidora pasó a ser la maestra con una copia abierta, esa posición sale solo como copia. Si la maestra ya no es la misma, las operaciones de la anterior salen solo con sus copias: `account` puede no estar en `sides`.

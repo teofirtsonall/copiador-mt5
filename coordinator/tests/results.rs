@@ -203,8 +203,9 @@ fn a_stopped_broker_clock_does_not_move_results_to_another_day() {
 fn copying_goes_on_if_results_and_notices_cannot_be_saved() {
     let office = Office::open();
     let [master, a, b] = recovered(&office); // sin la hora del bróker no se guardaría ningún resultado
-    office.db().execute_batch("DROP TABLE result; DROP TABLE notice; DROP TABLE clock").unwrap();
-    for id in 1..=2 {
+    // Solo se dice el primer fallo, y el aviso de que se copió va antes que el resultado: falta después.
+    for (id, missing) in [(1, "DROP TABLE result; DROP TABLE clock"), (2, "DROP TABLE notice")] {
+        office.db().execute_batch(missing).unwrap();
         master.open(id, 0.5);
         eventually("se copia", || office.state(id) == "Open");
         master.close(id);

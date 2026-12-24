@@ -76,6 +76,16 @@ pub fn for_panel(notice: &Notice, names: &Names) -> String {
     }
 }
 
+/// Solo para el panel: en qué cuentas se acaba de copiar, de las `slaves` que hay.
+pub fn copied(position: PositionId, accounts: &[AccountId], slaves: usize, names: &Names) -> String {
+    let place = match accounts.len() {
+        1 if slaves == 1 => "la seguidora".into(),
+        n if n == slaves => format!("las {n} seguidoras"),
+        _ => accounts.iter().map(|a| names.account(*a)).collect::<Vec<_>>().join(", "),
+    };
+    format!("{} copiada en {place}.", names.operation(position))
+}
+
 /// Para la consola.
 pub fn text(notice: &Notice) -> String {
     match notice {
@@ -140,6 +150,7 @@ pub fn why(reason: Reason) -> &'static str {
         Reason::Late => "se abrió hace demasiado",
         Reason::StaleClock => "la hora del bróker va atrasada",
         Reason::SymbolNotConfigured => "el símbolo no está en la configuración",
+        Reason::Paused => "el copiado está en pausa",
         Reason::MissingSpec => "faltan los datos del símbolo en alguna cuenta",
         Reason::ContractSize => "el tamaño de contrato es distinto",
         Reason::FillingMode => "el símbolo no admite los modos de ejecución del copiador",
@@ -151,6 +162,7 @@ pub fn why(reason: Reason) -> &'static str {
         Reason::NoTrace => "no hay rastro de ella en la cuenta",
         Reason::ClosedByMaster => "se cerró en la maestra",
         Reason::ClosedInSlave => "se cerró en la seguidora",
+        Reason::ClosedByUser => "la cerró el usuario desde el panel",
         Reason::FinishedByUser => "la dio por terminada el usuario",
     }
 }

@@ -232,10 +232,15 @@ impl Attempt {
         }
         let side = match &self.result {
             Some(closed) => {
-                // El usuario pudo darla por terminada cuando ya se estaba cerrando.
-                let closing = self.trade.copy.as_ref().is_some_and(|c| c.closing.is_some());
-                let by_master = closing || self.trade.reason == Some(Reason::ClosedByMaster);
-                AccountSide::closed(account, closed, if by_master { Closer::Master } else { Closer::Other })
+                let closing = self.trade.copy.as_ref().filter(|c| c.closing.is_some());
+                let expert = match (self.trade.reason, closing) {
+                    (Some(Reason::ClosedByMaster), _) => Closer::Master,
+                    (Some(Reason::ClosedByUser), _) => Closer::Panel,
+                    // El usuario pudo darla por terminada cuando ya se estaba cerrando.
+                    (_, Some(copy)) => if copy.master_closed { Closer::Master } else { Closer::Panel },
+                    (_, None) => Closer::Other,
+                };
+                AccountSide::closed(account, closed, expert)
             }
             None => {
                 let copy = self.trade.copy.as_ref();

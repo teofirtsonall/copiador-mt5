@@ -215,13 +215,14 @@ fn closed_by_says_who() {
         (Tp, Closer::Tp, Closer::Tp, Closer::Tp),
         (StopOut, Closer::StopOut, Closer::StopOut, Closer::StopOut),
         (Other, Closer::Other, Closer::Other, Closer::Other),
-        (Expert, Closer::Panel, Closer::Master, Closer::Other),
+        (Expert, Closer::Panel, Closer::Master, Closer::Panel),
     ];
+    // Un cierre del EA en una copia, según por qué la cerraron las reglas. Los demás no dependen de eso.
     for (position, (by, ..)) in (1..).zip(cases) {
         let state = TradeState::Closed;
         book.record(&[
             trade(position, Some(A), state, Some(Reason::ClosedByMaster), HOUR),
-            trade(position, Some(B), state, Some(Reason::ClosedInSlave), HOUR),
+            trade(position, Some(B), state, Some(Reason::ClosedByUser), HOUR),
         ]);
         book.close(MASTER, position, 0, 2 * HOUR, by, 1.0);
         [A, B].into_iter().for_each(|slave| book.close_copy(position, slave, 2 * HOUR, by, 1.0));
@@ -233,6 +234,14 @@ fn closed_by_says_who() {
         let who: Vec<_> = operation.sides.iter().map(|s| s.closed_by.unwrap()).collect();
         assert_eq!(who, [master, a, b], "{by:?}");
     }
+}
+
+#[test]
+fn an_expert_the_rules_did_not_ask_to_close_is_another_program() {
+    let mut book = Book::new();
+    book.record(&[trade(1, Some(A), TradeState::Closed, Some(Reason::ClosedInSlave), HOUR)]);
+    book.close_copy(1, A, 2 * HOUR, ClosedBy::Expert, 1.0);
+    assert_eq!(book.day(0)[0].sides[1].closed_by, Some(Closer::Other));
 }
 
 #[test]
@@ -484,12 +493,19 @@ fn two_results_with_the_same_magic_are_both_shown() {
 #[test]
 fn finishing_a_copy_that_was_closing_does_not_change_who_closed_it() {
     let mut book = Book::new();
-    let mut finished = trade(1, Some(A), TradeState::Closed, Some(Reason::FinishedByUser), HOUR);
-    finished.copy.as_mut().unwrap().closing = Some(Closing { since: 0, warnings: 0, retry: Retry::default() });
-    book.record(&[finished, trade(1, Some(B), TradeState::Closed, Some(Reason::FinishedByUser), HOUR)]);
-    [A, B].into_iter().for_each(|slave| book.close_copy(1, slave, 2 * HOUR, ClosedBy::Expert, 1.0));
-    let who: Vec<_> = book.day(0)[0].sides.iter().map(|s| s.closed_by).collect();
-    assert_eq!(who, [None, Some(Closer::Master), Some(Closer::Other)]);
+    let finished = |slave| trade(1, Some(slave), TradeState::Closed, Some(Reason::FinishedByUser), HOUR);
+    let closing = |slave, master_closed| {
+        let mut trade = finished(slave);
+        let copy = trade.copy.as_mut().unwrap();
+        (copy.closing, copy.master_closed) = (Some(Closing { since: 0, warnings: 0, retry: Retry::default() }), master_closed);
+        trade
+    };
+    // Por la maestra, sin estar cerrándose, y porque el usuario la mandó cerrar desde el panel.
+    book.record(&[closing(A, true), finished(B), closing(C, false)]);
+    [A, B, C].into_iter().for_each(|slave| book.close_copy(1, slave, 2 * HOUR, ClosedBy::Expert, 1.0));
+    let list = book.ask(&accounts(MASTER, &[A, B, C]), 0, DAY);
+    let who: Vec<_> = list[0].sides.iter().map(|s| s.closed_by).collect();
+    assert_eq!(who, [None, Some(Closer::Master), Some(Closer::Other), Some(Closer::Panel)]);
 }
 
 #[test]
@@ -710,4 +726,37 @@ fn an_unreadable_record_is_explained_without_details() {
     assert_eq!(told, 1);
     office.db().execute_batch("ALTER TABLE hidden RENAME TO result").unwrap();
     assert!(ask(&mut panel).contains("\"ok\":true"));
+}
+
+/// Tal como las guardó el coordinador anterior a las pausas: una copia con un cambio y un recorte en
+/// curso, otra cerrándose y una sin copiar.
+const BEFORE_PAUSES: &str = include_str!("data/before_pauses.jsonl");
+
+#[test]
+fn trades_saved_before_the_pauses_are_still_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.sqlite");
+    drop(Store::open(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    for data in BEFORE_PAUSES.lines() {
+        let id = &serde_json::from_str::<Value>(data).unwrap()["id"];
+        let row = params![id["position"].as_i64(), id["slave"].as_i64(), data];
+        db.execute("INSERT INTO trade VALUES (1001, ?1, ?2, '', NULL, 0, ?3)", row).unwrap();
+    }
+    let (mut store, trades) = Store::open(&path).unwrap();
+    let states: Vec<_> = trades.iter().map(|t| (t.id.position.0, t.id.slave.unwrap().0, t.state)).collect();
+    let expected = [(1, A, TradeState::Open), (1, B, TradeState::Closing), (2, A, TradeState::Discarded)];
+    assert_eq!(states, expected);
+    // Los motivos nuevos también se guardan y se leen.
+    let new = [
+        Trade { reason: Some(Reason::ClosedByUser), ..trades[1].clone() },
+        Trade { reason: Some(Reason::Paused), ..trades[2].clone() },
+    ];
+    let state = State::restore(settings(&[(A, "modo = \"mismo\""), (B, "modo = \"mismo\"")], "GOLD").rules, trades, 0).unwrap();
+    let copy = |n: usize| state.trades().nth(n).unwrap().copy.clone().unwrap();
+    assert!(copy(0).sl.change.is_some() && copy(0).reduction.is_some() && copy(1).closing.is_some());
+    assert_eq!(state.tracked(AccountId(A)), [Track::Position(PositionId(2_001_001))]);
+    store.save(&new, Moment { detected_at: 0, decided_at: 0 }).unwrap();
+    let reasons: Vec<_> = Store::open(&path).unwrap().1.iter().map(|t| t.reason).collect();
+    assert_eq!(reasons, [None, Some(Reason::ClosedByUser), Some(Reason::Paused)]);
 }

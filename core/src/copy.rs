@@ -54,6 +54,17 @@ pub fn finish(trade: &mut Trade, ctx: &Context, out: &mut Vec<Action>) {
     }
 }
 
+/// El usuario cierra solo esta copia. No queda pendiente: si no está abierta o no se ve su cuenta, no hace nada.
+pub fn close(trade: &mut Trade, ctx: &Context, out: &mut Vec<Action>) {
+    if trade.state != TradeState::Open || ctx.slave.view(ctx.now).is_none() {
+        return;
+    }
+    let Some(mut copy) = trade.copy.take() else { return };
+    start_closing(trade, &mut copy, Reason::ClosedByUser, ctx.now);
+    keep_closing(trade, &mut copy, ctx, out);
+    trade.copy = Some(copy);
+}
+
 /// Respuesta del EA a la petición `number` de esta operación.
 pub fn answer(trade: &mut Trade, number: u64, outcome: Outcome, now: u64, out: &mut Vec<Action>) {
     let Some(copy) = &mut trade.copy else { return };
@@ -155,15 +166,19 @@ fn closed_by_master(trade: &mut Trade, copy: &mut Copy, ctx: &Context, out: &mut
     }
     copy.master_closed |= gone(ctx.master, ctx.now, trade.id.position, &mut copy.missing_in_master);
     if copy.master_closed && trade.state == TradeState::Open {
-        trade.state = TradeState::Closing;
-        trade.reason = Some(Reason::ClosedByMaster);
-        copy.stops = Request::default();
-        copy.reduction = None;
-        copy.closing = Some(Closing { since: ctx.now, warnings: 0, retry: Retry::default() });
+        start_closing(trade, copy, Reason::ClosedByMaster, ctx.now);
     } else if !copy.master_closed && copy.missing_in_master.overdue(ctx.master) {
         let account = trade.id.master;
         out.push(Action::Notify(Notice::CloseUnconfirmed { trade: trade.id, account }));
     }
+}
+
+fn start_closing(trade: &mut Trade, copy: &mut Copy, reason: Reason, now: u64) {
+    trade.state = TradeState::Closing;
+    trade.reason = Some(reason);
+    copy.stops = Request::default();
+    copy.reduction = None;
+    copy.closing = Some(Closing { since: now, warnings: 0, retry: Retry::default() });
 }
 
 fn keep_closing(trade: &mut Trade, copy: &mut Copy, ctx: &Context, out: &mut Vec<Action>) {
