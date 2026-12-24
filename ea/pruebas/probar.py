@@ -64,6 +64,7 @@ class Terminal:
     def set(self, name, value): self.ask(f"set {name} {value}")
     def open(self, volume=0.5, sl=3590, tp=3620): return int(self.ask(f"open {volume} {sl} {tp}"))
     def close(self, id, volume): assert self.ask(f"reduce {id} {volume}") == "1"
+    def deal(self, id, volume, profit=0, commission=0, reason=0): assert self.ask(f"deal {id} {volume} {profit} {commission} {reason}") == "1"
     @property
     def state(self): return json.loads(self.ask("status"))
     @property
@@ -342,13 +343,14 @@ class FakeCoordinator:
                 for line in self.client.makefile(encoding="utf-8"):
                     message = json.loads(line)
                     self.messages.append(message)
-                    if message["type"] == "hello": self.send(type="welcome", version=1, symbols=["GOLD"])
+                    if message["type"] == "hello": self.send(type="welcome", version=2, symbols=["GOLD"])
                     if message["type"] == "snapshot" and self.acks: self.send(type="ack", seq=message["seq"])
             except OSError:
                 pass
 
     def send(self, **message): self.client.sendall((json.dumps(message) + "\n").encode())
-    def last(self, kind): return next(m for m in reversed(self.messages) if m["type"] == kind)
+    def all(self, kind): return [m for m in self.messages if m["type"] == kind]
+    def last(self, kind): return self.all(kind)[-1]
 
     def order(self, magic, command, request=1, **fields):
         if command == "open":
@@ -415,10 +417,186 @@ def defensas(office):
     assert a.state["opens"] == 1
 
 
+def informa_para_el_panel(office):
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    a = office.terminal(A)
+    office.settle(a)
+    hello = fake.last("hello")
+    assert hello["version"] == 2
+    gold = fake.last("symbols")["symbols"][0]
+    assert (gold["name"], gold["digits"], gold["tick_size"], gold["tick_value"]) == ("GOLD", 2, 0.01, 1)
+    assert fake.last("snapshot")["trade_problem"] == ""
+
+    before = len(fake.all("symbols"))
+    fake.send(type="symbols", symbols=["GOLD", "EURUSD"])
+    fake.order(5, "open")  # sin esperar: el precio de GOLD sigue siendo reciente
+    result = fake.result(5)[0]
+    assert result["retcode"] == 10009, result
+    eventually("llegan los dos símbolos", lambda: [s["name"] for s in fake.last("symbols")["symbols"]] == ["GOLD", "EURUSD"])
+    assert len(fake.all("symbols")) == before + 1 and fake.all("hello") == [hello]
+
+    a.set("price", 3601); a.set("swap", -0.5)
+    eventually("la foto lleva el resultado", lambda: fake.last("snapshot")["positions"][0]["current"] == 3601)
+    eventually("con el swap", lambda: abs(fake.last("snapshot")["positions"][0]["profit"] - 39.5) < 1e-6)  # 0,80 × 0,5 × 100 − 0,50
+    a.set("algo", 0)
+    eventually("dice por qué no opera", lambda: "algorítmico" in fake.last("snapshot")["trade_problem"])
+    assert not fake.last("snapshot")["trading_allowed"]
+    a.process.kill()
+    office.terminal(MASTER)
+    eventually("la maestra también", lambda: fake.last("snapshot")["account"] == str(MASTER))
+    assert "maestra" in fake.last("snapshot")["trade_problem"] and not fake.last("snapshot")["trading_allowed"]
+
+
+def cerradas(office):
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    m = office.terminal(MASTER)
+    office.settle(m)
+    def ask(since):
+        fake.messages.clear()
+        fake.send(type="closed_since", since=since)
+    def answer(since):
+        ask(since)
+        eventually("termina", lambda: fake.all("closed") and fake.last("closed")["done"])
+        return [p for x in fake.all("closed") for p in x["positions"]]
+    def now():
+        eventually("llega una foto", lambda: fake.all("snapshot"))
+        return fake.last("snapshot")["server_time"]
+
+    assert answer(0) == [] and len(fake.all("closed")) == 1  # el ingreso y la retirada no cuentan
+    start, closed = now(), []
+    for _ in range(60):
+        closed.append(m.open())
+        m.deal(closed[-1], 0.5)
+    half = m.open()
+    m.deal(half, 0.2)
+    m.set("slow", 8)  # leerlas todas de una vez tardaría medio segundo
+    ask(start)
+    began, opened = time.time(), str(m.open())
+    while not any(p["id"] == opened for x in fake.all("snapshot") for p in x["positions"]):
+        assert time.time() - began < 0.2, "la foto esperó al historial"
+        time.sleep(0.002)
+    assert not any(x["done"] for x in fake.all("closed"))  # aún seguía leyendo
+    eventually("termina", lambda: fake.all("closed") and fake.last("closed")["done"])
+    parts = fake.all("closed")
+    assert [(len(x["positions"]), x["done"]) for x in parts] == [(50, False), (10, True)]
+    assert sorted(int(p["id"]) for x in parts for p in x["positions"]) == closed
+
+    ask(start)
+    time.sleep(0.05)
+    fake.send(type="closed_since", since=start + 3600000)  # sustituye a la anterior
+    time.sleep(1.5)
+    assert [(x["positions"], x["done"]) for x in fake.all("closed")] == [([], True)]
+    m.set("slow", 0)
+
+    time.sleep(1.1)
+    since = now()
+    m.set("commission", -0.07)
+    id = m.open()
+    m.set("commission", 0)
+    m.deal(id, 0.3, 10)
+    m.set("price", 3605)
+    time.sleep(0.05)
+    m.deal(id, 0.2, 4.16, -0.07)
+    p, = answer(since)
+    assert (p["id"], p["magic"], p["symbol"], p["side"], p["volume"], p["closed_by"]) == (str(id), "0", "GOLD", "buy", 0.5, "user"), p
+    assert abs(p["profit"] - 14.02) < 1e-6 and abs(p["price"] - 3600.2) < 1e-6 and abs(p["close_price"] - 3602) < 1e-6, p
+    assert since <= p["opened_at"] < p["closed_at"] < since + 5000, p
+
+    reasons = {0: "user", 1: "user", 2: "user", 3: "expert", 4: "sl", 5: "tp", 6: "stop_out", 7: "other"}
+    expected = {}
+    for reason, name in reasons.items():
+        id = m.open()
+        m.deal(id, 0.1, reason=(reason + 1) % 8)  # manda la última salida
+        time.sleep(0.02)
+        m.deal(id, 0.4, reason=reason)
+        expected[str(id)] = name
+    got = {p["id"]: p["closed_by"] for p in answer(since)}
+    assert expected.items() <= got.items() and len(got) == 9, got
+
+    m.set("swap", -0.5); m.set("fee", -0.1)
+    m.deal(half, 0.3, 2)  # abierta antes de `since` y terminada después
+    p = next(p for p in answer(since) if p["id"] == str(half))
+    assert abs(p["profit"] - 1.4) < 1e-6, p  # 2 − 0,50 − 0,10
+    # Un historial que no se puede leer se reintenta: no se da por vacío.
+    m.set("history", 0)
+    ask(since)
+    time.sleep(0.5)
+    assert not fake.all("closed") and m.state["ready"]
+    m.set("history", 1)
+    eventually("contesta al poder leerlo", lambda: fake.all("closed") and fake.last("closed")["done"])
+    assert len(fake.last("closed")["positions"]) == 10
+    m.set("lost", half)  # falta su apertura: se espera, pero no para siempre
+    ask(since)
+    time.sleep(0.5)
+    assert not fake.all("closed")
+    m.set("lost", 0)
+    eventually("contesta al completarse", lambda: fake.all("closed") and fake.last("closed")["done"])
+    assert len(fake.last("closed")["positions"]) == 10
+    m.set("lost", half)
+    ask(since)
+    eventually("contesta sin ella", lambda: fake.all("closed") and fake.last("closed")["done"], 13)
+    assert len(fake.last("closed")["positions"]) == 9
+    m.set("lost", 0)
+    m.set("online", 0)
+    time.sleep(0.8)
+    m.set("blank", 1); m.set("online", 1)  # MT5 vuelve con el historial aún vacío
+    ask(since)
+    time.sleep(2)
+    assert not fake.all("closed")
+    m.set("blank", 0)
+    eventually("contesta con todas", lambda: fake.all("closed") and fake.last("closed")["done"])
+    assert len(fake.last("closed")["positions"]) == 10
+
+
+def velas(office):
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    m = office.terminal(MASTER)
+    eventually("conecta", lambda: fake.all("snapshot"))
+    candles = lambda symbol="GOLD": [x for x in fake.all("candles") if x["symbol"] == symbol]
+    def chart(*symbols):
+        fake.messages.clear()
+        fake.send(type="chart", symbols=symbols)
+    time.sleep(1)
+    assert not fake.all("candles")
+    chart("GOLD")
+    time.sleep(3)
+    first, *rest = candles()
+    assert first["reset"] and len(first["candles"]) == 120
+    times = [c[0] for c in first["candles"]]
+    assert all(b - a == 60000 for a, b in zip(times, times[1:])) and times[-1] % 60000 == 0
+    assert all(low <= min(o, c) and max(o, c) <= high for _, o, high, low, c in first["candles"])
+    assert 3 <= len(rest) <= 6 and all(not x["reset"] and len(x["candles"]) == 2 for x in rest), len(rest)
+    assert rest[0]["candles"][-1][4] < rest[-1]["candles"][-1][4] or rest[0]["candles"][-1][0] < rest[-1]["candles"][-1][0]
+    m.set("minutes", 5)  # vuelve la red: con dos velas quedaría un hueco
+    eventually("se repiten todas", lambda: len([x for x in candles() if x["reset"]]) == 2)
+    chart("GOLD", "EURUSD")
+    eventually("llegan las dos", lambda: all(len(candles(s)) > 1 and candles(s)[0]["reset"] for s in ("GOLD", "EURUSD")))
+    chart()
+    time.sleep(0.2)
+    fake.messages.clear()
+    time.sleep(1.2)
+    assert not fake.all("candles")
+    m.set("bars", 40)  # MT5 aún las está descargando
+    chart("GOLD")
+    eventually("manda las que hay", lambda: candles() and candles()[0]["reset"] and len(candles()[0]["candles"]) == 40)
+    eventually("y sigue al día", lambda: not candles()[-1]["reset"] and len(candles()[-1]["candles"]) == 2)
+    m.set("bars", 100000)
+    eventually("luego, las 120", lambda: any(x["reset"] and len(x["candles"]) == 120 for x in candles()))
+    fake.messages.clear()
+    fake.client.shutdown(socket.SHUT_RDWR)
+    eventually("reconecta", lambda: fake.all("hello") and fake.all("snapshot"))
+    time.sleep(1)
+    assert not fake.all("candles")
+
+
 LOTS = {A: '{ modo = "multiplicador", factor = 0.5 }', B: '{ modo = "proporcional" }'}
 TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrada_durante_la_caida, respuestas_perdidas,
          respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
-         reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas]
+         reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas,
+         informa_para_el_panel, cerradas, velas]
 
 
 def run(item):

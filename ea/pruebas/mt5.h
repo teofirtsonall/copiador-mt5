@@ -26,6 +26,7 @@ template <class T> struct Array { std::vector<T> v; T& operator[](size_t i) { re
 template <class T> int ArraySize(const Array<T>& a) { return (int)a.v.size(); }
 template <class T> int ArrayResize(Array<T>& a, int n, int = 0) { a.v.resize(n); return n; }
 template <class T> void ArrayRemove(Array<T>& a, int from, int n) { a.v.erase(a.v.begin() + from, a.v.begin() + from + n); }
+template <class T> void ArraySort(Array<T>& a) { std::sort(a.v.begin(), a.v.end()); }
 template <class T> void ArrayCopy(Array<T>& d, const Array<T>& s, int to, int from, int n) { for (int i = 0; i < n; i++) d[to + i] = s[from + i]; }
 
 // --- Texto
@@ -52,24 +53,29 @@ template <class... A> void Comment(const A&...) {}
 inline double NormalizeDouble(double v, int d) { double p = pow(10, d); return round(v * p) / p; }
 #define MathFloor floor
 template <class T> T MathMin(T a, T b) { return a < b ? a : b; }
+template <class T> T MathMax(T a, T b) { return a > b ? a : b; }
 
 // --- Constantes, con los valores de MQL5 cuando el protocolo depende de ellos
 enum { INIT_SUCCEEDED = 0, INIT_FAILED = 1, INIT_PARAMETERS_INCORRECT = 32767 };
 enum { ACCOUNT_LOGIN, ACCOUNT_TRADE_MODE, ACCOUNT_MARGIN_MODE, ACCOUNT_TRADE_ALLOWED, ACCOUNT_TRADE_EXPERT, ACCOUNT_SERVER, ACCOUNT_CURRENCY, ACCOUNT_BALANCE };
 enum { ACCOUNT_TRADE_MODE_DEMO = 0, ACCOUNT_MARGIN_MODE_RETAIL_HEDGING = 2 };
 enum { TERMINAL_CONNECTED, TERMINAL_TRADE_ALLOWED, MQL_TRADE_ALLOWED };
-enum { SYMBOL_TRADE_CONTRACT_SIZE, SYMBOL_VOLUME_STEP, SYMBOL_VOLUME_MIN, SYMBOL_VOLUME_MAX, SYMBOL_POINT, SYMBOL_FILLING_MODE, SYMBOL_DIGITS };
+enum { SYMBOL_TRADE_CONTRACT_SIZE, SYMBOL_VOLUME_STEP, SYMBOL_VOLUME_MIN, SYMBOL_VOLUME_MAX, SYMBOL_POINT, SYMBOL_FILLING_MODE, SYMBOL_DIGITS, SYMBOL_TRADE_TICK_SIZE, SYMBOL_TRADE_TICK_VALUE };
 enum { SYMBOL_FILLING_FOK = 1, SYMBOL_FILLING_IOC = 2 };
-enum { POSITION_IDENTIFIER, POSITION_MAGIC, POSITION_SYMBOL, POSITION_TYPE, POSITION_VOLUME, POSITION_PRICE_OPEN, POSITION_SL, POSITION_TP, POSITION_TIME_MSC, POSITION_TICKET };
+enum { POSITION_IDENTIFIER, POSITION_MAGIC, POSITION_SYMBOL, POSITION_TYPE, POSITION_VOLUME, POSITION_PRICE_OPEN, POSITION_SL, POSITION_TP, POSITION_TIME_MSC, POSITION_TICKET, POSITION_PRICE_CURRENT, POSITION_PROFIT, POSITION_SWAP };
 enum { POSITION_TYPE_BUY, POSITION_TYPE_SELL };
-enum { DEAL_ENTRY, DEAL_MAGIC, DEAL_POSITION_ID, DEAL_VOLUME };
-enum { DEAL_ENTRY_IN, DEAL_ENTRY_OUT };
+enum { DEAL_ENTRY, DEAL_MAGIC, DEAL_POSITION_ID, DEAL_VOLUME, DEAL_TYPE, DEAL_REASON, DEAL_TIME_MSC, DEAL_SYMBOL, DEAL_PRICE, DEAL_PROFIT, DEAL_SWAP, DEAL_COMMISSION, DEAL_FEE };
+enum { DEAL_ENTRY_IN, DEAL_ENTRY_OUT, DEAL_ENTRY_INOUT, DEAL_ENTRY_OUT_BY };
+enum { DEAL_TYPE_BUY, DEAL_TYPE_SELL, DEAL_TYPE_BALANCE };
+enum { DEAL_REASON_CLIENT, DEAL_REASON_MOBILE, DEAL_REASON_WEB, DEAL_REASON_EXPERT, DEAL_REASON_SL, DEAL_REASON_TP, DEAL_REASON_SO, DEAL_REASON_ROLLOVER };
+enum { PERIOD_M1 = 1 };
 enum { ORDER_STATE, ORDER_STATE_FILLED = 4, ORDER_STATE_REJECTED = 5 };
 enum { TRADE_TRANSACTION_DEAL_ADD = 6, TRADE_TRANSACTION_REQUEST = 10 };
 enum ENUM_TRADE_ACTION { TRADE_ACTION_NONE, TRADE_ACTION_DEAL = 1, TRADE_ACTION_SLTP = 6 };
 enum ENUM_ORDER_TYPE { ORDER_TYPE_BUY, ORDER_TYPE_SELL };
 enum ENUM_ORDER_TYPE_FILLING { ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN };
 enum { TRADE_RETCODE_REJECT = 10006, TRADE_RETCODE_PLACED = 10008, TRADE_RETCODE_DONE, TRADE_RETCODE_DONE_PARTIAL, TRADE_RETCODE_TIMEOUT = 10012 };
+struct MqlRates { datetime time; double open, high, low, close; long tick_volume; int spread; long real_volume; };
 struct MqlTick { double bid = 0, ask = 0; long time_msc = 0; };
 struct MqlTradeRequest { ENUM_TRADE_ACTION action; ulong magic, order; string symbol; double volume, price, sl, tp; ulong deviation; ENUM_ORDER_TYPE type; ENUM_ORDER_TYPE_FILLING type_filling; ulong position; };
 struct MqlTradeResult { uint retcode; ulong deal, order; string comment; uint request_id; };
@@ -78,12 +84,13 @@ void OnTradeTransaction(const MqlTradeTransaction&, const MqlTradeRequest&, cons
 
 // --- Bróker simulado
 struct Pos { ulong ticket, id, magic; string symbol; int type; double volume, price, sl, tp; long opened; };
-struct Deal { ulong ticket, position, magic; int entry; double volume; long time; };
+struct Deal { ulong ticket, position, magic; int entry; double volume; long time; string symbol; int type; double price, profit, swap, commission, fee; int reason; };
 struct Flight { ulong due; uint id; MqlTradeRequest request; };
 struct Broker {
     std::vector<Pos> positions; std::vector<Deal> deals; std::vector<Flight> flights; std::map<ulong, int> orders;
     std::map<string, double> set = {{"login", 0}, {"real", 0}, {"netting", 0}, {"online", 1}, {"algo", 1}, {"balance", 1000}, {"price", 3600},
-        {"latency", 150}, {"lose", 0}, {"code", 0}, {"placed", 0}, {"fill", 1}, {"blank", 0}, {"local", 0}, {"fok", 0}, {"exists", 1}, {"frozen", 0}};
+        {"latency", 150}, {"lose", 0}, {"code", 0}, {"placed", 0}, {"fill", 1}, {"blank", 0}, {"local", 0}, {"fok", 0}, {"exists", 1}, {"frozen", 0},
+        {"swap", 0}, {"commission", 0}, {"fee", 0}, {"history", 1}, {"slow", 0}, {"bars", 100000}, {"minutes", 0}, {"lost", 0}};
     ulong next = 1000; uint request = 0; int sent[8] = {}; double last_deviation = 0;
     bool on(const char* k) { return set.at(k) != 0; }
 } inline broker;
@@ -93,16 +100,22 @@ inline Pos* position(ulong id) { for (auto& p : broker.positions) if (p.id == id
 inline ulong broker_open(const string& s, int type, double v, double sl, double tp, ulong magic) {
     ulong id = ++broker.next; double price = broker.set["price"] + (type ? 0 : 0.2);
     broker.positions.push_back({id, id, magic, s, type, v, price, sl, tp, server_ms()});
-    broker.deals.push_back({++broker.next, id, magic, DEAL_ENTRY_IN, v, server_ms()});
+    broker.deals.push_back({++broker.next, id, magic, DEAL_ENTRY_IN, v, server_ms(), s, type, price, 0, 0, broker.set["commission"], 0, magic ? DEAL_REASON_EXPERT : DEAL_REASON_CLIENT});
     return id;
 }
-inline bool broker_reduce(ulong id, double v, ulong magic) {
+inline bool broker_reduce(ulong id, double v, ulong magic, double profit = 0, double commission = 0, int reason = DEAL_REASON_CLIENT) {
     Pos* p = position(id);
     if (!p || v > p->volume + 1e-9) return false;
     p->volume = NormalizeDouble(p->volume - v, 8);
-    broker.deals.push_back({++broker.next, id, magic, DEAL_ENTRY_OUT, v, server_ms()});
+    broker.deals.push_back({++broker.next, id, magic, DEAL_ENTRY_OUT, v, server_ms(), p->symbol, 1 - p->type, broker.set["price"] + (p->type ? 0.2 : 0),
+                            profit, broker.set["swap"], commission, broker.set["fee"], reason});
     if (p->volume <= 0) broker.positions.erase(broker.positions.begin() + (p - broker.positions.data()));
     return true;
+}
+// Un ingreso y una retirada: operaciones sin posición.
+inline void broker_cash() {
+    for (int entry : {DEAL_ENTRY_IN, DEAL_ENTRY_OUT})
+        broker.deals.push_back({++broker.next, 0, 0, entry, 0, server_ms(), "", DEAL_TYPE_BALANCE, 0, entry ? -50.0 : 1000.0, 0, 0, 0, DEAL_REASON_CLIENT});
 }
 inline uint broker_execute(const MqlTradeRequest& r) {
     if (broker.on("code")) return (uint)broker.set["code"];
@@ -151,10 +164,19 @@ inline long MQLInfoInteger(int) { return 1; }
 inline bool SymbolSelect(const string&, bool) { return true; }
 inline double SymbolInfoDouble(const string&, int k) {
     if (!broker.on("exists")) return 0;
-    switch (k) { case SYMBOL_TRADE_CONTRACT_SIZE: return 100; case SYMBOL_VOLUME_MAX: return 50; default: return 0.01; } }
+    switch (k) { case SYMBOL_TRADE_CONTRACT_SIZE: return 100; case SYMBOL_VOLUME_MAX: return 50; case SYMBOL_TRADE_TICK_VALUE: return 1; default: return 0.01; } }
 inline long SymbolInfoInteger(const string&, int k) { return k == SYMBOL_DIGITS ? 2 : broker.on("fok") ? 3 : 2; }
 inline bool SymbolInfoTick(const string&, MqlTick& t) { t.bid = broker.set["price"]; t.ask = t.bid + 0.2; t.time_msc = last_price_ms(); return true; }
-
+// Velas inventadas que suben siempre; "bars" limita las que hay y "minutes" adelanta el reloj.
+inline int CopyRates(const string&, int, int, int n, Array<MqlRates>& out) {
+    long now = last_price_ms() / 1000 + (long)broker.set["minutes"] * 60, last = now / 60;
+    n = std::min(n, (int)broker.set["bars"]);
+    out.v.clear();
+    for (long m = last - n + 1; m <= last; m++) {
+        double open = 3000 + (double)(m % 1000), close = open + (m == last ? (double)(last_price_ms() % 60000) / 60000 : 1);
+        out.v.push_back({m * 60, open, close + 0.5, open - 0.5, close, 1, 20, 0});
+    }
+    return n; }
 
 inline Pos selected;
 inline int PositionsTotal() { return broker.on("blank") ? 0 : (int)broker.positions.size(); }
@@ -163,18 +185,36 @@ inline long PositionGetInteger(int k) {
     switch (k) { case POSITION_IDENTIFIER: return selected.id; case POSITION_MAGIC: return selected.magic; case POSITION_TYPE: return selected.type;
         case POSITION_TIME_MSC: return selected.opened; default: return selected.ticket; } }
 inline double PositionGetDouble(int k) {
-    switch (k) { case POSITION_VOLUME: return selected.volume; case POSITION_PRICE_OPEN: return selected.price; case POSITION_SL: return selected.sl; default: return selected.tp; } }
+    switch (k) { case POSITION_VOLUME: return selected.volume; case POSITION_PRICE_OPEN: return selected.price; case POSITION_SL: return selected.sl; case POSITION_TP: return selected.tp;
+        case POSITION_SWAP: return broker.set["swap"];
+        case POSITION_PRICE_CURRENT: return broker.set["price"] + (selected.type ? 0.2 : 0);
+        case POSITION_PROFIT: return (PositionGetDouble(POSITION_PRICE_CURRENT) - selected.price) * (selected.type ? -100 : 100) * selected.volume; default: return 0; } }
 inline string PositionGetString(int) { return selected.symbol; }
 inline int OrdersTotal() { return 0; }
 
 inline std::vector<Deal> chosen;
-inline bool HistorySelect(datetime from, datetime to) { chosen.clear(); if (!broker.on("blank")) for (auto& d : broker.deals) if (d.time / 1000 >= from && d.time / 1000 <= to) chosen.push_back(d); return true; }
-inline bool HistorySelectByPosition(ulong id) { chosen.clear(); if (!broker.on("blank")) for (auto& d : broker.deals) if (d.position == id) chosen.push_back(d); return true; }
+// "slow": milisegundos por consulta; con "history" a cero, no se puede leer; "lost": posición cuya entrada aún no figura.
+template <class F> bool choose(F wanted) {
+    if (broker.on("slow")) Sleep((DWORD)broker.set["slow"]);
+    chosen.clear();
+    if (!broker.on("history")) return false;
+    if (!broker.on("blank")) for (auto& d : broker.deals) if (wanted(d) && (d.entry || d.position != (ulong)broker.set["lost"])) chosen.push_back(d);
+    return true;
+}
+inline bool HistorySelect(datetime from, datetime to) { return choose([&](const Deal& d) { return d.time / 1000 >= from && d.time / 1000 <= to; }); }
+inline bool HistorySelectByPosition(ulong id) { return choose([&](const Deal& d) { return d.position == id; }); }
 inline int HistoryDealsTotal() { return (int)chosen.size(); }
 inline ulong HistoryDealGetTicket(int i) { return chosen.at(i).ticket; }
 inline const Deal& deal(ulong t) { for (auto& d : chosen) if (d.ticket == t) return d; throw std::runtime_error("deal"); }
-inline long HistoryDealGetInteger(ulong t, int k) { return k == DEAL_ENTRY ? deal(t).entry : k == DEAL_MAGIC ? deal(t).magic : deal(t).position; }
-inline double HistoryDealGetDouble(ulong t, int) { return deal(t).volume; }
+inline long HistoryDealGetInteger(ulong t, int k) {
+    const Deal& d = deal(t);
+    switch (k) { case DEAL_ENTRY: return d.entry; case DEAL_MAGIC: return d.magic; case DEAL_TYPE: return d.type; case DEAL_REASON: return d.reason;
+        case DEAL_TIME_MSC: return d.time; default: return d.position; } }
+inline double HistoryDealGetDouble(ulong t, int k) {
+    const Deal& d = deal(t);
+    switch (k) { case DEAL_VOLUME: return d.volume; case DEAL_PRICE: return d.price; case DEAL_PROFIT: return d.profit; case DEAL_SWAP: return d.swap;
+        case DEAL_COMMISSION: return d.commission; default: return d.fee; } }
+inline string HistoryDealGetString(ulong t, int) { return deal(t).symbol; }
 inline bool HistoryOrderSelect(ulong t) { return broker.orders.count(t) > 0; }
 inline long HistoryOrderGetInteger(ulong t, int) { return broker.orders[t]; }
 

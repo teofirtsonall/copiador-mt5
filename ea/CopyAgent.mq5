@@ -24,7 +24,7 @@ input string    InpKey     = "";         // Clave local (la de config.toml)
 input int       InpPort    = 7800;       // Puerto del coordinador
 input bool      InpTrade   = false;      // Seguidora: autorizo copiar órdenes en esta demo
 
-const int   PROTOCOL       = 1;
+const int   PROTOCOL       = 2;
 const ulong RETRY_MS       = 1000;
 const ulong REFUSED_MS     = 10000;  // tras un rechazo no sirve insistir cada segundo
 const ulong SNAPSHOT_MS    = 500;
@@ -35,6 +35,11 @@ const ulong SETTLE_MS      = 5000;
 const ulong RESULT_MS      = 60000;  // sin resultado en este tiempo, se declara dudosa
 const ulong REINIT_MS      = 5000;   // y en este, si el EA se reinició y pudo perderse el resultado
 const ulong PRICE_MS       = 5000;   // un precio que no cambia en este tiempo no es fiable
+const ulong CANDLES_MS     = 500;
+const int   CANDLES        = 120;    // las que se mandan de una vez; después, las dos últimas
+const int   CLOSED_READ    = 5;      // posiciones cerradas que se leen por ciclo: la copia no espera
+const int   CLOSED_SEND    = 50;     // y las que caben en un mensaje
+const ulong CLOSED_MS      = 10000;  // lo que se espera a que el historial tenga una posición completa
 const int   MAX_BUFFER     = 1048576;
 const int   DAY            = 86400;
 
@@ -47,6 +52,15 @@ struct Request
    ulong  order;     // solo si el bróker dijo "colocada"
    ulong  sent_at;
    bool   critical;  // apertura o recorte: repetirla haría daño
+};
+
+// Las velas de un símbolo que ya se han enviado.
+struct Chart
+{
+   string symbol;
+   int    count;     // cuántas llevaba el último envío completo
+   long   last;      // hora de la última
+   string sent;      // último mensaje, para no repetirlo
 };
 
 // --- Conexión
@@ -73,6 +87,17 @@ ulong  g_symbols_sent_at = 0;
 string g_track_positions[];
 string g_track_magics[];
 string g_track_since[];
+
+// --- Panel
+Chart  g_charts[];
+ulong  g_charts_at = 0;
+long   g_closed_since = -1;      // petición sin contestar; -1 si no hay
+bool   g_closed_listed = false;  // ya se sabe qué posiciones hay que leer
+ulong  g_closed_ids[];
+int    g_closed_next = 0;
+string g_closed_list = "";       // las leídas y aún sin enviar
+int    g_closed_count = 0;
+ulong  g_closed_waiting = 0;     // desde cuándo se espera a la siguiente
 
 // --- Estabilización
 bool   g_streak = false;
@@ -228,6 +253,8 @@ void Attend()
    SendResults();
    if(g_dirty || GetTickCount64() - g_last_snapshot >= SNAPSHOT_MS)
       SendSnapshot();
+   SendClosed(); // lo del panel, siempre después de la foto
+   SendCandles();
 }
 
 // Falso si hay que cerrar la conexión.
@@ -316,6 +343,26 @@ bool Handle(const string text)
    }
    else if(type == "order")
       return Execute(message);
+   else if(type == "symbols")
+   {
+      string names[];
+      message.List("symbols", names);
+      if(message.Ok())
+         ChangeSymbols(names);
+   }
+   else if(type == "closed_since")
+   {
+      long since = (long)message.Id("since");
+      if(message.Ok())
+         AskClosed(since);
+   }
+   else if(type == "chart")
+   {
+      string names[];
+      message.List("symbols", names);
+      if(message.Ok())
+         ChangeCharts(names);
+   }
    else
       return false;
    return message.Ok();
@@ -338,6 +385,8 @@ void Welcome()
       g_price_times[i] = 0;
       g_price_seen[i] = 0;
    }
+   ArrayResize(g_charts, 0);
+   AskClosed(-1);
    g_problem = "";
    Print("Conectado al coordinador");
    Comment("Copiador: conectado como ", InpRole == ROLE_MASTER ? "maestra" : "seguidora",
@@ -375,6 +424,38 @@ string Num(const double value) { return DoubleToString(value, 8); }
 string Bool(const bool value) { return value ? "true" : "false"; }
 string Id(const ulong value) { return StringFormat("\"%I64u\"", value); }
 
+// Los símbolos que siguen conservan la hora de su último precio: una apertura puede necesitarla ya.
+void ChangeSymbols(const string &names[])
+{
+   int count = ArraySize(names);
+   long times[];
+   ulong seen[];
+   ArrayResize(times, count);
+   ArrayResize(seen, count);
+   for(int i = 0; i < count; i++)
+   {
+      times[i] = 0;
+      seen[i] = 0;
+      for(int j = 0; j < ArraySize(g_symbols); j++)
+         if(g_symbols[j] == names[i])
+         {
+            times[i] = g_price_times[j];
+            seen[i] = g_price_seen[j];
+         }
+   }
+   ArrayResize(g_symbols, count);
+   ArrayResize(g_price_times, count);
+   ArrayResize(g_price_seen, count);
+   for(int i = 0; i < count; i++)
+   {
+      g_symbols[i] = names[i];
+      g_price_times[i] = times[i];
+      g_price_seen[i] = seen[i];
+   }
+   g_symbols_sent = "";
+   g_symbols_checked = 0;
+}
+
 void SendSymbols()
 {
    ulong now = GetTickCount64();
@@ -394,7 +475,9 @@ void SendSymbols()
               Num(SymbolInfoDouble(name, SYMBOL_VOLUME_MIN)) + ",\"max\":" + Num(SymbolInfoDouble(name, SYMBOL_VOLUME_MAX)) +
               ",\"step\":" + Num(SymbolInfoDouble(name, SYMBOL_VOLUME_STEP)) + ",\"contract_size\":" + Num(contract) +
               ",\"fok\":" + Bool((filling & SYMBOL_FILLING_FOK) != 0) + ",\"ioc\":" +
-              Bool((filling & SYMBOL_FILLING_IOC) != 0) + "}";
+              Bool((filling & SYMBOL_FILLING_IOC) != 0) + ",\"digits\":" + IntegerToString(SymbolInfoInteger(name, SYMBOL_DIGITS)) +
+              ",\"tick_size\":" + Num(SymbolInfoDouble(name, SYMBOL_TRADE_TICK_SIZE)) + ",\"tick_value\":" +
+              Num(SymbolInfoDouble(name, SYMBOL_TRADE_TICK_VALUE)) + "}";
    }
    if(g_symbols_sent != "" && list == g_symbols_sent && now - g_symbols_sent_at < SYMBOLS_MAX_MS)
       return;
@@ -450,12 +533,14 @@ void SendSnapshot()
       if(g_requests[i].critical)
          in_flight += (in_flight == "" ? "" : ",") + Id(g_requests[i].magic);
 
+   string problem = TradeProblem();
    g_seq++;
    g_dirty = false;
    g_last_snapshot = now;
    Send("{\"type\":\"snapshot\",\"account\":\"" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN)) +
         StringFormat("\",\"seq\":%I64u,\"taken_at\":%I64u,\"valid\":", g_seq, now) + Bool(valid) +
-        ",\"trading_allowed\":" + Bool(TradeProblem() == "") + ",\"server_time\":" + IntegerToString(server_time) +
+        ",\"trading_allowed\":" + Bool(problem == "") + ",\"trade_problem\":" + JsonText(problem) +
+        ",\"server_time\":" + IntegerToString(server_time) +
         ",\"balance\":" + Num(AccountInfoDouble(ACCOUNT_BALANCE)) + ",\"pending_orders\":" + IntegerToString(OrdersTotal()) +
         ",\"positions\":[" + positions + "],\"in_flight\":[" + in_flight + "],\"history\":[" + history + "]}");
 }
@@ -473,7 +558,9 @@ bool ReadPositions(string &list)
               ",\"side\":\"" + (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "buy" : "sell") + "\",\"volume\":" +
               Num(PositionGetDouble(POSITION_VOLUME)) + ",\"price\":" + Num(PositionGetDouble(POSITION_PRICE_OPEN)) +
               ",\"sl\":" + Num(PositionGetDouble(POSITION_SL)) + ",\"tp\":" + Num(PositionGetDouble(POSITION_TP)) +
-              ",\"opened_at\":" + IntegerToString(PositionGetInteger(POSITION_TIME_MSC)) + "}";
+              ",\"opened_at\":" + IntegerToString(PositionGetInteger(POSITION_TIME_MSC)) + ",\"current\":" +
+              Num(PositionGetDouble(POSITION_PRICE_CURRENT)) + ",\"profit\":" +
+              Num(PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP)) + "}";
    }
    return total == PositionsTotal();
 }
@@ -562,6 +649,218 @@ void Settle(const bool valid, const ulong now, const long server_time)
    else if(now - g_streak_start >= SETTLE_MS && server_time > g_first_price)
       g_settled = true;
    g_streak_last = now;
+}
+
+//--- Panel ----------------------------------------------------------
+
+// Sustituye a la petición anterior; -1 la olvida.
+void AskClosed(const long since)
+{
+   g_closed_since = since;
+   g_closed_listed = false;
+   g_closed_next = 0;
+   g_closed_list = "";
+   g_closed_count = 0;
+   g_closed_waiting = 0;
+}
+
+// Contesta poco a poco: leer cientos de posiciones de una vez retrasaría la copia.
+void SendClosed()
+{
+   // Recién conectada al bróker, la terminal puede dar por bueno un historial aún vacío.
+   if(g_closed_since < 0 || !g_streak || GetTickCount64() - g_streak_start < SETTLE_MS)
+      return;
+   if(!g_closed_listed && !ListClosed())
+      return;
+   g_closed_listed = true;
+   for(int i = 0; i < CLOSED_READ && g_closed_next < ArraySize(g_closed_ids) && g_closed_count < CLOSED_SEND; i++)
+   {
+      bool last_try = g_closed_waiting != 0 && GetTickCount64() - g_closed_waiting > CLOSED_MS;
+      if(!ReadClosed(g_closed_ids[g_closed_next], last_try))
+      {
+         if(g_closed_waiting == 0)
+            g_closed_waiting = GetTickCount64();
+         return; // se repite en el siguiente ciclo
+      }
+      g_closed_waiting = 0;
+      g_closed_next++;
+   }
+   bool done = g_closed_next >= ArraySize(g_closed_ids);
+   if(!done && g_closed_count < CLOSED_SEND)
+      return;
+   string positions = g_closed_list;
+   g_closed_list = "";
+   g_closed_count = 0;
+   if(done)
+      g_closed_since = -1;
+   Send("{\"type\":\"closed\",\"done\":" + Bool(done) + ",\"positions\":[" + positions + "]}");
+}
+
+// Apunta las posiciones con alguna salida desde esa hora. Falso si no se pudo leer.
+bool ListClosed()
+{
+   ArrayResize(g_closed_ids, 0);
+   if(!HistorySelect((datetime)(g_closed_since / 1000), TimeCurrent() + 365 * DAY))
+      return false;
+   ulong ids[];
+   int count = 0;
+   int total = HistoryDealsTotal();
+   ArrayResize(ids, total);
+   for(int i = 0; i < total; i++)
+   {
+      ulong deal = HistoryDealGetTicket(i);
+      if(deal == 0)
+         return false;
+      ulong position = (ulong)HistoryDealGetInteger(deal, DEAL_POSITION_ID);
+      if(position == 0 || HistoryDealGetInteger(deal, DEAL_ENTRY) == DEAL_ENTRY_IN ||
+         HistoryDealGetInteger(deal, DEAL_TIME_MSC) < g_closed_since) // sin posición: ingresos y retiradas
+         continue;
+      ids[count] = position;
+      count++;
+   }
+   ArrayResize(ids, count);
+   if(count > 0)
+      ArraySort(ids);
+   int unique = 0;
+   ArrayResize(g_closed_ids, count);
+   for(int i = 0; i < count; i++)
+   {
+      if(i > 0 && ids[i] == ids[i - 1])
+         continue; // cerrada en varias partes
+      g_closed_ids[unique] = ids[i];
+      unique++;
+   }
+   ArrayResize(g_closed_ids, unique);
+   return true;
+}
+
+// Añade la posición a las leídas si está cerrada entera. Falso si hay que repetir la lectura.
+bool ReadClosed(const ulong position, const bool last_try)
+{
+   if(!HistorySelectByPosition(position))
+      return false;
+   double in = 0, out = 0, in_value = 0, out_value = 0, profit = 0;
+   long opened_at = 0, closed_at = 0, reason = 0;
+   ulong magic = 0;
+   string symbol = "", side = "";
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+   {
+      ulong deal = HistoryDealGetTicket(i);
+      if(deal == 0)
+         return false;
+      double volume = HistoryDealGetDouble(deal, DEAL_VOLUME);
+      double value = volume * HistoryDealGetDouble(deal, DEAL_PRICE);
+      long time = HistoryDealGetInteger(deal, DEAL_TIME_MSC);
+      profit += HistoryDealGetDouble(deal, DEAL_PROFIT) + HistoryDealGetDouble(deal, DEAL_SWAP) +
+                HistoryDealGetDouble(deal, DEAL_COMMISSION) + HistoryDealGetDouble(deal, DEAL_FEE);
+      if(HistoryDealGetInteger(deal, DEAL_ENTRY) != DEAL_ENTRY_IN)
+      {
+         out += volume;
+         out_value += value;
+         if(time >= closed_at)
+         {
+            closed_at = time;
+            reason = HistoryDealGetInteger(deal, DEAL_REASON);
+         }
+         continue;
+      }
+      if(in == 0)
+      {
+         magic = (ulong)HistoryDealGetInteger(deal, DEAL_MAGIC);
+         symbol = HistoryDealGetString(deal, DEAL_SYMBOL);
+         side = HistoryDealGetInteger(deal, DEAL_TYPE) == DEAL_TYPE_BUY ? "buy" : "sell";
+         opened_at = time;
+      }
+      in += volume;
+      in_value += value;
+   }
+   if(in <= 0 || in - out > 0.0000001)
+   {
+      if(IsOpen(position))
+         return true; // cerrada solo en parte
+      if(last_try)
+         Print("El historial no tiene completa la posición ", IntegerToString((long)position), ": no se informa de ella");
+      return last_try; // ni abierta ni cerrada entera: el historial aún no está completo
+   }
+   g_closed_list += (g_closed_list == "" ? "" : ",") + "{\"id\":" + Id(position) + ",\"magic\":" + Id(magic) +
+                    ",\"symbol\":" + JsonText(symbol) + ",\"side\":\"" + side + "\",\"volume\":" + Num(in) +
+                    ",\"price\":" + Num(in_value / in) + ",\"opened_at\":" + IntegerToString(opened_at) +
+                    ",\"close_price\":" + Num(out_value / out) + ",\"closed_at\":" + IntegerToString(closed_at) +
+                    ",\"profit\":" + Num(profit) + ",\"closed_by\":\"" + ClosedBy(reason) + "\"}";
+   g_closed_count++;
+   return true;
+}
+
+bool IsOpen(const ulong position)
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+      if(PositionGetTicket(i) != 0 && (ulong)PositionGetInteger(POSITION_IDENTIFIER) == position)
+         return true;
+   return false;
+}
+
+string ClosedBy(const long reason)
+{
+   if(reason == DEAL_REASON_CLIENT || reason == DEAL_REASON_MOBILE || reason == DEAL_REASON_WEB)
+      return "user";
+   if(reason == DEAL_REASON_SL)
+      return "sl";
+   if(reason == DEAL_REASON_TP)
+      return "tp";
+   if(reason == DEAL_REASON_EXPERT)
+      return "expert";
+   return reason == DEAL_REASON_SO ? "stop_out" : "other";
+}
+
+void ChangeCharts(const string &names[])
+{
+   ArrayResize(g_charts, ArraySize(names));
+   for(int i = 0; i < ArraySize(names); i++)
+   {
+      SymbolSelect(names[i], true); // sin esto no llegan sus precios
+      g_charts[i].symbol = names[i];
+      g_charts[i].count = 0;
+      g_charts[i].last = 0;
+      g_charts[i].sent = "";
+   }
+   g_charts_at = 0;
+}
+
+void SendCandles()
+{
+   ulong now = GetTickCount64();
+   if(ArraySize(g_charts) == 0 || (g_charts_at != 0 && now - g_charts_at < CANDLES_MS))
+      return;
+   g_charts_at = now;
+   MqlRates rates[];
+   for(int i = 0; i < ArraySize(g_charts); i++)
+   {
+      // Mientras MT5 las descarga puede haber menos: se piden todas hasta tenerlas.
+      bool all = g_charts[i].count < CANDLES;
+      int count = CopyRates(g_charts[i].symbol, PERIOD_M1, 0, all ? CANDLES : 2, rates);
+      if(count <= 0)
+         continue;
+      bool reset = all && count > g_charts[i].count;
+      int first = reset ? 0 : MathMax(count - 2, 0);
+      if(!reset && (long)rates[first].time * 1000 > g_charts[i].last)
+      {
+         g_charts[i].count = 0; // quedaría un hueco, como tras un corte: la próxima vez, todas
+         continue;
+      }
+      string list = "";
+      for(int j = first; j < count; j++)
+         list += (list == "" ? "" : ",") + "[" + IntegerToString((long)rates[j].time * 1000) + "," + Num(rates[j].open) + "," +
+                 Num(rates[j].high) + "," + Num(rates[j].low) + "," + Num(rates[j].close) + "]";
+      if(!reset && list == g_charts[i].sent)
+         continue;
+      if(!Send("{\"type\":\"candles\",\"symbol\":" + JsonText(g_charts[i].symbol) + ",\"reset\":" + Bool(reset) +
+               ",\"candles\":[" + list + "]}"))
+         return;
+      if(reset)
+         g_charts[i].count = count;
+      g_charts[i].last = (long)rates[count - 1].time * 1000;
+      g_charts[i].sent = list;
+   }
 }
 
 //--- Órdenes --------------------------------------------------------
