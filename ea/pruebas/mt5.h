@@ -96,7 +96,11 @@ struct Broker {
     ulong next = 1000; uint request = 0; int sent[8] = {}; double last_deviation = 0;
     bool on(const char* k) { return set.at(k) != 0; }
 } inline broker;
-inline long server_ms() { return 1700000000000LL + (long)GetTickCount64(); }
+// Dos horas por delante de la del PC, como la de un bróker.
+inline long server_ms() {
+    FILETIME t; GetSystemTimeAsFileTime(&t);
+    return (long)((((ulong)t.dwHighDateTime << 32) + t.dwLowDateTime) / 10000 - 11644473600000ULL) + 7200000;
+}
 inline Pos* position(ulong id) { for (auto& p : broker.positions) if (p.id == id) return &p; return nullptr; }
 
 inline ulong broker_open(const string& s, int type, double v, double sl, double tp, ulong magic) {

@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use coordinator::config::Settings;
 use coordinator::protocol::*;
@@ -16,12 +16,17 @@ pub const MASTER: u64 = 1001;
 pub const A: u64 = 2001;
 pub const B: u64 = 2002;
 const SPEED: u64 = 5;
-const BROKER: i64 = 1_700_000_000_000;
+/// Lo que la hora del bróker adelanta a la del PC.
+pub const OFFSET: i64 = 7_200_000;
+/// Las posiciones cerradas que caben en un mensaje, como en el EA.
+const BATCH: usize = 50;
 
 pub struct Office {
     pub coordinator: Option<Coordinator>,
     pub log: Arc<Mutex<Vec<String>>>,
     pub clock: Clock,
+    /// Hora del bróker cuando `clock` vale cero.
+    broker: i64,
     port: u16,
     pub dir: tempfile::TempDir,
 }
@@ -48,8 +53,9 @@ impl Office {
     pub fn with(settings: Settings, print: fn(Arc<Mutex<Vec<String>>>) -> Print) -> Office {
         let started = Instant::now();
         let clock: Clock = Arc::new(move || 1_000_000 + started.elapsed().as_millis() as u64 * SPEED);
+        let broker = unix() + OFFSET - clock() as i64;
         let mut office =
-            Office { coordinator: None, log: Arc::default(), clock, port: 0, dir: tempfile::tempdir().unwrap() };
+            Office { coordinator: None, log: Arc::default(), clock, broker, port: 0, dir: tempfile::tempdir().unwrap() };
         office.start_with(settings, print).unwrap();
         office
     }
@@ -101,7 +107,23 @@ impl Office {
     }
 
     pub fn terminal(&self, account: u64) -> Terminal {
-        Terminal::start(self.port, account, self.clock.clone())
+        self.terminal_with(account, |_| {})
+    }
+
+    /// `prepare` actúa antes de la primera foto.
+    pub fn terminal_with(&self, account: u64, prepare: impl FnOnce(&mut Inside)) -> Terminal {
+        let now = (self.clock)();
+        let mut inside = Inside {
+            account,
+            next_id: account * 1_000,
+            balance: 1_000.0,
+            broker: self.broker,
+            now,
+            ready_at: now + 5_000,
+            ..Inside::default()
+        };
+        prepare(&mut inside);
+        Terminal::start(self.port, inside, self.clock.clone())
     }
 
     /// Las tres terminales, ya estabilizadas.
@@ -110,6 +132,10 @@ impl Office {
         thread::sleep(Duration::from_millis(6_500 / SPEED));
         terminals
     }
+}
+
+pub fn unix() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64
 }
 
 pub type Print = Box<dyn Fn(String) + Send>;
@@ -165,6 +191,22 @@ pub struct Inside {
     pub slippage: f64,
     pub asked: Vec<String>,
     pub account: u64,
+    /// Posiciones cerradas y desde cuándo las muestra el historial.
+    pub closings: Vec<(u64, ClosedPosition)>,
+    /// Lo que tarda el historial en mostrar un cierre.
+    pub history_delay: u64,
+    /// Lo pedido con `closed_since`.
+    pub requests: Vec<i64>,
+    /// Mensajes `closed` que aún puede mandar; `None`, sin límite.
+    pub batches: Option<usize>,
+    /// Sin precios nuevos, la hora del bróker se detiene.
+    pub stopped_at: Option<i64>,
+    broker: i64,
+    now: u64,
+    /// Como el EA, no contesta a `closed_since` recién conectado.
+    ready_at: u64,
+    /// Identificadores que faltan por mandar de la petición en curso.
+    asking: Option<Vec<u64>>,
     tracked: (Vec<Id>, Vec<Id>),
     next_id: u64,
     closed: bool,
@@ -178,10 +220,11 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    fn start(port: u16, account: u64, clock: Clock) -> Terminal {
+    fn start(port: u16, inside: Inside, clock: Clock) -> Terminal {
         let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.set_nodelay(true).unwrap();
-        let inside = Arc::new(Mutex::new(Inside { account, next_id: account * 1_000, balance: 1_000.0, ..Inside::default() }));
+        let account = inside.account;
+        let inside = Arc::new(Mutex::new(inside));
         let mut writer = stream.try_clone().unwrap();
         writer.write_all(line(&FromTerminal::Hello(hello(account))).as_bytes()).unwrap();
         let symbol = Symbol {
@@ -217,15 +260,19 @@ impl Terminal {
         let (shared, time) = (inside.clone(), clock.clone());
         thread::spawn(move || {
             for seq in 1.. {
-                let snapshot = {
-                    let inside = shared.lock().unwrap();
+                let messages = {
+                    let mut inside = shared.lock().unwrap();
                     if inside.closed {
                         return;
                     }
-                    (!inside.muted).then(|| inside.snapshot(seq, time()))
+                    inside.now = time();
+                    match inside.muted {
+                        true => [None, None],
+                        false => [Some(FromTerminal::Snapshot(inside.snapshot(seq))), inside.answer()],
+                    }
                 };
-                if let Some(snapshot) = snapshot {
-                    let _ = writer.write_all(line(&FromTerminal::Snapshot(snapshot)).as_bytes());
+                for message in messages.into_iter().flatten() {
+                    let _ = writer.write_all(line(&message).as_bytes());
                 }
                 thread::sleep(Duration::from_millis(30));
             }
@@ -243,8 +290,8 @@ impl Terminal {
     }
 
     pub fn open(&self, id: u64, volume: f64) {
-        let opened_at = BROKER + (self.clock)() as i64;
-        self.with(|t| t.open(id, 0, WireSide::Buy, volume, 3590.0, 3620.0, opened_at));
+        let now = (self.clock)() as i64;
+        self.with(|t| t.open(id, 0, WireSide::Buy, volume, 3590.0, 3620.0, t.broker + now));
     }
 
     pub fn close(&self, id: u64) {
@@ -271,20 +318,49 @@ impl Inside {
     }
 
     pub fn reduce(&mut self, id: u64, remaining: f64) {
+        if remaining == 0.0 {
+            let closed_at = self.broker + self.now as i64;
+            for p in self.positions.iter().filter(|p| p.id.0 == id) {
+                let closed = ClosedPosition { magic: p.magic, volume: p.volume, ..closing(id, p.opened_at, closed_at) };
+                self.closings.push((self.now + self.history_delay, closed));
+            }
+        }
         self.positions.iter_mut().filter(|p| p.id.0 == id).for_each(|p| p.volume = remaining);
         self.positions.retain(|p| p.volume > 0.0);
         self.history.iter_mut().filter(|h| h.position.0 == id).for_each(|h| h.volume_out = h.volume_in - remaining);
     }
 
-    fn snapshot(&self, seq: u64, now: u64) -> Snapshot {
+    /// El `closed` siguiente de la petición en curso. Las que el historial no muestra faltan.
+    fn answer(&mut self) -> Option<FromTerminal> {
+        if self.now < self.ready_at || self.invalid || self.batches == Some(0) {
+            return None;
+        }
+        let since = *self.requests.last()?;
+        let left = self.asking.as_mut()?;
+        if left.is_empty() {
+            let shown = self.closings.iter().filter(|(at, p)| *at <= self.now && p.closed_at >= since);
+            *left = shown.map(|(_, p)| p.id.0).collect();
+            left.sort();
+        }
+        let batch: Vec<u64> = left.drain(..left.len().min(BATCH)).collect();
+        let done = left.is_empty();
+        if done {
+            self.asking = None;
+        }
+        self.batches = self.batches.map(|n| n - 1);
+        let positions = self.closings.iter().map(|(_, p)| p).filter(|p| batch.contains(&p.id.0)).cloned().collect();
+        Some(FromTerminal::Closed { done, positions })
+    }
+
+    fn snapshot(&self, seq: u64) -> Snapshot {
         let wanted = |h: &&History| self.tracked.0.contains(&h.position) || self.tracked.1.contains(&h.magic);
         Snapshot {
             account: Id(self.account),
             seq,
-            taken_at: now,
+            taken_at: self.now,
             valid: !self.invalid,
             trading_allowed: true,
-            server_time: BROKER + now as i64,
+            server_time: self.stopped_at.unwrap_or(self.broker + self.now as i64),
             balance: self.balance,
             pending_orders: 0,
             trade_problem: String::new(),
@@ -305,9 +381,12 @@ impl Inside {
                 return result.filter(|_| !self.mute_results);
             }
             ToTerminal::Welcome { symbols, .. } => self.asked = symbols,
+            ToTerminal::ClosedSince { since } => {
+                self.requests.push(since);
+                self.asking = Some(vec![]);
+            }
             ToTerminal::Refused { .. }
             | ToTerminal::Symbols { .. }
-            | ToTerminal::ClosedSince { .. }
             | ToTerminal::Chart { .. }
             | ToTerminal::Manage(_) => {}
         }
@@ -318,7 +397,7 @@ impl Inside {
         match order.command {
             WireCommand::Open { side, volume, sl, tp, .. } => {
                 self.next_id += 1;
-                self.open(self.next_id, order.magic.0, side, volume, sl, tp, BROKER + now as i64);
+                self.open(self.next_id, order.magic.0, side, volume, sl, tp, self.broker + now as i64);
             }
             WireCommand::Close { position } => self.reduce(position.0, 0.0),
             WireCommand::Reduce { position, remaining } => self.reduce(position.0, remaining),
@@ -331,6 +410,23 @@ impl Inside {
         }
         let (magic, request) = (order.magic, order.request);
         OrderResult { magic, request, sent: true, retcode: 10009, at: now + 200, reason: String::new() }
+    }
+}
+
+/// Una posición que ganó 14,16, con horas del bróker.
+pub fn closing(id: u64, opened_at: i64, closed_at: i64) -> ClosedPosition {
+    ClosedPosition {
+        id: Id(id),
+        magic: Id(0),
+        symbol: "GOLD".into(),
+        side: WireSide::Buy,
+        volume: 0.02,
+        price: 3644.02,
+        opened_at,
+        close_price: 3651.1,
+        closed_at,
+        profit: 14.16,
+        closed_by: ClosedBy::User,
     }
 }
 

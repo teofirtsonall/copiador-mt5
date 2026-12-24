@@ -3,8 +3,9 @@ mod engine;
 mod notice;
 pub mod probe;
 pub mod protocol;
+pub mod results;
 mod server;
-mod store;
+pub mod store;
 
 pub use engine::HELP;
 pub use server::{Clock, Console, Coordinator, system_clock};

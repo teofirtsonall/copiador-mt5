@@ -120,6 +120,14 @@ class Office:
         self.kill()
 
 
+def recorded(office, count):
+    """El resultado de cada posición cerrada, con la hora del PC y no la del bróker."""
+    eventually("se guardan los resultados", lambda: len(office.query("SELECT 1 FROM result")) == count, 15)
+    assert office.query("SELECT DISTINCT offset_ms FROM clock") == [(7200000,)]
+    ages = [time.time() * 1000 - t for t, in office.query("SELECT closed_at FROM result")]
+    assert all(-1000 < age < 60000 for age in ages), ages
+
+
 def ciclos(office):
     m, a, b = office.terminal(MASTER, manage=True), office.terminal(A), office.terminal(B)  # el permiso no afecta a la copia
     office.settle(m, a, b)
@@ -140,6 +148,7 @@ def ciclos(office):
     times = office.query("SELECT received_at - detected_at, answered_at - received_at FROM timing")
     assert len(times) == 8 and all(0 <= r < 1000 and 100 < w < 1000 for r, w in times), times
     office.note = f"detección→recepción {sorted(r for r, _ in times)} ms"
+    recorded(office, 12)
 
 
 def corte_de_seguidora(office):
@@ -201,6 +210,7 @@ def cerrada_durante_la_caida(office):
     office.start()
     eventually("la encuentra por su magic; la otra sigue", lambda: office.states() == ["Closed", "Open"], 15)
     assert a.state["opens"] == b.state["opens"] == 1 and b.copy
+    recorded(office, 1)
 
 
 def respuestas_perdidas(office):

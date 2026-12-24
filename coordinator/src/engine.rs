@@ -6,15 +6,16 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use copier_core::{
-    AccountId, Action, Event, Input, Notice, Order, Outcome, PositionId, State, Track, Trade, TradeId, step,
+    AccountId, Action, Event, Input, Notice, Order, Outcome, PositionId, Snapshot, State, Track, Trade, TradeId, step,
 };
 
 use crate::Result;
 use crate::config::Settings;
 use crate::notice;
 use crate::protocol::{self, ClosedPosition, FromTerminal, Hello, Role, ToTerminal};
+use crate::results::Results;
 use crate::server::{Clock, Link};
-use crate::store::{Moment, Store};
+use crate::store::{Moment, Store, unix_ms};
 
 const TICK: Duration = Duration::from_millis(100);
 /// Sin fotos válidas en este tiempo, otra terminal puede ocupar su sitio.
@@ -40,6 +41,11 @@ pub struct Engine {
     /// Cuentas de las que se avisó que no responden.
     down: BTreeSet<AccountId>,
     inputs: VecDeque<Input>,
+    results: Results,
+    /// Avisos sin guardar: esperan a que las reglas terminen.
+    notices: Vec<(i64, String)>,
+    /// Ya se dijo que no se puede guardar lo del panel.
+    unsaved: bool,
 }
 
 struct Connection {
@@ -63,10 +69,14 @@ impl Engine {
             connections: BTreeMap::new(),
             down: BTreeSet::new(),
             inputs: VecDeque::new(),
+            results: Results::default(),
+            notices: Vec::new(),
+            unsaved: false,
         })
     }
 
-    /// Un error al guardar detiene el programa: sin registro no se puede operar con seguridad.
+    /// Un error al guardar una operación detiene el programa: sin registro no se puede operar
+    /// con seguridad. Los resultados y avisos no: solo los usa el panel.
     pub fn run(mut self, messages: Receiver<Message>) -> Result<()> {
         let result = self.serve(messages);
         self.connections.values().for_each(|c| c.link.close());
@@ -99,6 +109,7 @@ impl Engine {
                 last_tick = std::time::Instant::now();
                 self.input(Input::Tick)?;
             }
+            self.save_notices()?;
         }
     }
 
@@ -117,7 +128,11 @@ impl Engine {
         link.send(&ToTerminal::Welcome { version: protocol::VERSION, symbols: self.symbols_of(account) });
         let connection = Connection { id, link, last_valid: (self.clock)(), tracked: Vec::new() };
         self.connections.insert(account, connection);
-        self.input(Input::Connected { account })
+        self.input(Input::Connected { account })?;
+        let known = self.store.last_closed(account).and_then(|at| Ok((at, self.store.offset(account)?)));
+        let (last_closed, offset) = known.unwrap_or_default(); // si no se puede leer, se pide todo
+        self.results.connected(account, last_closed, offset);
+        Ok(())
     }
 
     /// Los de la configuración y los de sus copias sin terminar, aunque ya no estén en ella.
@@ -196,7 +211,8 @@ impl Engine {
                     connection.last_valid = (self.clock)();
                 }
                 connection.link.send(&ToTerminal::Ack { seq });
-                self.input(Input::Snapshot { account, snapshot })
+                self.input(Input::Snapshot { account, snapshot: snapshot.clone() })?;
+                self.ask_results(account, &snapshot)
             }
             Ok(FromTerminal::Symbols { symbols }) => {
                 self.input(Input::Symbols { account, specs: protocol::specs(symbols) })
@@ -223,8 +239,9 @@ impl Engine {
             Ok(FromTerminal::Candles(candles)) if !candles.sane() => {
                 self.reject_message(account, "las velas contienen un número imposible")
             }
+            Ok(FromTerminal::Closed { positions, done }) => self.save_results(account, positions, done),
             // Todavía no se usan.
-            Ok(FromTerminal::Closed { .. } | FromTerminal::Candles(_) | FromTerminal::Managed(_)) => Ok(()),
+            Ok(FromTerminal::Candles(_) | FromTerminal::Managed(_)) => Ok(()),
             Ok(FromTerminal::Hello(_)) => self.reject_message(account, "saludo repetido"),
             Err(error) => self.reject_message(account, &error),
         }
@@ -301,11 +318,58 @@ impl Engine {
         }
     }
 
+    // --- Para el panel: siempre después de las reglas, y si falla se sigue copiando ---
+
+    fn ask_results(&mut self, account: AccountId, snapshot: &Snapshot) -> Result<()> {
+        let known = self.results.offset(account);
+        let request = self.results.snapshot(account, snapshot, (self.clock)(), unix_ms()?);
+        if let (Some(request), Some(connection)) = (request, self.connections.get(&account)) {
+            connection.link.send(&request);
+        }
+        match self.results.offset(account) {
+            Some(offset) if known != Some(offset) => {
+                let saved = self.store.save_offset(account, offset);
+                self.saved("la hora del bróker", saved)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn save_results(&mut self, account: AccountId, positions: Vec<ClosedPosition>, done: bool) -> Result<()> {
+        let Some((offset, positions)) = self.results.received(account, positions, done) else { return Ok(()) };
+        let saved = self.store.save_results(account, &positions, offset);
+        if saved.is_ok() {
+            self.results.closed(account, &positions);
+        }
+        self.saved("el resultado de las operaciones", saved)
+    }
+
+    fn save_notices(&mut self) -> Result<()> {
+        for (at, text) in std::mem::take(&mut self.notices) {
+            let saved = self.store.save_notice(at, &text);
+            self.saved("un aviso", saved)?;
+        }
+        Ok(())
+    }
+
+    /// Dice el primer fallo, y no se repite hasta que algo se vuelva a guardar.
+    fn saved(&mut self, what: &str, result: Result<()>) -> Result<()> {
+        let failed = result.is_err();
+        if let Err(error) = result
+            && !self.unsaved
+        {
+            self.log(&format!("No se pudo guardar {what}: {error}. Se sigue copiando"))?;
+        }
+        self.unsaved = failed;
+        Ok(())
+    }
+
     // --- Avisos y comandos ---
 
     fn notify(&mut self, notice: &Notice) -> Result<()> {
         let text = notice::text(notice);
         self.log(&text)?;
+        self.notices.push((unix_ms()?, text.clone()));
         match notice {
             Notice::TerminalUp { account } => {
                 self.down.remove(account);

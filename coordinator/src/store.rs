@@ -2,14 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use copier_core::{AccountId, Magic, Trade, TradeId, TradeState};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 
 use crate::Result;
+use crate::protocol::ClosedPosition;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
+const NOTICES_KEPT_MS: i64 = 30 * 24 * 3_600_000;
 
 /// `data` es la operación completa, para seguir tras un reinicio; el resto, para consultar.
 const SCHEMA: &str = "
@@ -38,8 +41,28 @@ CREATE TABLE timing ( -- contador de Windows, en milisegundos
     decided_at INTEGER NOT NULL,
     received_at INTEGER,
     answered_at INTEGER
+);";
+
+/// Lo que añade la versión 3, solo para el panel: las reglas no lo leen.
+const PANEL_SCHEMA: &str = "
+CREATE TABLE result ( -- horas: milisegundos desde 1970, ya corregidas
+    account INTEGER,
+    position INTEGER,
+    magic INTEGER,
+    symbol TEXT,
+    side TEXT,
+    volume REAL,
+    price REAL,
+    opened_at INTEGER,
+    close_price REAL,
+    closed_at INTEGER,
+    profit INTEGER, -- céntimos
+    closed_by TEXT,
+    PRIMARY KEY (account, position)
 );
-PRAGMA user_version = 2;";
+CREATE TABLE notice (id INTEGER PRIMARY KEY, at INTEGER, text TEXT);
+CREATE TABLE clock (account INTEGER PRIMARY KEY, offset_ms INTEGER); -- hora del bróker menos la del PC
+PRAGMA user_version = 3;";
 
 /// En la versión 1 cada operación iba a una sola seguidora.
 const FROM_V1: [&str; 2] = [
@@ -54,6 +77,8 @@ const FROM_V1: [&str; 2] = [
 
 pub struct Store {
     db: Connection,
+    /// Para lo que solo usa el panel: no espera al disco, y un corte de luz puede perder lo último.
+    panel: Connection,
     states: BTreeMap<TradeId, TradeState>,
 }
 
@@ -69,9 +94,14 @@ impl Store {
         let db = Connection::open(path)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
-        match db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? {
-            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {} {SCHEMA} {} COMMIT;", FROM_V1[0], FROM_V1[1]))?,
+        let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+        if (1..SCHEMA_VERSION).contains(&version) {
+            back_up(&db, path, version).map_err(|e| format!("no se pudo copiar el registro antes de convertirlo: {e}"))?;
+        }
+        match version {
+            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} {PANEL_SCHEMA} COMMIT;"))?,
+            1 => db.execute_batch(&format!("BEGIN; {} {SCHEMA} {} {PANEL_SCHEMA} COMMIT;", FROM_V1[0], FROM_V1[1]))?,
+            2 => db.execute_batch(&format!("BEGIN; {PANEL_SCHEMA} COMMIT;"))?,
             SCHEMA_VERSION => {}
             other => return Err(format!("el registro es de otra versión del programa ({other})").into()),
         }
@@ -81,12 +111,15 @@ impl Store {
             rows.map(|data| Ok(serde_json::from_str(&data?)?)).collect::<Result<Vec<Trade>>>()?
         };
         let states = trades.iter().map(|t| (t.id, t.state)).collect();
-        Ok((Store { db, states }, trades))
+        let panel = Connection::open(path)?;
+        panel.pragma_update(None, "synchronous", "NORMAL")?;
+        panel.busy_timeout(Duration::from_millis(50))?; // si otro programa lo bloquea, la copia no espera
+        Ok((Store { db, panel, states }, trades))
     }
 
     /// Guarda todas o ninguna. Al volver sin error, están en disco.
     pub fn save(&mut self, trades: &[Trade], moment: Moment) -> Result<()> {
-        let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
+        let at = unix_ms()?;
         let tx = self.db.transaction()?;
         for trade in trades {
             let (master, position) = (trade.id.master.0 as i64, trade.id.position.0 as i64);
@@ -144,8 +177,92 @@ impl Store {
         Ok(())
     }
 
+    /// Guarda posiciones cerradas, con sus horas en la del bróker. Las repetidas se ignoran.
+    pub fn save_results(&mut self, account: AccountId, closed: &[ClosedPosition], offset_ms: i64) -> Result<()> {
+        let tx = self.panel.transaction()?;
+        for p in closed {
+            tx.execute(
+                "INSERT OR IGNORE INTO result VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    account.0 as i64,
+                    p.id.0 as i64,
+                    p.magic.0 as i64,
+                    p.symbol,
+                    name(&p.side)?,
+                    p.volume,
+                    p.price,
+                    p.opened_at - offset_ms,
+                    p.close_price,
+                    p.closed_at - offset_ms,
+                    (p.profit * 100.0).round() as i64,
+                    name(&p.closed_by)?
+                ],
+            )?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Cuándo se cerró la última posición conocida de esa cuenta, en hora del PC.
+    pub fn last_closed(&self, account: AccountId) -> Result<Option<i64>> {
+        let query = "SELECT max(closed_at) FROM result WHERE account = ?1";
+        Ok(self.panel.query_row(query, [account.0 as i64], |row| row.get(0))?)
+    }
+
+    /// Guarda el aviso y borra los de más de 30 días.
+    pub fn save_notice(&mut self, at: i64, text: &str) -> Result<()> {
+        let tx = self.panel.transaction()?;
+        tx.execute("INSERT INTO notice (at, text) VALUES (?1, ?2)", params![at, text])?;
+        tx.execute("DELETE FROM notice WHERE at < ?1", [at - NOTICES_KEPT_MS])?;
+        Ok(tx.commit()?)
+    }
+
+    /// Los últimos avisos y su hora, el más reciente primero.
+    pub fn notices(&self, limit: usize) -> Result<Vec<(i64, String)>> {
+        let mut query = self.panel.prepare("SELECT at, text FROM notice ORDER BY id DESC LIMIT ?1")?;
+        let rows = query.query_map([limit as i64], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Hora del bróker menos la del PC.
+    pub fn save_offset(&mut self, account: AccountId, offset_ms: i64) -> Result<()> {
+        self.panel.execute("INSERT OR REPLACE INTO clock VALUES (?1, ?2)", params![account.0 as i64, offset_ms])?;
+        Ok(())
+    }
+
+    pub fn offset(&self, account: AccountId) -> Result<Option<i64>> {
+        let query = "SELECT offset_ms FROM clock WHERE account = ?1";
+        Ok(self.panel.query_row(query, [account.0 as i64], |row| row.get(0)).optional()?)
+    }
+
     /// Hora local para la consola.
     pub fn local_time(&self) -> Result<String> {
         Ok(self.db.query_row("SELECT strftime('%H:%M:%S', 'now', 'localtime')", (), |row| row.get(0))?)
     }
+}
+
+/// Hora del PC en milisegundos desde 1970.
+pub fn unix_ms() -> Result<i64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64)
+}
+
+/// El nombre que tiene en el protocolo.
+fn name<T: Serialize>(value: &T) -> Result<String> {
+    Ok(serde_json::from_value(serde_json::to_value(value)?)?)
+}
+
+/// Deja `registro-v2.sqlite` junto al registro, si no existe. Solo recibe ese nombre
+/// cuando está completa y en disco: a medias, impediría hacer otra.
+fn back_up(db: &Connection, path: &Path, version: i64) -> Result<()> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let backup = path.with_file_name(format!("{stem}-v{version}.sqlite"));
+    if backup.try_exists()? {
+        return Ok(());
+    }
+    let unfinished = path.with_file_name(format!("{stem}-v{version}.sqlite.nuevo"));
+    if unfinished.try_exists()? {
+        std::fs::remove_file(&unfinished)?;
+    }
+    db.execute("VACUUM INTO ?1", [unfinished.to_str().ok_or("la ruta no es texto válido")?])?;
+    std::fs::OpenOptions::new().write(true).open(&unfinished)?.sync_all()?;
+    Ok(std::fs::rename(&unfinished, &backup)?)
 }

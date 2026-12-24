@@ -389,9 +389,10 @@ fn a_record_from_the_previous_version_is_converted() {
             json_set(data, '$.id.position', 2, '$.state', 'Discarded', '$.reason', 'NoFreeSlave', '$.copy', json('null')) FROM trade;
         INSERT INTO trade_event SELECT id, master, position, at, state, reason FROM e;
         INSERT INTO timing SELECT * FROM g;
-        DROP TABLE t; DROP TABLE e; DROP TABLE g; PRAGMA user_version = 1;").unwrap();
+        DROP TABLE t; DROP TABLE e; DROP TABLE g; DROP TABLE result; DROP TABLE notice; DROP TABLE clock; PRAGMA user_version = 1;").unwrap();
 
     office.start(&[A, B]).unwrap();
+    assert!(office.dir.path().join("registro-v1.sqlite").exists());
     assert_eq!((office.state_in(A, 1), office.state(2)), ("Open".into(), "Discarded".into()));
     let saved = "SELECT magic, (SELECT count(*) FROM trade_event WHERE slave = 2001), (SELECT count(*) FROM timing) FROM trade WHERE position = 1";
     assert_eq!(office.db().query_row(saved, (), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap(), (magic as i64, 2, 2));
