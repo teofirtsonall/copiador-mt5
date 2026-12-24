@@ -35,8 +35,8 @@ fn follow_stops(copy: &mut Copy, pair: &Pair, ctx: &Context, out: &mut Vec<Actio
     let mut request = copy.stops;
     if let Some(sent_at) = request.sent_at {
         if copy.sl.applied(target.sl, request.done) && copy.tp.applied(target.tp, request.done) {
-            copy.sl.change = None;
-            copy.tp.change = None;
+            copy.sl.settle(target.sl);
+            copy.tp.settle(target.tp);
         } else if ctx.slave.valid_time_since(sent_at) < STOPS_CHECK_MS {
             return;
         } else {
@@ -120,9 +120,15 @@ pub fn answer(id: TradeId, copy: &mut Copy, number: u64, outcome: Outcome, now: 
 }
 
 impl StopField {
-    fn applied(&self, actual: Price, done: bool) -> bool {
+    pub fn applied(&self, actual: Price, done: bool) -> bool {
         // El bróker puede redondear el precio: confirmado y distinto del anterior también vale.
         self.change.is_none_or(|c| actual == c.target || (done && actual != c.previous))
+    }
+
+    fn settle(&mut self, actual: Price) {
+        if let Some(change) = self.change.take() {
+            self.rounded = (actual != change.target).then_some(actual);
+        }
     }
 
     /// Se va a repetir: la petición sin respuesta puede ejecutarse más tarde.
@@ -142,6 +148,7 @@ impl StopField {
         if new {
             self.seen = wanted;
             self.change = Some(FieldChange { target: wanted, previous: actual });
+            self.rounded = None;
         }
         // Ya tiene el valor, o el usuario lo cambió mientras esperaba el reintento.
         self.change = self.change.filter(|c| actual != c.target && actual == c.previous);

@@ -116,7 +116,8 @@ fn copies<'a>(
             master: Id(id.0),
             account: account.into(),
             status: trade.map_or(CopyStatus::NotCopied, |t| status(t, source, copy_of(t), slave_up)),
-            position: trade.and_then(|t| t.copy.as_ref()?.position).map(|p| Id(p.0)),
+            // La de una copia tardía solo se sabe por la foto.
+            position: trade.and_then(|t| t.copy.as_ref()?.position.map(|p| Id(p.0)).or(copy_of(t).map(|p| p.id))),
             reason: trade.and_then(|t| t.reason).map(|r| format!("{r:?}")),
         }
     };
@@ -145,11 +146,19 @@ pub fn status(trade: &Trade, master: Option<&Position>, copy: Option<&Position>,
         _ if copy.is_some() => return closing,
         _ => return CopyStatus::NotCopied,
     }
-    // Si difiere, y si el copiador aún tiene que cambiarlo.
+    if data.missing_in_master.since.is_some() {
+        return CopyStatus::Unconfirmed; // la maestra ya no la muestra, y su historial no confirma el cierre
+    }
+    // Si difiere, y si el copiador aún tiene que cambiarlo. Lo aplicado se decide como en las reglas.
     let compare = |field: &StopField, wanted: Option<f64>, actual: Option<f64>| {
-        let wanted = wanted.map_or(field.seen, Price::new);
-        let differs = actual.map(Price::new) != Some(wanted);
-        (differs, differs && (field.change.is_some() || field.seen != wanted))
+        let (wanted, actual) = (wanted.map_or(field.seen, Price::new), actual.map(Price::new));
+        if let Some(change) = field.change {
+            let applied = change.target == wanted && actual.is_some_and(|a| field.applied(a, data.stops.done));
+            return (!applied, !applied);
+        }
+        let rounded = field.seen == wanted && actual.is_some() && field.rounded == actual;
+        let differs = actual != Some(wanted) && !rounded;
+        (differs, differs && field.seen != wanted)
     };
     let (sl_differs, sl_pending) = compare(&data.sl, master.map(|p| p.sl), copy.map(|p| p.sl));
     let (tp_differs, tp_pending) = compare(&data.tp, master.map(|p| p.tp), copy.map(|p| p.tp));
@@ -221,7 +230,7 @@ mod tests {
 
     /// Una copia con SL 3590 y TP 3620 en la maestra.
     fn trade(state: TradeState) -> Trade {
-        let field = |seen: f64| StopField { seen: Price::new(seen), change: None, late: vec![] };
+        let field = |seen: f64| StopField { seen: Price::new(seen), ..StopField::default() };
         Trade {
             id: TradeId { master: MASTER, position: PositionId(1), slave: Some(SLAVE) },
             state,
@@ -291,6 +300,16 @@ mod tests {
         use CopyStatus::*;
         use TradeState as S;
         let open = || trade(S::Open);
+        // La maestra dejó de mostrarla en una foto válida, y su historial aún no confirma el cierre.
+        let mut vanished = open();
+        vanished.copy.as_mut().unwrap().missing_in_master.since = Some(5);
+        // El bróker redondeó: dado por aplicado, o confirmado y aún sin procesar porque la maestra no responde.
+        let rounded = Some((3595.004, 3620.0));
+        let mut settled = changing(3595.0);
+        let sl = &mut settled.copy.as_mut().unwrap().sl;
+        (sl.change, sl.rounded) = (None, Some(Price::new(3595.004)));
+        let mut confirmed = changing(3595.0);
+        confirmed.copy.as_mut().unwrap().stops.done = true;
         let uncopied = Trade { copy: None, reason: Some(Reason::Late), ..trade(S::Ignored) };
         let same = Some((3590.0, 3620.0));
         let moved = Some((3595.0, 3620.0));
@@ -300,6 +319,14 @@ mod tests {
             (open(), same, same, false, Same),
             (changing(3595.0), moved, same, true, Changing),
             (changing(3595.0), moved, moved, true, Same), // ya se ve aplicado
+            // El SL de la maestra volvió atrás con el cambio aún en vuelo.
+            (changing(3595.0), same, same, true, Changing),
+            (changing(3595.0), same, same, false, MovesOnReturn),
+            (settled.clone(), moved, rounded, true, Same),
+            (settled.clone(), moved, same, true, SlDiffers), // después lo cambió el usuario
+            (settled, same, rounded, false, MovesOnReturn),  // y después se movió la maestra
+            (confirmed.clone(), moved, rounded, true, Same),
+            (confirmed, moved, same, true, Changing),
             (open(), same, moved, true, SlDiffers),
             (open(), same, Some((3590.0, 0.0)), true, TpDiffers),
             (open(), same, Some((3595.0, 0.0)), true, SlDiffers),
@@ -311,7 +338,9 @@ mod tests {
             // Desconectada: la maestra no se ha movido; lo cambió el usuario en la seguidora.
             (open(), same, moved, false, SlDiffers),
             (open(), same, Some((3590.0, 0.0)), false, TpDiffers),
-            // La maestra ya no la muestra: vale lo último que se supo de ella.
+            (vanished.clone(), None, same, true, Unconfirmed),
+            (vanished, None, moved, false, Unconfirmed),
+            // La maestra no responde y no hay foto suya: vale lo último que se supo de ella.
             (open(), None, same, true, Same),
             (trade(S::Closing), None, same, true, Closing),
             (trade(S::Closing), same, same, false, ClosesOnReturn),
@@ -326,10 +355,15 @@ mod tests {
             (trade(S::Closed), same, None, true, NotCopied),
             (uncopied, same, None, true, NotCopied),
         ];
+        let mut wrong = Vec::new();
         for (number, (trade, master, copy, up, expected)) in cases.into_iter().enumerate() {
             let place = |stops: Option<(f64, f64)>| stops.map(|(sl, tp)| position(1, 0, "GOLD", sl, tp));
-            assert_eq!(status(&trade, place(master).as_ref(), place(copy).as_ref(), up), expected, "caso {number}");
+            let actual = status(&trade, place(master).as_ref(), place(copy).as_ref(), up);
+            if actual != expected {
+                wrong.push(format!("caso {number}: {actual:?} en vez de {expected:?}"));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     const CONFIG: &str = r#"
@@ -363,15 +397,17 @@ mod tests {
         let copied = |id: TradeId, state, magic| {
             let mut trade = Trade { id, ..trade(state) };
             let copy = trade.copy.as_mut().unwrap();
-            (copy.slave, copy.magic) = (id.slave.unwrap(), Magic(magic));
+            (copy.slave, copy.magic, copy.position) = (id.slave.unwrap(), Magic(magic), None);
             trade
         };
+        let mut open = copied(id(2, Some(2001)), TradeState::Open, 21);
+        open.copy.as_mut().unwrap().position = Some(PositionId(7));
         let trades = [
             ignored(id(1, None)), // un motivo común
-            copied(id(2, Some(2001)), TradeState::Open, 21),
+            open,
             ignored(id(2, Some(2002))),
             copied(id(3, Some(2002)), TradeState::Closing, 32), // ya no está en la maestra
-            copied(id(4, Some(2002)), TradeState::Rejected, 42), // apareció tarde
+            copied(id(4, Some(2002)), TradeState::Rejected, 42), // apareció tarde, y las reglas no guardan cuál es
             copied(id(5, Some(2001)), TradeState::Closed, 51),  // terminada
         ];
         let account = |positions| Account { up: true, positions, ..Account::default() };
@@ -381,18 +417,19 @@ mod tests {
             (AccountId(2002), account(vec![position(9, 42, "GOLD", 0.0, 0.0)])),
         ]);
         let state = view(accounts, &trades);
+        let position = |c: &CopyState| c.position.map(|p| p.0);
         let copies: Vec<_> =
-            state.copies.iter().map(|c| (c.master.0, c.account.0, c.status, c.reason.as_deref())).collect();
+            state.copies.iter().map(|c| (c.master.0, c.account.0, c.status, position(c), c.reason.as_deref())).collect();
         use CopyStatus::*;
         let expected = [
-            (1, 2001, NotCopied, Some("Settling")),
-            (1, 2002, NotCopied, Some("Settling")),
-            (2, 2001, Same, None),
-            (2, 2002, NotCopied, Some("Settling")),
-            (6, 2001, NotCopied, None), // aún sin decidir
-            (6, 2002, NotCopied, None),
-            (3, 2002, Closing, None),
-            (4, 2002, Closing, None),
+            (1, 2001, NotCopied, None, Some("Settling")),
+            (1, 2002, NotCopied, None, Some("Settling")),
+            (2, 2001, Same, Some(7), None),
+            (2, 2002, NotCopied, None, Some("Settling")),
+            (6, 2001, NotCopied, None, None), // aún sin decidir
+            (6, 2002, NotCopied, None, None),
+            (3, 2002, Closing, None, None),
+            (4, 2002, Closing, Some(9), None),
         ];
         assert_eq!(copies, expected);
     }

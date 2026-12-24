@@ -368,7 +368,8 @@ impl Panels {
             PanelAction::History { .. } => Some(NOT_YET),
             _ if panel.read_only => Some(READ_ONLY),
             PanelAction::Chart { symbols } => {
-                let valid = |s: &String| (1..=MAX_NAME).contains(&s.chars().count());
+                // Un carácter de control cortaría la conexión de la maestra cada vez que lo recibiera.
+                let valid = |s: &String| (1..=MAX_NAME).contains(&s.chars().count()) && !s.contains(char::is_control);
                 if symbols.len() <= MAX_SYMBOLS && symbols.iter().all(valid) {
                     panel.symbols = symbols.into_iter().collect();
                     panel.started.retain(|s| panel.symbols.contains(s));

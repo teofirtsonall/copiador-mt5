@@ -70,7 +70,7 @@ Un mensaje no válido o un cambio de cuenta en la terminal cierran la conexión.
 
 ## Panel
 
-La aplicación del panel se conecta al mismo puerto. Se distingue por el `type` de su primera línea; el límite de línea y los 5 segundos para saludar son los mismos. Puede haber varias conexiones, hasta 8. Ejemplos en `protocol/from_panel.jsonl` y `protocol/to_panel.jsonl`.
+La aplicación del panel se conecta al mismo puerto. Se distingue por el `type` de su primera línea; el límite de línea y los 5 segundos para saludar son los mismos. Después del saludo, una línea de más de 16 KiB corta la conexión. Puede haber varias conexiones, hasta 8. Ejemplos en `protocol/from_panel.jsonl` y `protocol/to_panel.jsonl`.
 
 **La copia nunca espera al panel.** El estado se construye después de las reglas y las órdenes, solo si hay alguien, y cada conexión tiene su propio hilo de escritura. Si el panel va lento, recibe solo el estado más reciente. Si acumula 256 mensajes sin salir, o no lee nada durante 2 segundos con la conexión llena, se le corta. Las peticiones se leen de una en una, con 10 ms entre ellas.
 
@@ -79,7 +79,7 @@ La aplicación del panel se conecta al mismo puerto. Se distingue por el `type` 
 | `panel` | Lo primero: versión, clave local y `read_only`. Si no vale, la respuesta es `refused` y se cierra |
 | `request` | Pide una `action`, con un `id` de hasta 100 letras que se repite en la respuesta |
 
-Con `read_only: true` solo se admite `history`. De momento funciona `chart`, con 8 símbolos como máximo: sustituye a la lista anterior de esa conexión. Las demás acciones contestan «Aún no disponible».
+Con `read_only: true` solo se admite `history`. De momento funciona `chart`, con 8 símbolos como máximo y sin caracteres de control: sustituye a la lista anterior de esa conexión. Las demás acciones contestan «Aún no disponible».
 
 | Al panel | Cuándo |
 |---|---|
@@ -97,9 +97,9 @@ Con `read_only: true` solo se admite `history`. De momento funciona `chart`, con
 
 | `status` | Cuándo |
 |---|---|
-| `same` | Mismo SL y TP que la maestra |
-| `changing`, `moves_on_return` | Difiere y el copiador aún tiene que cambiarlo; el segundo, si la seguidora no responde |
+| `same` | Mismo SL y TP que la maestra, o el redondeo del bróker que el copiador dio por aplicado |
+| `changing`, `moves_on_return` | El copiador aún tiene que cambiarlo o hay un cambio sin confirmar; el segundo, si la seguidora no responde |
 | `sl_differs`, `tp_differs` | Difiere y no hay cambio pendiente: lo puso el usuario o lo rechazó el bróker. Si difieren los dos, `sl_differs` |
 | `closing`, `closes_on_return` | Falta confirmar su cierre; el segundo, si la seguidora no responde |
-| `unconfirmed` | No se sabe si se abrió, o está abierta y su cuenta no la muestra |
+| `unconfirmed` | No se sabe si se abrió, o estaba abierta y su cuenta o la maestra ya no la muestran, sin que el historial confirme el cierre |
 | `not_copied` | No se copió, o la copia ya terminó |

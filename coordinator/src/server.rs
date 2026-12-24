@@ -22,6 +22,8 @@ use crate::protocol::{FromTerminal, ToTerminal, line};
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 const MAX_LINE: u64 = 1024 * 1024;
+/// Un panel ya admitido: sus peticiones son cortas, y las largas retrasarían al motor.
+const MAX_PANEL_LINE: u64 = 16 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Un panel que pide sin parar no puede llenar la cola que comparte con las terminales.
@@ -157,7 +159,7 @@ fn read(id: u64, stream: TcpStream, tx: &Sender<Message>) {
 fn read_panel(id: u64, mut reader: BufReader<TcpStream>, hello: PanelHello, tx: &Sender<Message>) {
     let Ok(link) = PanelLink::new(reader.get_ref()) else { return };
     let mut alive = tx.send(Message::Panel(id, hello, link.clone())).is_ok();
-    while alive && let Some(Ok(line)) = next_line(&mut reader) {
+    while alive && let Some(Ok(line)) = next_line(&mut reader, MAX_PANEL_LINE) {
         if link.is_closing() {
             break;
         }
@@ -177,14 +179,14 @@ fn read_panel(id: u64, mut reader: BufReader<TcpStream>, hello: PanelHello, tx: 
 
 /// El mensaje siguiente, o `None` si la conexión terminó.
 fn next<T: DeserializeOwned>(reader: &mut BufReader<TcpStream>) -> Option<std::result::Result<T, String>> {
-    Some(next_line(reader)?.and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string())))
+    Some(next_line(reader, MAX_LINE)?.and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string())))
 }
 
-fn next_line(reader: &mut BufReader<TcpStream>) -> Option<std::result::Result<Vec<u8>, String>> {
+fn next_line(reader: &mut BufReader<TcpStream>, max: u64) -> Option<std::result::Result<Vec<u8>, String>> {
     let mut bytes = Vec::new();
-    match reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut bytes) {
+    match reader.by_ref().take(max).read_until(b'\n', &mut bytes) {
         Ok(_) if bytes.ends_with(b"\n") => Some(Ok(bytes)),
-        Ok(n) if n as u64 == MAX_LINE => Some(Err("mensaje demasiado largo".into())),
+        Ok(n) if n as u64 == max => Some(Err("mensaje demasiado largo".into())),
         _ => None,
     }
 }

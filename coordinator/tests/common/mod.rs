@@ -193,6 +193,8 @@ pub struct Inside {
     pub blank: bool,
     pub balance: f64,
     pub slippage: f64,
+    /// Lo que el bróker suma al SL o TP que le piden, al redondearlo.
+    pub rounding: f64,
     /// Los símbolos pedidos con `welcome` o `symbols`, y cada `chart`.
     pub asked: Vec<String>,
     pub charts: Vec<Vec<String>>,
@@ -411,8 +413,8 @@ impl Inside {
             WireCommand::Reduce { position, remaining } => self.reduce(position.0, remaining),
             WireCommand::Change { position, sl, tp } => {
                 for p in self.positions.iter_mut().filter(|p| p.id == position) {
-                    p.sl = sl.unwrap_or(p.sl);
-                    p.tp = tp.unwrap_or(p.tp);
+                    p.sl = sl.map_or(p.sl, |sl| sl + self.rounding);
+                    p.tp = tp.map_or(p.tp, |tp| tp + self.rounding);
                 }
             }
         }

@@ -121,10 +121,16 @@ fn a_wrong_key_or_version_is_refused() {
         assert!(answer.contains("\"refused\"") && answer.contains(expected), "{line}: {answer}");
         assert_eq!(raw.receive(), "", "{line}: debía cerrarse");
     }
-    // Y una línea demasiado larga corta una conexión ya admitida.
+}
+
+#[test]
+fn a_line_over_16_kib_closes_an_admitted_panel() {
+    let office = Office::open();
     let panel = Panel::open(&office, false);
-    eventually("llega el estado", || !panel.states().is_empty());
-    let _ = (&panel.stream).write_all(&vec![b'x'; 1_100_000]);
+    let request = chart("a", "\"GOLD\"");
+    panel.send(&format!("{request:<0$}", 16 * 1024 - 1)); // con el salto de línea, justo el límite
+    assert_eq!(panel.reply("a"), (true, String::new()));
+    panel.send(&format!("{request:<0$}", 16 * 1024));
     eventually("se cierra", || panel.seen.lock().unwrap().1);
 }
 
@@ -414,6 +420,37 @@ fn a_request_that_is_not_understood_does_not_close_the_connection() {
     panel.send(&chart("x6", "\"GOLD\""));
     assert_eq!(panel.reply("x6"), (true, String::new()));
     assert!(!panel.seen.lock().unwrap().1);
+}
+
+#[test]
+fn a_symbol_the_master_could_not_read_is_never_asked() {
+    let office = Office::open();
+    let master = office.terminal(MASTER);
+    let panel = Panel::open(&office, false);
+    // El EA no entiende `\b` ni `\f` en un texto, y se desconectaría una y otra vez.
+    for (id, symbol) in [("b", r"GO\bLD"), ("f", r"\f"), ("n", r"GOLD\n"), ("0", r"GOLD\u0000"), ("d", r"\u007f")] {
+        panel.send(&chart(id, &format!("\"GOLD\",\"{symbol}\"")));
+        assert_eq!(panel.reply(id), (false, "Esos símbolos no se pueden mostrar".into()), "{symbol}");
+    }
+    sleep(Duration::from_millis(1_200)); // más de lo que se espera entre dos `chart`
+    assert!(master.with(|t| t.charts.is_empty()) && !master.closed());
+}
+
+#[test]
+fn a_stop_rounded_by_the_broker_is_the_same_until_it_changes() {
+    let office = Office::open();
+    let [master, a, _b] = office.staffed();
+    let panel = Panel::open(&office, false);
+    a.with(|t| t.rounding = 0.004);
+    master.open(1, 0.5);
+    eventually("se copia", || office.state(1) == "Open");
+    master.with(|t| t.positions[0].sl = 3595.0);
+    let shows = |sl: f64, status: CopyStatus| panel.shows(|s| {
+        s.accounts[1].positions.first().is_some_and(|p| p.sl == sl) && s.copies[0].status == status
+    });
+    eventually("se da por aplicado", || shows(3595.004, CopyStatus::Same));
+    a.with(|t| t.positions[0].sl = 3596.0); // lo cambia el usuario
+    eventually("ya no es igual", || shows(3596.0, CopyStatus::SlDiffers));
 }
 
 #[test]

@@ -309,6 +309,9 @@ pub struct StopField {
     /// Último valor de la maestra ya procesado.
     pub seen: Price,
     pub change: Option<FieldChange>,
+    /// Lo que puso el bróker al redondear el último cambio, ya dado por aplicado. Solo informa.
+    #[serde(default)]
+    pub rounded: Option<Price>,
     /// Valores repetidos por falta de respuesta: si aparecen más tarde, no los puso el usuario.
     pub late: Vec<Price>,
 }
