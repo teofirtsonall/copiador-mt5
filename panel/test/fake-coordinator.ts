@@ -1,0 +1,91 @@
+import { readFileSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
+
+import type { PanelState } from "@/lib/types";
+
+/** Los ejemplos del contrato, uno por línea. */
+export function examples(name: "from_panel" | "to_panel") {
+  const text = readFileSync(new URL(`../../protocol/${name}.jsonl`, import.meta.url), "utf8");
+  return text.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+}
+
+export const STATE: { type: "state" } & PanelState = examples("to_panel").find((m) => m.type === "state");
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Message = any;
+
+/** Una conexión de un panel, con lo que ha mandado. */
+export class Panel {
+  readonly received: Message[] = [];
+  constructor(readonly socket: Socket) {}
+
+  send(message: Message): void {
+    this.socket.write(`${JSON.stringify(message)}\n`);
+  }
+
+  charts(): string[][] {
+    return this.received.filter((m) => m.action === "chart").map((m) => m.symbols);
+  }
+}
+
+/** Habla como el coordinador: admite o rechaza, manda el estado y contesta lo que diga `answer`. */
+export class FakeCoordinator {
+  readonly panels: Panel[] = [];
+  readonly arrivals: number[] = [];
+  port = 0;
+  refusal: string | null = null;
+  /** Falso: acepta la conexión y no dice nada. */
+  greets = true;
+  /** Sin nada que devolver, no contesta. */
+  answer: (request: Message, panel: Panel) => object | null = ({ id }) => ({ type: "reply", id, ok: true, error: null, data: null });
+  #server?: Server;
+
+  static async start(): Promise<FakeCoordinator> {
+    const fake = new FakeCoordinator();
+    await fake.listen();
+    return fake;
+  }
+
+  async listen(): Promise<void> {
+    this.#server = createServer((socket) => this.#accept(socket));
+    await new Promise<void>((resolve) => this.#server!.listen(this.port, "127.0.0.1", resolve));
+    this.port = (this.#server.address() as { port: number }).port;
+  }
+
+  async stop(): Promise<void> {
+    if (!this.#server) return;
+    const closed = new Promise((resolve) => this.#server!.close(resolve));
+    this.#server = undefined;
+    this.panels.forEach((p) => p.socket.destroy());
+    await closed;
+  }
+
+  /** La última conexión de esa clase. */
+  panel(readOnly = false): Panel {
+    return this.panels.filter((p) => p.received[0]?.read_only === readOnly).at(-1)!;
+  }
+
+  #accept(socket: Socket): void {
+    const panel = new Panel(socket);
+    this.panels.push(panel);
+    this.arrivals.push(Date.now());
+    let text = "";
+    socket.setEncoding("utf8");
+    socket.on("error", () => {});
+    socket.on("data", (chunk) => {
+      const lines = (text + chunk).split("\n");
+      text = lines.pop()!;
+      for (const message of lines.map((l) => JSON.parse(l))) {
+        panel.received.push(message);
+        if (message.type === "panel") {
+          if (!this.greets) continue;
+          if (this.refusal === null) panel.send(STATE);
+          else socket.end(`${JSON.stringify({ type: "refused", reason: this.refusal })}\n`);
+        } else {
+          const answer = this.answer(message, panel);
+          if (answer) panel.send(answer);
+        }
+      }
+    });
+  }
+}
