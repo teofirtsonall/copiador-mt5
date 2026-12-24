@@ -192,6 +192,9 @@ impl Terminal {
             contract_size: 100.0,
             fok: false,
             ioc: true,
+            digits: 2,
+            tick_size: 0.01,
+            tick_value: 1.0,
         };
         writer.write_all(line(&FromTerminal::Symbols { symbols: vec![symbol] }).as_bytes()).unwrap();
 
@@ -234,6 +237,11 @@ impl Terminal {
         f(&mut self.inside.lock().unwrap())
     }
 
+    /// Una línea tal cual, como si la mandara el EA.
+    pub fn send(&self, line: &str) {
+        let _ = (&self.stream).write_all(format!("{line}\n").as_bytes());
+    }
+
     pub fn open(&self, id: u64, volume: f64) {
         let opened_at = BROKER + (self.clock)() as i64;
         self.with(|t| t.open(id, 0, WireSide::Buy, volume, 3590.0, 3620.0, opened_at));
@@ -257,7 +265,8 @@ impl Inside {
     #[allow(clippy::too_many_arguments)]
     fn open(&mut self, id: u64, magic: u64, side: WireSide, volume: f64, sl: f64, tp: f64, opened_at: i64) {
         let symbol = "GOLD".into();
-        self.positions.push(Position { id: Id(id), magic: Id(magic), symbol, side, volume, price: 3600.0 + self.slippage, sl, tp, opened_at });
+        let price = 3600.0 + self.slippage;
+        self.positions.push(Position { id: Id(id), magic: Id(magic), symbol, side, volume, price, sl, tp, opened_at, current: price, profit: 0.0 });
         self.history.push(History { position: Id(id), magic: Id(magic), volume_in: volume, volume_out: 0.0 });
     }
 
@@ -278,6 +287,7 @@ impl Inside {
             server_time: BROKER + now as i64,
             balance: self.balance,
             pending_orders: 0,
+            trade_problem: String::new(),
             positions: if self.blank { vec![] } else { self.positions.clone() },
             in_flight: vec![],
             history: self.history.iter().filter(|_| !self.blank).filter(wanted).cloned().collect(),
@@ -295,7 +305,11 @@ impl Inside {
                 return result.filter(|_| !self.mute_results);
             }
             ToTerminal::Welcome { symbols, .. } => self.asked = symbols,
-            ToTerminal::Refused { .. } => {}
+            ToTerminal::Refused { .. }
+            | ToTerminal::Symbols { .. }
+            | ToTerminal::ClosedSince { .. }
+            | ToTerminal::Chart { .. }
+            | ToTerminal::Manage(_) => {}
         }
         None
     }

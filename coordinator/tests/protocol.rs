@@ -24,7 +24,7 @@ fn terminal_messages_match_the_examples() {
     let position = &snapshot.positions[0];
     assert_eq!((position.id, position.magic), (PositionId(500000001), Magic(i64::MAX as u64)));
     assert_eq!((position.volume, position.sl), (Volume(29_000_000), Price(359_524_000_000)));
-    let outcomes = messages[4..].iter().map(|m| match m {
+    let outcomes = messages[4..6].iter().map(|m| match m {
         FromTerminal::Result(result) => result.outcome(),
         other => panic!("{other:?}"),
     });

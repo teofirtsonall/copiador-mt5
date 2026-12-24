@@ -85,7 +85,7 @@ fn a_connection_that_does_not_match_the_configuration_is_refused() {
     let office = Office::open();
     type Change = fn(&mut Hello);
     let cases: [(&str, Change); 9] = [
-        ("versión", |h| h.version = 2),
+        ("versión", |h| h.version = 1),
         ("clave", |h| h.key = "otra".into()),
         ("configuración", |h| h.account = Id(9)),
         ("servidor", |h| h.server = "Real".into()),
@@ -102,7 +102,7 @@ fn a_connection_that_does_not_match_the_configuration_is_refused() {
         raw.send(&line(&FromTerminal::Hello(hello)));
         let answer = raw.receive();
         if expected.is_empty() {
-            assert_eq!(answer, "{\"type\":\"welcome\",\"version\":1,\"symbols\":[\"GOLD\"]}\n");
+            assert_eq!(answer, "{\"type\":\"welcome\",\"version\":2,\"symbols\":[\"GOLD\"]}\n");
             continue;
         }
         assert!(answer.contains("refused") && answer.contains(expected), "{expected}: {answer}");
@@ -262,6 +262,29 @@ fn impossible_numbers_only_close_that_connection() {
     master.with(|t| t.positions[0].opened_at = i64::MIN);
     eventually("se cierra", || master.closed());
     assert!(!a.closed() && office.logged("número imposible"));
+}
+
+#[test]
+fn impossible_profits_only_close_that_connection() {
+    let office = Office::open();
+    let [master, a, b] = office.staffed();
+    master.open(1, 0.5);
+    eventually("se abre", || office.state(1) == "Open");
+    let examples: Vec<_> = include_str!("../../protocol/from_terminal.jsonl").lines().collect();
+    let [closed, candles, managed] = examples[6..] else { panic!() };
+    // Con números posibles se aceptan y la conexión sigue.
+    [closed, candles, managed].iter().for_each(|line| master.send(line));
+    let before = master.with(|t| t.acks);
+    eventually("la maestra sigue", || master.with(|t| t.acks > before + 3));
+
+    a.with(|t| t.positions[0].profit = 1e300);
+    eventually("cae por la foto", || a.closed());
+    assert!(!master.closed() && !b.closed() && office.logged("número imposible"));
+    b.send(&closed.replace("14.16", "1e300"));
+    eventually("cae por el cierre", || b.closed());
+    assert!(!master.closed());
+    master.send(&candles.replace("3645.2", "1e300"));
+    eventually("cae por las velas", || master.closed());
 }
 
 #[test]

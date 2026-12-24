@@ -5,6 +5,7 @@ TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los eje
 - Los identificadores de cuenta, posición y `magic` viajan como texto.
 - `taken_at`, `expires_at` y `at` son `GetTickCount64`. `server_time`, `opened_at` y `since` son milisegundos de la hora del bróker.
 - Un precio de SL o TP igual a cero significa "sin valor".
+- La versión actual es la 2; `hello` y `welcome` la llevan.
 
 ## Del EA
 
@@ -15,8 +16,19 @@ TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los eje
 | `snapshot` | Tras `welcome`, ante cada cambio y al menos una vez por segundo. `seq` crece siempre dentro de una conexión |
 | `received` | Al recibir una orden, antes de comprobarla |
 | `result` | Una vez por orden, al conocer su resultado final |
+| `closed` | Tras `closed_since`, con las posiciones cerradas enteras desde esa hora |
+| `candles` | Tras `chart`, con las velas de cada símbolo pedido |
+| `managed` | Una vez por `manage`, con lo que pasó |
 
-**Fotos.** `valid` es verdadero solo si la terminal está conectada al bróker y el historial se pudo leer. Si un símbolo no existe en el bróker, no aparece en `symbols`.
+**Fotos.** `valid` es verdadero solo si la terminal está conectada al bróker y el historial se pudo leer. Si un símbolo no existe en el bróker, no aparece en `symbols`. `trade_problem` dice por qué la terminal no puede operar, también en la maestra; vacío si puede. Cada posición lleva su precio actual, `current`, y su resultado abierto, `profit` (`POSITION_PROFIT + POSITION_SWAP`). Cada símbolo lleva `digits`, `tick_size` y `tick_value`.
+
+**`closed`.** Solo posiciones cerradas enteras; `done` indica que no quedan más por mandar. `profit` suma `DEAL_PROFIT + DEAL_SWAP + DEAL_COMMISSION + DEAL_FEE` de todas sus operaciones, también las de entrada. `price` y `close_price` son medias por volumen. `opened_at` y `closed_at` son hora del bróker. `closed_by`: `user` (terminal, móvil o web), `sl`, `tp`, `expert`, `stop_out` u `other`.
+
+**`candles`.** Cada vela es `[hora de apertura, apertura, máximo, mínimo, cierre]`, con la hora del bróker en milisegundos. Con `reset: true` van 120; después, las dos últimas.
+
+**`managed`.** Repite el `request` de `manage`. `sent`, `retcode` y `reason`, como en `result`.
+
+Un número imposible en una foto, en `closed` o en `candles` cierra la conexión.
 
 **`in_flight`.** El `magic` de cada apertura o cierre parcial, desde que `OrderSendAsync` la acepta hasta su resultado final. Si en 60 segundos no hay resultado (5 si el EA se reinició entretanto), el EA la retira y envía `result` con el código 10012, que cuenta como dudoso. Sin ese límite la cuenta quedaría reservada para siempre.
 
@@ -37,6 +49,10 @@ TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los eje
 | `track` | Sustituye su lista: añade a cada foto el historial de `positions` y el de las aperturas con esos `magics`, buscando desde dos días antes de su `since` |
 | `order` | Repite sus comprobaciones y la envía con `OrderSendAsync` |
 | `alert` | Muestra el texto |
+| `symbols` | Sustituye los símbolos de `welcome` y envía sus datos |
+| `closed_since` | Envía en `closed` las posiciones cerradas desde `since`, hora del bróker |
+| `chart` | Sustituye los símbolos de los que envía `candles` |
+| `manage` | Cambia (`action: "change"`, con `sl` y `tp`) o cierra (`action: "close"`) la posición `position` y contesta `managed`. Un `sl` o `tp` ausente conserva el que tenga |
 | `refused` | Muestra el motivo. El coordinador cierra la conexión |
 
 ## Órdenes

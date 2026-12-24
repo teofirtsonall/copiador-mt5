@@ -12,7 +12,7 @@ use copier_core::{
 use crate::Result;
 use crate::config::Settings;
 use crate::notice;
-use crate::protocol::{self, FromTerminal, Hello, Role, ToTerminal};
+use crate::protocol::{self, ClosedPosition, FromTerminal, Hello, Role, ToTerminal};
 use crate::server::{Clock, Link};
 use crate::store::{Moment, Store};
 
@@ -217,6 +217,14 @@ impl Engine {
                 1 => self.store.received(account, copier_core::Magic(magic.0), at),
                 _ => Ok(()),
             },
+            Ok(FromTerminal::Closed { positions, .. }) if !positions.iter().all(ClosedPosition::sane) => {
+                self.reject_message(account, "el cierre contiene un número imposible")
+            }
+            Ok(FromTerminal::Candles(candles)) if !candles.sane() => {
+                self.reject_message(account, "las velas contienen un número imposible")
+            }
+            // Todavía no se usan.
+            Ok(FromTerminal::Closed { .. } | FromTerminal::Candles(_) | FromTerminal::Managed(_)) => Ok(()),
             Ok(FromTerminal::Hello(_)) => self.reject_message(account, "saludo repetido"),
             Err(error) => self.reject_message(account, &error),
         }
