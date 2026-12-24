@@ -396,6 +396,149 @@ fn trades_from_the_first_versions_are_described() {
     assert_eq!(opened(&ask(&[A, B])), [2 * HOUR, HOUR]);
 }
 
+// --- Cada resultado, una sola vez ---
+
+/// Lo que suma el historial del periodo y lo que suma `result`, en céntimos. Ninguna posición puede repetirse.
+fn totals(book: &Book, accounts: &Accounts, from: i64, to: i64) -> (i64, i64) {
+    let list = book.ask(accounts, from, to);
+    let sides: Vec<&AccountSide> = list.iter().flat_map(|o| &o.sides).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for side in sides.iter().filter(|s| s.position.is_some()) {
+        assert!(seen.insert((side.account.0, side.position.unwrap().0)), "repetida: {side:?}");
+    }
+    let range = START + from..START + to;
+    let shown = sides.iter().filter(|s| s.closed_at.is_some_and(|at| range.contains(&at)));
+    let shown = shown.map(|s| (s.profit.unwrap() * 100.0).round() as i64).sum();
+    let all = std::iter::once(accounts.master).chain(accounts.slaves.iter().copied());
+    let query = "SELECT coalesce(sum(profit), 0) FROM result WHERE account = ?1 AND closed_at >= ?2 AND closed_at < ?3";
+    let sum = |a: AccountId| book.db.query_row(query, params![a.0 as i64, range.start, range.end], |r| r.get::<_, i64>(0)).unwrap();
+    (shown, all.map(sum).sum())
+}
+
+/// La posición 2001001 es la copia de la 1 en A y, al cambiarse los papeles, otra operación de la maestra.
+fn swapped(book: &mut Book, state: TradeState, others: &[Trade]) -> Accounts {
+    book.record(&[trade(1, Some(A), state, Some(Reason::ClosedByMaster), HOUR)]);
+    let mut again = trade(2_001_001, Some(MASTER), TradeState::Ignored, Some(Reason::Settling), HOUR);
+    again.id.master = AccountId(A);
+    book.record(&[again]);
+    for other in others {
+        let mut other = other.clone();
+        other.id.master = AccountId(A);
+        book.record(&[other]);
+    }
+    accounts(A, &[MASTER, B])
+}
+
+#[test]
+fn a_copy_that_became_a_master_trade_counts_once() {
+    let mut book = Book::new();
+    let roles = swapped(&mut book, TradeState::Closed, &[]);
+    book.close_copy(1, A, 2 * HOUR, ClosedBy::User, 5.0);
+    assert_eq!(totals(&book, &roles, 0, DAY), (500, 500));
+    let list = book.ask(&roles, 0, DAY);
+    assert_eq!((positions(&list), brief(&list[0].sides[1])), (vec![1], (A, Closed, Some("ClosedByMaster"))));
+}
+
+#[test]
+fn a_copy_that_became_a_master_trade_is_not_repeated_without_result() {
+    for state in [TradeState::Open, TradeState::Closed] {
+        let mut book = Book::new();
+        let roles = swapped(&mut book, state, &[]);
+        assert_eq!(positions(&book.ask(&roles, 0, DAY)), [1], "{state:?}");
+    }
+}
+
+#[test]
+fn its_own_copies_keep_their_money() {
+    let mut book = Book::new();
+    let own = trade(2_001_001, Some(B), TradeState::Closed, Some(Reason::ClosedByMaster), HOUR);
+    let roles = swapped(&mut book, TradeState::Closed, &[own]);
+    book.close_copy(1, A, 2 * HOUR, ClosedBy::User, 5.0);
+    book.close_copy(2_001_001, B, 2 * HOUR, ClosedBy::Expert, 3.0);
+    assert_eq!(totals(&book, &roles, 0, DAY), (800, 800));
+    let list = book.ask(&roles, 0, DAY);
+    let kept = list.iter().find(|o| o.position.0 == 2_001_001).unwrap();
+    let expected = [(MASTER, NotCopied, Some("Settling")), (B, Closed, Some("ClosedByMaster"))];
+    assert_eq!(briefs(kept), expected);
+}
+
+#[test]
+fn two_results_with_the_same_magic_are_both_shown() {
+    let mut book = Book::new();
+    book.record(&[trade(1, Some(A), TradeState::Closed, Some(Reason::ClosedInSlave), HOUR)]);
+    book.close(A, 5, magic(1, A), 2 * HOUR, ClosedBy::User, 7.0); // va antes por número
+    book.close_copy(1, A, 2 * HOUR, ClosedBy::User, 1.0);
+    // Y otra copia de la que no se llegó a conocer la posición.
+    book.record(&[trade(2, Some(B), TradeState::Rejected, Some(Reason::NoTrace), HOUR)]);
+    book.close(B, 8, magic(2, B), 2 * HOUR, ClosedBy::User, 2.0);
+    book.close(B, 9, magic(2, B), 2 * HOUR, ClosedBy::User, 4.0);
+    assert_eq!(totals(&book, &accounts(MASTER, &[A, B]), 0, DAY), (1_400, 1_400));
+    let list = book.day(0);
+    let copy = list.iter().find(|o| o.position.0 == 1).unwrap().sides.iter().find(|s| s.account.0 == A).unwrap();
+    assert_eq!((copy.position, copy.profit), (Some(Id(2_001_001)), Some(1.0)));
+    let mut foreign: Vec<_> = list.iter().filter(|o| o.kind == Kind::Foreign).map(|o| o.position.0).collect();
+    foreign.sort();
+    assert_eq!(foreign, [5, 9]);
+}
+
+#[test]
+fn finishing_a_copy_that_was_closing_does_not_change_who_closed_it() {
+    let mut book = Book::new();
+    let mut finished = trade(1, Some(A), TradeState::Closed, Some(Reason::FinishedByUser), HOUR);
+    finished.copy.as_mut().unwrap().closing = Some(Closing { since: 0, warnings: 0, retry: Retry::default() });
+    book.record(&[finished, trade(1, Some(B), TradeState::Closed, Some(Reason::FinishedByUser), HOUR)]);
+    [A, B].into_iter().for_each(|slave| book.close_copy(1, slave, 2 * HOUR, ClosedBy::Expert, 1.0));
+    let who: Vec<_> = book.day(0)[0].sides.iter().map(|s| s.closed_by).collect();
+    assert_eq!(who, [None, Some(Closer::Master), Some(Closer::Other)]);
+}
+
+#[test]
+fn a_master_known_to_be_closed_is_not_open() {
+    let mut book = Book::new();
+    let mut closing = trade(1, Some(A), TradeState::Closing, Some(Reason::ClosedByMaster), HOUR);
+    closing.copy.as_mut().unwrap().master_closed = true;
+    book.record(&[closing]);
+    assert_eq!(briefs(&book.day(0)[0]), [(MASTER, NoData, None), (A, StillOpen, Some("ClosedByMaster"))]);
+}
+
+#[test]
+fn every_result_is_counted_exactly_once() {
+    let mut book = Book::new();
+    let own = trade(2_001_001, Some(B), TradeState::Closed, Some(Reason::ClosedByMaster), HOUR);
+    swapped(&mut book, TradeState::Closed, &[own]);
+    book.close(MASTER, 1, 0, 2 * HOUR, ClosedBy::User, 0.1);
+    book.close_copy(1, A, DAY + HOUR, ClosedBy::User, 0.2);
+    book.close_copy(2_001_001, B, 2 * DAY + HOUR, ClosedBy::Expert, -0.4);
+    book.close(A, 5, magic(1, A), 2 * HOUR, ClosedBy::User, 0.8); // el mismo `magic`
+    book.record(&[A, B].map(|slave| trade(2, Some(slave), TradeState::Closed, Some(Reason::ClosedByMaster), 3 * HOUR)));
+    book.close(MASTER, 2, 0, DAY, ClosedBy::Tp, 1.6);
+    book.close_copy(2, A, DAY - 1, ClosedBy::Expert, 3.2);
+    book.close_copy(2, B, 2 * DAY, ClosedBy::Sl, -6.4);
+    book.record(&[trade(3, Some(B), TradeState::Rejected, Some(Reason::NoTrace), HOUR)]);
+    book.close(B, 8, magic(3, B), DAY + 5, ClosedBy::User, 12.8);
+    book.close(B, 9, magic(3, B), DAY + 6, ClosedBy::User, 25.6);
+    book.record(&[trade(4, None, TradeState::Ignored, Some(Reason::Late), HOUR)]);
+    book.close(MASTER, 4, 0, DAY + 7, ClosedBy::User, 51.2);
+    book.record(&[trade(5, Some(A), TradeState::Open, None, HOUR)]);
+    book.close(MASTER, 6, 0, 2 * DAY + 8, ClosedBy::User, 102.4); // no la vio
+    [A, B, C, OLD_MASTER].into_iter().for_each(|x| book.close(x, 77, 0, DAY + 9, ClosedBy::User, 204.8));
+
+    let configured = [
+        accounts(MASTER, &[A, B]),
+        accounts(A, &[MASTER, B]),
+        accounts(B, &[A]),
+        accounts(OLD_MASTER, &[B, C, A]),
+        accounts(MASTER, &[C]),
+        accounts(C, &[MASTER, OLD_MASTER, A, B]),
+    ];
+    for accounts in &configured {
+        for (from, to) in [(0, 1), (1, 2), (2, 3), (0, 3), (1, 3), (5, 6)] {
+            let (shown, expected) = totals(&book, accounts, from * DAY, to * DAY);
+            assert_eq!(shown, expected, "{accounts:?}, {from}..{to}");
+        }
+    }
+}
+
 // --- Rapidez ---
 
 /// Dos años de operaciones, cada una copiada en tres seguidoras, y otras tantas a mano.
@@ -409,7 +552,7 @@ fn years() -> Book {
              CREATE TEMP TABLE s (slave); INSERT INTO s VALUES ({A}), ({B}), ({C});
              INSERT INTO trade SELECT {MASTER}, i, slave, 'Closed', i * 10000 + slave, {START} + i * {gap},
                  json_set('{template}', '$.id.position', i, '$.id.slave', slave, '$.copy.slave', slave,
-                          '$.copy.magic', i * 10000 + slave, '$.source.opened_at', {START} + i * {gap} + {OFFSET}) FROM n, s;
+                          '$.copy.magic', i * 10000 + slave, '$.copy.position', i + slave * 100000, '$.source.opened_at', {START} + i * {gap} + {OFFSET}) FROM n, s;
              INSERT INTO trade_event (master, position, slave, at, state) SELECT master, position, slave, updated_at, state FROM trade;
              INSERT INTO timing SELECT magic, 1000, 1001, 1005, 1016 FROM trade;
              INSERT INTO result SELECT slave, position + slave * 100000, magic, 'GOLD', 'buy', 0.01, 1, updated_at, 2,

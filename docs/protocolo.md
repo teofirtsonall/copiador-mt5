@@ -125,12 +125,12 @@ Así, una misma operación puede salir en varios periodos, siempre con todos sus
 | `status` | Cuándo |
 |---|---|
 | `closed` | Hay resultado. Es el único con `close_price`, `closed_at`, `profit` y `closed_by` |
-| `open` | No hay resultado y la copia no ha terminado; en la maestra, alguna de sus copias |
-| `no_data` | No hay resultado y ya terminó: no suma. Unos instantes tras cada cierre, y en la maestra también si no se copió y sigue abierta: el registro no lo distingue, pero `state` la muestra |
+| `open` | No hay resultado y la copia no ha terminado; en la maestra, alguna de sus copias, y no se sabe que ella cerrara |
+| `no_data` | No hay resultado y ya terminó: no suma. Se ve unos instantes tras cada cierre. En la maestra, también si no se copió, o si todas sus copias cerraron antes: puede seguir abierta, el registro no lo distingue, pero `state` la muestra |
 | `not_copied` | No se abrió en esa cuenta. `reason` dice por qué |
 
 - `profit` va en la divisa de la cuenta, con comisión y swap, redondeado a céntimos.
 - `closed_by`: `user`, `sl`, `tp`, `stop_out`, `master` (la copia se cerró porque cerró la maestra), `panel` (un EA cerró en la maestra) u `other`.
 - `delay_ms` va desde que se detectó en la maestra hasta que respondió el bróker. Es `null` en la maestra, en lo no copiado y si no se midió.
 - `reason` es el último motivo registrado de esa copia, también si se cerró (`ClosedByMaster`, `ClosedInSlave`…), u `Off` si el copiador no vio la operación.
-- Solo salen las cuentas de la configuración actual. Un motivo común a todas se repite en cada seguidora. Si el copiador vio la operación y no hay nada registrado de una seguidora, es que entonces no participaba, y no sale. Si la maestra ya no es la misma, las operaciones de la anterior salen solo con sus copias: `account` puede no estar en `sides`.
+- Solo salen las cuentas de la configuración actual. Un motivo común a todas se repite en cada seguidora. Si el copiador vio la operación y no hay nada registrado de una seguidora, es que entonces no participaba, y no sale. Cada resultado sale una sola vez: si una seguidora pasó a ser la maestra con una copia abierta, esa posición sale solo como copia. Si la maestra ya no es la misma, las operaciones de la anterior salen solo con sus copias: `account` puede no estar en `sides`.

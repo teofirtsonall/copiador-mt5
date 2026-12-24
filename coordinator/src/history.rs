@@ -3,7 +3,7 @@
 //! Lee el registro con su propia conexión, de solo lectura, y en su propio hilo: ni el motor
 //! ni las demás peticiones del panel la esperan. `docs/protocolo.md` explica la respuesta.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
@@ -195,6 +195,16 @@ fn parse<T: DeserializeOwned>(name: String) -> Result<T> {
     Ok(serde_json::from_value(Value::String(name))?)
 }
 
+/// Condición de SQL: `result` es el de la copia de `trade`. Vale su posición y, si no se llegó a
+/// conocer, la primera con su `magic`: así cada copia tiene como mucho uno.
+fn is_copy(trade: &str, result: &str) -> String {
+    format!(
+        "{result}.account = {trade}.slave AND {result}.magic = {trade}.magic
+         AND {result}.position = coalesce(json_extract({trade}.data, '$.copy.position'),
+             (SELECT min(position) FROM result WHERE account = {trade}.slave AND magic = {trade}.magic))"
+    )
+}
+
 /// Lo que el copiador hizo en una seguidora, o en todas si el motivo es común.
 struct Attempt {
     trade: Trade,
@@ -209,6 +219,12 @@ impl Attempt {
         self.result.is_some() || !skipped
     }
 
+    /// La cuenta y la posición de la copia, si se conoce.
+    fn copy(&self) -> Option<(AccountId, u64)> {
+        let known = self.trade.copy.as_ref().and_then(|c| c.position).map(|p| p.0);
+        Some((self.trade.id.slave?, self.result.as_ref().map(|r| r.position.0).or(known)?))
+    }
+
     fn side(&self, account: AccountId) -> AccountSide {
         let reason = self.trade.reason.map(|r| format!("{r:?}"));
         if !self.copied() {
@@ -216,7 +232,9 @@ impl Attempt {
         }
         let side = match &self.result {
             Some(closed) => {
-                let by_master = self.trade.reason == Some(Reason::ClosedByMaster);
+                // El usuario pudo darla por terminada cuando ya se estaba cerrando.
+                let closing = self.trade.copy.as_ref().is_some_and(|c| c.closing.is_some());
+                let by_master = closing || self.trade.reason == Some(Reason::ClosedByMaster);
                 AccountSide::closed(account, closed, if by_master { Closer::Master } else { Closer::Other })
             }
             None => {
@@ -258,6 +276,15 @@ pub fn operations(db: &Connection, accounts: &Accounts, from: i64, to: i64) -> R
     Ok(operations)
 }
 
+/// Una posición de la maestra que vio el copiador.
+struct Seen {
+    result: Option<Closed>,
+    /// Es la copia de otra operación: la cuenta era seguidora y pasó a maestra con ella abierta.
+    /// Su resultado cuenta allí, y aquí no sale.
+    is_copy: bool,
+    attempts: Vec<Attempt>,
+}
+
 /// Las que tienen algo en `trade`.
 fn seen(db: &Connection, accounts: &Accounts, from: i64, to: i64) -> Result<Vec<Operation>> {
     // Las horas de `data` son del bróker: con un día de margen entran todas, y abajo se decide.
@@ -269,29 +296,35 @@ fn seen(db: &Connection, accounts: &Accounts, from: i64, to: i64) -> Result<Vec<
              UNION SELECT master, position FROM trade WHERE state IN ('Sent', 'Unknown', 'Open', 'Closing')
                  OR (updated_at >= ?1 - {DAY} AND json_extract(data, '$.source.opened_at') < ?2 + {DAY})
          )
-         SELECT t.data, g.answered_at - g.detected_at, {}, {}
+         SELECT t.data, g.answered_at - g.detected_at, {}, {}, EXISTS (SELECT 1 FROM trade o WHERE {})
          FROM wanted JOIN trade t USING (master, position)
          LEFT JOIN timing g ON g.magic = t.magic
          LEFT JOIN result m ON m.account = t.master AND m.position = t.position
-         LEFT JOIN result c ON c.account = t.slave AND c.magic = t.magic",
+         LEFT JOIN result c ON {}",
         columns("m"),
-        columns("c")
+        columns("c"),
+        is_copy("o", "m"),
+        is_copy("t", "c")
     );
-    let mut found: BTreeMap<(AccountId, u64), (Option<Closed>, Vec<Attempt>)> = BTreeMap::new();
+    let mut found: BTreeMap<(AccountId, u64), Seen> = BTreeMap::new();
     let mut query = db.prepare_cached(&query)?;
     let mut rows = query.query([from, to])?;
     while let Some(row) = rows.next()? {
         let trade: Trade = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
         let delay_ms = row.get::<_, Option<i64>>(1)?.filter(|ms| *ms >= 0); // el contador empieza en cada arranque del PC
         let (source, result) = (Closed::read(row, 2)?, Closed::read(row, 2 + Closed::COLUMNS)?);
-        let entry = found.entry((trade.id.master, trade.id.position.0)).or_insert_with(|| (source, vec![]));
-        entry.1.push(Attempt { trade, delay_ms, result });
+        let is_copy = row.get(2 + 2 * Closed::COLUMNS)?;
+        let entry = found.entry((trade.id.master, trade.id.position.0));
+        let entry = entry.or_insert_with(|| Seen { result: source, is_copy, attempts: vec![] });
+        entry.attempts.push(Attempt { trade, delay_ms, result });
     }
+    // También las que aún no tienen resultado.
+    let copies: BTreeSet<(AccountId, u64)> = found.values().flat_map(|s| &s.attempts).filter_map(Attempt::copy).collect();
 
     let offsets = pairs(db, "SELECT account, offset_ms FROM clock", |row| row.get::<_, i64>(0))?;
     let mut first_seen = None;
     let mut operations = Vec::new();
-    for ((master, position), (result, attempts)) in found {
+    for ((master, position), Seen { result, is_copy, attempts }) in found {
         let opened_at = match (&result, offsets.get(&(master.0 as i64))) {
             (Some(closed), _) => closed.opened_at,
             (None, Some(offset)) => attempts[0].trade.source.opened_at - offset,
@@ -305,8 +338,11 @@ fn seen(db: &Connection, accounts: &Accounts, from: i64, to: i64) -> Result<Vec<
                 at.copied().unwrap_or(attempts[0].trade.source.opened_at)
             }
         };
-        let sides = sides(accounts, master, position, result.as_ref(), &attempts);
-        // De una maestra que ya no está en la configuración solo interesan las copias.
+        let mut sides = sides(accounts, master, position, result.as_ref(), &attempts);
+        if is_copy || copies.contains(&(master, position)) {
+            sides.retain(|s| s.account.0 != master.0);
+        }
+        // Sin el lado de la maestra solo interesan las copias.
         let relevant = sides.iter().any(|s| s.account.0 == master.0 || s.status != SideStatus::NotCopied);
         let copied = attempts.iter().any(Attempt::copied);
         if relevant && enters(&sides, opened_at, copied, from, to) {
@@ -340,7 +376,8 @@ fn sides(
     let mut sides = Vec::new();
     if configured(master) {
         let source = &attempts[0].trade.source;
-        let alive = attempts.iter().any(|a| !a.trade.state.is_final());
+        let known_closed = attempts.iter().any(|a| a.trade.copy.as_ref().is_some_and(|c| c.master_closed));
+        let alive = !known_closed && attempts.iter().any(|a| !a.trade.state.is_final());
         sides.push(match result {
             Some(closed) => AccountSide::closed(master, closed, Closer::Panel),
             None => AccountSide {
@@ -374,8 +411,9 @@ fn unseen(db: &Connection, accounts: &Accounts, from: i64, to: i64) -> Result<Ve
         "SELECT {}, r.account, r.symbol, r.side FROM result r
          WHERE r.closed_at >= ?1 AND (r.closed_at < ?2 OR (r.account = ?3 AND r.opened_at >= ?1 AND r.opened_at < ?2))
          AND NOT EXISTS (SELECT 1 FROM trade t WHERE t.master = r.account AND t.position = r.position)
-         AND NOT EXISTS (SELECT 1 FROM trade t WHERE t.slave = r.account AND t.magic = r.magic)",
-        columns("r")
+         AND NOT EXISTS (SELECT 1 FROM trade t WHERE {})",
+        columns("r"),
+        is_copy("t", "r")
     );
     let mut query = db.prepare_cached(&query)?;
     let mut rows = query.query(params![from, to, accounts.master.0 as i64])?;
