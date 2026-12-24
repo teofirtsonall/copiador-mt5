@@ -3,9 +3,9 @@ import { createServer, type Server, type Socket } from "node:net";
 
 import type { PanelState } from "@/lib/types";
 
-/** Los ejemplos del contrato, uno por línea. */
+/** Los ejemplos del contrato, uno por línea. Desde `panel/`: Playwright no admite `import.meta`. */
 export function examples(name: "from_panel" | "to_panel") {
-  const text = readFileSync(new URL(`../../protocol/${name}.jsonl`, import.meta.url), "utf8");
+  const text = readFileSync(`../protocol/${name}.jsonl`, "utf8");
   return text.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
 }
 
@@ -34,6 +34,8 @@ export class FakeCoordinator {
   readonly arrivals: number[] = [];
   port = 0;
   refusal: string | null = null;
+  /** Lo primero que manda a quien admite. */
+  state: PanelState = STATE;
   /** Falso: acepta la conexión y no dice nada. */
   greets = true;
   /** Sin nada que devolver, no contesta. */
@@ -79,7 +81,7 @@ export class FakeCoordinator {
         panel.received.push(message);
         if (message.type === "panel") {
           if (!this.greets) continue;
-          if (this.refusal === null) panel.send(STATE);
+          if (this.refusal === null) panel.send({ ...this.state, type: "state" });
           else socket.end(`${JSON.stringify({ type: "refused", reason: this.refusal })}\n`);
         } else {
           const answer = this.answer(message, panel);
