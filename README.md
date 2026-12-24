@@ -17,6 +17,29 @@ Para probar más secuencias aleatorias: `PROPTEST_CASES=5000 cargo test --releas
 
 Comandos en su consola: `estado`, `terminar <operación> <seguidora>` y `salir`. El registro queda en `%LOCALAPPDATA%\copiador-mt5\registro.sqlite`. Los mensajes con el EA están en `docs/protocolo.md`.
 
+## Panel
+
+Una página web, solo en este PC, para ver las cuentas mientras operas. Necesita [Node.js](https://nodejs.org), versión LTS.
+
+La primera vez, y cada vez que cambie el código, en la carpeta `panel`:
+
+    npm install
+    npm run build
+
+**Abrirlo:** doble clic en `scripts/Panel.bat`. Se puede copiar a cualquier carpeta, por ejemplo junto al arranque del coordinador; si mueves el proyecto, cambia la ruta que lleva escrita. Abre el navegador en `http://127.0.0.1:7801` y, si el panel ya estaba abierto, solo hace eso. Da igual abrir antes el panel o el coordinador.
+
+**Cerrarlo:** cierra la ventana negra de `Panel.bat`. Cerrar la pestaña del navegador no lo para. La copia sigue igual con el panel abierto o cerrado.
+
+El panel lee el puerto y la clave local de `config.toml`: si los cambias, reinicia el coordinador y el panel. No se puede abrir desde otro equipo ni desde el móvil.
+
+De momento **solo enseña**:
+
+- **Operar:** resultado abierto de cada cuenta, la gráfica con el SL y el TP, y si cada copia está igual que la maestra.
+- **Historial:** qué ganó cada cuenta, cuánto tardó cada copia o por qué no se copió. Al principio recupera de MT5 los últimos 30 días.
+- **Ajustes:** número, conexión y saldo de cada cuenta, los símbolos que se copian y en qué cuenta falta alguno.
+
+Todavía no puede mover el SL ni el TP ni cerrar operaciones, que se hace en MT5; cambiar lotajes o símbolos, que se hace en `config.toml` y reiniciando el coordinador; ni pausar la copia. Abrir operaciones se hará siempre en MT5.
+
 ## EA `CopyAgent`
 
 En **cada** terminal, maestra y seguidoras:

@@ -33,7 +33,7 @@ test("cabe sin desplazamiento", async ({ page, office }) => {
   await open(page, 120);
   await photo(page, "cifras-largas-120-velas");
   await fits(page);
-  await expect(page.getByRole("link")).toHaveText(["Operar", "Historial"]);
+  await expect(page.getByRole("link")).toHaveText(["Operar", "Historial", "Ajustes"]);
   // Solo ver: nada que parezca un mando apagado.
   await expect(page.locator("input, select, [role=switch], button:disabled")).toHaveCount(0);
 });

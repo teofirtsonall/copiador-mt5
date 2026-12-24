@@ -166,4 +166,24 @@ td button:focus-visible::after { outline: 2px solid var(--ac); outline-offset: -
 .sm { border: 1px solid var(--ln); border-radius: var(--rs); padding: 9px; font-size: 12.5px; text-align: center; }
 .sm:hover { border-color: var(--mu); }
 
+/* Ajustes */
+.cols.aj { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); align-content: start; overflow: auto; position: relative; }
+.cols.aj[aria-busy] { align-content: stretch; }
+.stk { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.aj .box { padding: 18px 4px 14px; }
+.aj h2 { font-size: 18px; font-weight: 600; padding: 0 14px 4px; }
+.aj p { padding: 0 14px 10px; color: var(--mu); }
+.aj :is(td, th) { padding: 6px 12px; }
+.aj td { height: 52px; white-space: normal; overflow-wrap: anywhere; }
+.aj td.r { white-space: nowrap; }
+.sy:not(:has(small)) th:last-child { width: 35%; }
+.aj td small { display: block; font-size: 12.5px; }
+.aj tbody tr:hover { background: none; }
+.aj dl { margin: 0; padding: 0 14px; }
+.aj dl div { padding: 12px 0; border-top: 1px solid var(--ln); }
+.aj dt { font-weight: 600; }
+.aj dd { margin: 2px 0 0; color: var(--mu); }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--up); margin-right: 6px; }
+.dot.off { background: var(--mu); }
+
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

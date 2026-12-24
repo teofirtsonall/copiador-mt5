@@ -47,6 +47,21 @@ export function total(state: PanelState): { value: number; counted: number; of: 
 
 const symbolInfo = (state: PanelState, name: string): SymbolInfo | undefined => state.symbols.find((s) => s.name === name);
 
+/** Con qué otro nombre se copia en cada seguidora, y en qué cuentas no existe con el que se busca. */
+export function symbolNotes(state: PanelState, { name, aliases, missing_in }: SymbolInfo): { text: string; warn: boolean }[] {
+  const nameOf = (account: string) => state.accounts.find((a) => a.account === account)?.name ?? "otra cuenta";
+  const notes = Object.entries(aliases).filter(([account]) => !missing_in.includes(account))
+    .map(([account, alias]) => ({ text: `En ${nameOf(account)} es ${alias}.`, warn: false }));
+  const lacking = new Map<string, string[]>();
+  for (const account of missing_in) {
+    // Sin él en la maestra no se puede ni abrir.
+    if (account === master(state)?.account) notes.push({ text: `Falta en ${nameOf(account)}: no se copia.`, warn: true });
+    else lacking.set(aliases[account] ?? name, [...(lacking.get(aliases[account] ?? name) ?? []), nameOf(account)]);
+  }
+  for (const [wanted, names] of lacking) notes.push({ text: `Falta ${wanted === name ? "" : `${wanted} `}en ${listed(names)}: ahí no se copia.`, warn: true });
+  return notes;
+}
+
 /** Lo que daría una operación de la maestra a ese precio, con sus copias. Nada si no se puede calcular. */
 export function valueAt(state: PanelState, position: string, price: number): number | null {
   const source = master(state);
