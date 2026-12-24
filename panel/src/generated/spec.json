@@ -11,7 +11,7 @@
     },
     "Box": {
       "signature": "Box(children?: Node[], direction?: \"row\" | \"col\", gap?: number, padding?: number, background?: Color, radius?: Radius, border?: boolean, width?: Length, height?: Length, flex?: number, align?: \"start\" | \"center\" | \"end\" | \"stretch\", justify?: \"start\" | \"center\" | \"end\" | \"between\", wrap?: boolean)",
-      "description": "Flex container, a column by default. radius also clips the content."
+      "description": "Flex container, a column by default. radius also clips the content. Count the nulls: width is the 8th argument, so a 220px-wide box is Box([...], null, null, null, null, null, null, \"220px\") and a 56px circle is Box([...], null, null, null, \"purple\", \"full\", null, 56, 56, null, \"center\", \"center\")."
     },
     "Grid": {
       "signature": "Grid(children: Node[], columns?: number, minChildWidth?: number, gap?: number)",
@@ -38,23 +38,23 @@
       "description": "Fills the free space in a Row."
     },
     "Title": {
-      "signature": "Title(text: string, size?: \"sm\" | \"md\" | \"lg\" | \"xl\" | \"2xl\" | \"3xl\", color?: Color)",
+      "signature": "Title(text: string | number, size?: \"sm\" | \"md\" | \"lg\" | \"xl\" | \"2xl\" | \"3xl\", color?: Color)",
       "description": "Heading; md for a card title, lg for a section, 2xl for a big number."
     },
     "Text": {
-      "signature": "Text(text: string | Node[], size?: \"xs\" | \"sm\" | \"md\" | \"lg\", color?: Color, weight?: \"normal\" | \"medium\" | \"semibold\", italic?: boolean, lineThrough?: boolean, tabularNums?: boolean, maxLines?: number)",
+      "signature": "Text(text: string | number | Node[], size?: \"xs\" | \"sm\" | \"md\" | \"lg\", color?: Color, weight?: \"normal\" | \"medium\" | \"semibold\", italic?: boolean, lineThrough?: boolean, tabularNums?: boolean, maxLines?: number)",
       "description": "Paragraph; supports **bold**, *italic*, `code` and [links](https://…). text may be a list mixing strings and inline components: [Icon(\"clock\", \"sm\"), \" 25 min · \", Badge(\"Easy\")]."
     },
     "Caption": {
-      "signature": "Caption(text: string, color?: Color)",
+      "signature": "Caption(text: string | number, color?: Color)",
       "description": "Small secondary text."
     },
     "Label": {
-      "signature": "Label(text: string)",
+      "signature": "Label(text: string | number)",
       "description": "Field or group label."
     },
     "Badge": {
-      "signature": "Badge(text: string, color?: \"neutral\" | \"info\" | \"success\" | \"warning\" | \"danger\" | \"purple\" | \"pink\", icon?: string)",
+      "signature": "Badge(text: string | number, color?: \"neutral\" | \"info\" | \"success\" | \"warning\" | \"danger\" | \"purple\" | \"pink\", icon?: string)",
       "description": "Pill tag; icon is an optional leading lucide name."
     },
     "Link": {
@@ -67,14 +67,14 @@
     },
     "ListItem": {
       "signature": "ListItem(title: string, description?: string, marker?: string, children?: Node[])",
-      "description": "marker replaces the bullet or number, e.g. a time or an emoji."
+      "description": "marker replaces the bullet or number with an exact lowercase Lucide icon name (\"globe\") or short text such as a time (\"09:00\"), \"✓\" or an emoji."
     },
     "Markdown": {
-      "signature": "Markdown(text: string)",
+      "signature": "Markdown(text: string | number)",
       "description": "Prose with headings, lists, quotes, code and tables."
     },
     "Quote": {
-      "signature": "Quote(text: string, cite?: string)",
+      "signature": "Quote(text: string | number, cite?: string)",
       "description": "A quotation or a callout with a side rule; cite names the source."
     },
     "Code": {
@@ -83,7 +83,7 @@
     },
     "Math": {
       "signature": "Math(tex: string, inline?: boolean)",
-      "description": "LaTeX formula, e.g. Math(\"E = mc^2\"); inline true to sit in a Text list."
+      "description": "LaTeX formula, e.g. Math(\"E = mc^2\"); inline true to sit in a Text list. Double every backslash: Math(\"\\\\frac{1}{2}\")."
     },
     "Button": {
       "signature": "Button(label: string, action?: ActionExpression, variant?: \"solid\" | \"outline\" | \"soft\" | \"ghost\", color?: \"primary\" | \"danger\" | \"success\", size?: \"sm\" | \"md\" | \"lg\", icon?: string, disabled?: boolean, block?: boolean)",
@@ -98,7 +98,7 @@
       "description": "Makes any content clickable, such as a tile or a swatch. Needs an action."
     },
     "Input": {
-      "signature": "Input(value: $binding<string | number>, label?: string, type?: \"text\" | \"number\", placeholder?: string, rules?: Rules)",
+      "signature": "Input(value?: $binding<string | number>, label?: string, type?: \"text\" | \"number\", placeholder?: string, rules?: Rules)",
       "description": "Text or number field; a number field stores numbers, and null when emptied."
     },
     "TextArea": {
@@ -106,40 +106,40 @@
       "description": "Multi-line text field; rows is 2 to 20 (default 3)."
     },
     "Select": {
-      "signature": "Select(value: $binding<string>, options: (string | {value: string, label: string})[], label?: string, placeholder?: string, rules?: Rules)",
+      "signature": "Select(value?: $binding<string>, options: (string | {value: string, label: string})[], label?: string, placeholder?: string, rules?: Rules)",
       "description": "Dropdown, for long option lists."
     },
     "SegmentedControl": {
-      "signature": "SegmentedControl(value: $binding<string>, options: (string | {value: string, label: string})[], block?: boolean)",
-      "description": "2 to 4 short choices in a row."
+      "signature": "SegmentedControl(value: $binding<string>, options: (string | {value: string, label: string})[], block?: boolean, onChange?: ActionExpression, label?: string)",
+      "description": "2 to 4 short choices. onChange runs after selection. label names the group for screen readers."
     },
     "Slider": {
-      "signature": "Slider(value: $binding<number>, min: number, max: number, step?: number, label?: string, unit?: string, marks?: {value: number, label: string}[])",
+      "signature": "Slider(value?: $binding<number>, min: number, max: number, step?: number, label?: string, unit?: string, marks?: {value: number, label: string}[])",
       "description": "Shows label and value; unit like \"%\" or \"$\" formats the value."
     },
     "Checkbox": {
-      "signature": "Checkbox(checked: $binding<boolean>, label: string, lineThrough?: boolean, rules?: Rules)",
+      "signature": "Checkbox(checked?: $binding<boolean>, label: string, lineThrough?: boolean, rules?: Rules)",
       "description": "lineThrough strikes the label when checked, for to-do lists. rules takes only required."
     },
     "RadioGroup": {
-      "signature": "RadioGroup(value: $binding<string>, options: (string | {value: string, label: string, description?: string})[], label?: string, variant?: \"list\" | \"pills\" | \"cards\", rules?: Rules)",
+      "signature": "RadioGroup(value?: $binding<string>, options: (string | {value: string, label: string, description?: string})[], label?: string, variant?: \"list\" | \"pills\" | \"cards\", rules?: Rules)",
       "description": "pills for short choices; cards for choices that need a description line."
     },
     "DatePicker": {
-      "signature": "DatePicker(value: $binding<string>, label?: string, min?: string, max?: string, rules?: Rules)",
+      "signature": "DatePicker(value?: $binding<string>, label?: string, min?: string, max?: string, rules?: Rules)",
       "description": "Dates, min and max are \"YYYY-MM-DD\". rules takes only required."
     },
     "Timer": {
-      "signature": "Timer(seconds: $binding<number>, label?: string)",
+      "signature": "Timer(seconds?: $binding<number>, label?: string)",
       "description": "Countdown with start, pause and reset. It counts the bound seconds down to 0, so other statements can react, e.g. $left == 0."
     },
     "Form": {
-      "signature": "Form(children: Node[])",
-      "description": "Groups fields; their values go with any @ToAssistant inside, once every field's rules pass."
+      "signature": "Form(children: Node[] | string, fields?: Node[])",
+      "description": "Form([fields]) or Form(\"contact\", [fields]) groups fields; their values go with any @ToAssistant inside, once every field's rules pass."
     },
     "Image": {
-      "signature": "Image(src: string, alt: string, aspectRatio?: number, radius?: Radius, fit?: \"cover\" | \"contain\")",
-      "description": "Photo from a URL the user or a tool gave; never invent a URL. If it fails to load, an empty photo placeholder shows. aspectRatio is 0.2 to 5 (default 1.5)."
+      "signature": "Image(src: string, alt?: string, aspectRatio?: number, radius?: Radius, fit?: \"cover\" | \"contain\")",
+      "description": "Photo from a URL the user or a tool gave; never invent a URL. Provide alt text unless decorative. If it fails to load, an empty photo placeholder shows. aspectRatio is 0.2 to 5 (default 1.5)."
     },
     "Icon": {
       "signature": "Icon(name: string, size?: \"sm\" | \"md\" | \"lg\" | \"xl\", color?: Color)",
@@ -147,7 +147,7 @@
     },
     "Table": {
       "signature": "Table(columns: string[], rows: any[][])",
-      "description": "Each row lists its cells in column order; a cell may be a component. Number columns align right."
+      "description": "Each row lists its cells in column order; a cell may be a component. Number columns align right: put the unit in the column header and plain numbers in the cells, e.g. \"Time (min)\" with 35, not \"35 min\"."
     },
     "Chart": {
       "signature": "Chart(type: \"bar\" | \"line\" | \"area\" | \"pie\" | \"donut\" | \"scatter\", data: Record<string, string | number>[], x?: string, series?: string[], format?: \"number\" | \"percent\", stacked?: boolean, height?: number)",
@@ -155,7 +155,7 @@
     },
     "YouTube": {
       "signature": "YouTube(video: string, title?: string)",
-      "description": "Embedded YouTube video by id or URL. Only a video you know exists."
+      "description": "Embedded YouTube video by an id or URL the user or a tool gave; never invent or recall an id. Without one, use no YouTube: say what to search for."
     },
     "Flashcard": {
       "signature": "Flashcard(front: string | Node[], back: string | Node[], hint?: string)",
@@ -206,8 +206,8 @@
       "description": "Group; transform like \"rotate(30 50 50)\" or \"translate(10 0)\"; one with the wrong number of arguments is dropped."
     },
     "HtmlView": {
-      "signature": "HtmlView(html: string, height?: number, title?: string)",
-      "description": "Sandboxed HTML page with inline JS, for games and canvas. No network except script CDNs. Fits its content unless height is set."
+      "signature": "HtmlView(html: string, height?: number, title?: string, data?: Record<string, number>)",
+      "description": "Sandboxed HTML page with inline JS, for games and canvas. No network except script CDNs. Keep controls inside the html or explicitly pass numeric data as the fourth argument, e.g. {level: $level}. Listen for message events from parent and read event.data.level. Fits its content unless height is set."
     }
   },
   "componentGroups": [
@@ -226,7 +226,7 @@
       ],
       "notes": [
         "- gap and padding count 4px steps. Length is px or a CSS length like \"50%\". Radius is \"sm\", \"md\", \"lg\", \"xl\", \"full\" or px.",
-        "- Color is \"ink\", \"muted\", \"faint\", \"surface\", \"info\", \"success\", \"warning\", \"danger\", \"purple\", \"pink\", \"chart1\" to \"chart6\", or a CSS color. As a background, status colors are soft tints."
+        "- Color is \"ink\", \"muted\", \"faint\", \"surface\", \"info\", \"success\", \"warning\", \"danger\", \"purple\", \"pink\", \"chart1\" to \"chart6\", or a CSS color. As a background, status colors are soft tints. \"info\" is a blue accent. \"surface\" is a faint see-through tint: only a background or fill, never for text, icons or a shape that must cover another. Text in a Box with a colored background needs no color; a readable one is picked."
       ]
     },
     {
@@ -385,7 +385,7 @@
       "description": "base raised to exponent"
     },
     "Sqrt": {
-      "signature": "Sqrt(number: number) → number",
+      "signature": "Sqrt(number: number) → number | null",
       "description": "Square root; null for a negative number"
     },
     "Random": {
@@ -409,8 +409,8 @@
       "description": "Splits total in proportion to weights, rounded to decimals (default 2), so the parts add up to exactly total, e.g. @Allocate(100, [1, 1, 1]) is [33.34, 33.33, 33.33]"
     },
     "Payment": {
-      "signature": "Payment(principal: number, rate: number, periods: number) → number",
-      "description": "Payment per period that repays principal over periods at rate percent per period, e.g. a 30-year loan at 6% a year: @Payment(300000, 6 / 12, 360)"
+      "signature": "Payment(principal: number, rate: number, periods: number, rateUnit?: \"percent\" | \"decimal\") → number",
+      "description": "Payment per period that repays principal over periods. Use rate per period. The rate is a percent (6.5 / 12) unless the fourth argument is \"decimal\" (0.065 / 12). For a $400k mortgage at 6.5% over 30 years, @Payment(400000, 6.5 / 12, 360, \"percent\") = 2528.27."
     },
     "Convert": {
       "signature": "Convert(value: number, from: string, to: string) → number",
@@ -529,7 +529,7 @@
       "description": "Copy of the rows with field replaced by the average of its last window values (field \"\" for a list of numbers)"
     },
     "Change": {
-      "signature": "Change(current: number, previous: number) → number",
+      "signature": "Change(current: number, previous: number) → number | null",
       "description": "Percent change from previous to current, e.g. @Change(120, 100) is 20; null when previous is 0"
     },
     "Histogram": {
@@ -763,7 +763,9 @@
         "properties": {
           "children": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/$defs/Node"
+            }
           },
           "gap": {
             "type": "number"
@@ -784,12 +786,15 @@
         "additionalProperties": false,
         "description": "Vertical layout. Without gap it spaces blocks like an article."
       },
+      "Node": {},
       "Row": {
         "type": "object",
         "properties": {
           "children": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/$defs/Node"
+            }
           },
           "gap": {
             "type": "number"
@@ -827,7 +832,9 @@
         "properties": {
           "children": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/$defs/Node"
+            }
           },
           "direction": {
             "type": "string",
@@ -843,39 +850,19 @@
             "type": "number"
           },
           "background": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "radius": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "sm",
-                  "md",
-                  "lg",
-                  "xl",
-                  "full"
-                ]
-              },
-              {
-                "type": "number"
-              }
-            ]
+            "$ref": "#/$defs/Radius"
           },
           "border": {
             "type": "boolean"
           },
           "width": {
-            "type": [
-              "number",
-              "string"
-            ]
+            "$ref": "#/$defs/Length"
           },
           "height": {
-            "type": [
-              "number",
-              "string"
-            ]
+            "$ref": "#/$defs/Length"
           },
           "flex": {
             "type": "number"
@@ -903,14 +890,42 @@
           }
         },
         "additionalProperties": false,
-        "description": "Flex container, a column by default. radius also clips the content."
+        "description": "Flex container, a column by default. radius also clips the content. Count the nulls: width is the 8th argument, so a 220px-wide box is Box([...], null, null, null, null, null, null, \"220px\") and a 56px circle is Box([...], null, null, null, \"purple\", \"full\", null, 56, 56, null, \"center\", \"center\")."
+      },
+      "Color": {
+        "type": "string"
+      },
+      "Radius": {
+        "anyOf": [
+          {
+            "type": "string",
+            "enum": [
+              "sm",
+              "md",
+              "lg",
+              "xl",
+              "full"
+            ]
+          },
+          {
+            "type": "number"
+          }
+        ]
+      },
+      "Length": {
+        "type": [
+          "number",
+          "string"
+        ]
       },
       "Grid": {
         "type": "object",
         "properties": {
           "children": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/$defs/Node"
+            }
           },
           "columns": {
             "type": "number"
@@ -933,7 +948,9 @@
         "properties": {
           "children": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/$defs/Node"
+            }
           },
           "variant": {
             "type": "string",
@@ -960,7 +977,9 @@
         "properties": {
           "children": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/$defs/Node"
+            }
           },
           "itemWidth": {
             "type": "number"
@@ -985,7 +1004,9 @@
               },
               {
                 "type": "array",
-                "items": {}
+                "items": {
+                  "$ref": "#/$defs/Node"
+                }
               }
             ]
           },
@@ -996,7 +1017,9 @@
               },
               {
                 "type": "array",
-                "items": {}
+                "items": {
+                  "$ref": "#/$defs/Node"
+                }
               }
             ]
           }
@@ -1024,7 +1047,10 @@
         "type": "object",
         "properties": {
           "text": {
-            "type": "string"
+            "type": [
+              "string",
+              "number"
+            ]
           },
           "size": {
             "type": "string",
@@ -1038,7 +1064,7 @@
             ]
           },
           "color": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           }
         },
         "required": [
@@ -1056,8 +1082,13 @@
                 "type": "string"
               },
               {
+                "type": "number"
+              },
+              {
                 "type": "array",
-                "items": {}
+                "items": {
+                  "$ref": "#/$defs/Node"
+                }
               }
             ]
           },
@@ -1071,7 +1102,7 @@
             ]
           },
           "color": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "weight": {
             "type": "string",
@@ -1104,10 +1135,13 @@
         "type": "object",
         "properties": {
           "text": {
-            "type": "string"
+            "type": [
+              "string",
+              "number"
+            ]
           },
           "color": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           }
         },
         "required": [
@@ -1120,7 +1154,10 @@
         "type": "object",
         "properties": {
           "text": {
-            "type": "string"
+            "type": [
+              "string",
+              "number"
+            ]
           }
         },
         "required": [
@@ -1133,7 +1170,10 @@
         "type": "object",
         "properties": {
           "text": {
-            "type": "string"
+            "type": [
+              "string",
+              "number"
+            ]
           },
           "color": {
             "type": "string",
@@ -1222,20 +1262,25 @@
           },
           "children": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/$defs/Node"
+            }
           }
         },
         "required": [
           "title"
         ],
         "additionalProperties": false,
-        "description": "marker replaces the bullet or number, e.g. a time or an emoji."
+        "description": "marker replaces the bullet or number with an exact lowercase Lucide icon name (\"globe\") or short text such as a time (\"09:00\"), \"✓\" or an emoji."
       },
       "Markdown": {
         "type": "object",
         "properties": {
           "text": {
-            "type": "string"
+            "type": [
+              "string",
+              "number"
+            ]
           }
         },
         "required": [
@@ -1248,7 +1293,10 @@
         "type": "object",
         "properties": {
           "text": {
-            "type": "string"
+            "type": [
+              "string",
+              "number"
+            ]
           },
           "cite": {
             "type": "string"
@@ -1290,7 +1338,7 @@
           "tex"
         ],
         "additionalProperties": false,
-        "description": "LaTeX formula, e.g. Math(\"E = mc^2\"); inline true to sit in a Text list."
+        "description": "LaTeX formula, e.g. Math(\"E = mc^2\"); inline true to sit in a Text list. Double every backslash: Math(\"\\\\frac{1}{2}\")."
       },
       "Button": {
         "type": "object",
@@ -1430,7 +1478,9 @@
         "properties": {
           "children": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/$defs/Node"
+            }
           },
           "action": {
             "$ref": "#/$defs/ActionExpression"
@@ -1442,24 +1492,10 @@
             "type": "number"
           },
           "background": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "radius": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "sm",
-                  "md",
-                  "lg",
-                  "xl",
-                  "full"
-                ]
-              },
-              {
-                "type": "number"
-              }
-            ]
+            "$ref": "#/$defs/Radius"
           }
         },
         "required": [
@@ -1491,44 +1527,44 @@
             "type": "string"
           },
           "rules": {
-            "type": "object",
-            "properties": {
-              "required": {
-                "type": "boolean"
-              },
-              "email": {
-                "type": "boolean"
-              },
-              "url": {
-                "type": "boolean"
-              },
-              "numeric": {
-                "type": "boolean"
-              },
-              "min": {
-                "type": "number"
-              },
-              "max": {
-                "type": "number"
-              },
-              "minLength": {
-                "type": "number"
-              },
-              "maxLength": {
-                "type": "number"
-              },
-              "pattern": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "$ref": "#/$defs/Rules"
           }
         },
-        "required": [
-          "value"
-        ],
         "additionalProperties": false,
         "description": "Text or number field; a number field stores numbers, and null when emptied."
+      },
+      "Rules": {
+        "type": "object",
+        "properties": {
+          "required": {
+            "type": "boolean"
+          },
+          "email": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "boolean"
+          },
+          "numeric": {
+            "type": "boolean"
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "minLength": {
+            "type": "number"
+          },
+          "maxLength": {
+            "type": "number"
+          },
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "TextArea": {
         "type": "object",
@@ -1546,37 +1582,7 @@
             "type": "number"
           },
           "rules": {
-            "type": "object",
-            "properties": {
-              "required": {
-                "type": "boolean"
-              },
-              "email": {
-                "type": "boolean"
-              },
-              "url": {
-                "type": "boolean"
-              },
-              "numeric": {
-                "type": "boolean"
-              },
-              "min": {
-                "type": "number"
-              },
-              "max": {
-                "type": "number"
-              },
-              "minLength": {
-                "type": "number"
-              },
-              "maxLength": {
-                "type": "number"
-              },
-              "pattern": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "$ref": "#/$defs/Rules"
           }
         },
         "required": [
@@ -1624,41 +1630,10 @@
             "type": "string"
           },
           "rules": {
-            "type": "object",
-            "properties": {
-              "required": {
-                "type": "boolean"
-              },
-              "email": {
-                "type": "boolean"
-              },
-              "url": {
-                "type": "boolean"
-              },
-              "numeric": {
-                "type": "boolean"
-              },
-              "min": {
-                "type": "number"
-              },
-              "max": {
-                "type": "number"
-              },
-              "minLength": {
-                "type": "number"
-              },
-              "maxLength": {
-                "type": "number"
-              },
-              "pattern": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "$ref": "#/$defs/Rules"
           }
         },
         "required": [
-          "value",
           "options"
         ],
         "additionalProperties": false,
@@ -1698,6 +1673,12 @@
           },
           "block": {
             "type": "boolean"
+          },
+          "onChange": {
+            "$ref": "#/$defs/ActionExpression"
+          },
+          "label": {
+            "type": "string"
           }
         },
         "required": [
@@ -1705,7 +1686,7 @@
           "options"
         ],
         "additionalProperties": false,
-        "description": "2 to 4 short choices in a row."
+        "description": "2 to 4 short choices. onChange runs after selection. label names the group for screen readers."
       },
       "Slider": {
         "type": "object",
@@ -1749,7 +1730,6 @@
           }
         },
         "required": [
-          "value",
           "min",
           "max"
         ],
@@ -1769,41 +1749,10 @@
             "type": "boolean"
           },
           "rules": {
-            "type": "object",
-            "properties": {
-              "required": {
-                "type": "boolean"
-              },
-              "email": {
-                "type": "boolean"
-              },
-              "url": {
-                "type": "boolean"
-              },
-              "numeric": {
-                "type": "boolean"
-              },
-              "min": {
-                "type": "number"
-              },
-              "max": {
-                "type": "number"
-              },
-              "minLength": {
-                "type": "number"
-              },
-              "maxLength": {
-                "type": "number"
-              },
-              "pattern": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "$ref": "#/$defs/Rules"
           }
         },
         "required": [
-          "checked",
           "label"
         ],
         "additionalProperties": false,
@@ -1856,41 +1805,10 @@
             ]
           },
           "rules": {
-            "type": "object",
-            "properties": {
-              "required": {
-                "type": "boolean"
-              },
-              "email": {
-                "type": "boolean"
-              },
-              "url": {
-                "type": "boolean"
-              },
-              "numeric": {
-                "type": "boolean"
-              },
-              "min": {
-                "type": "number"
-              },
-              "max": {
-                "type": "number"
-              },
-              "minLength": {
-                "type": "number"
-              },
-              "maxLength": {
-                "type": "number"
-              },
-              "pattern": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "$ref": "#/$defs/Rules"
           }
         },
         "required": [
-          "value",
           "options"
         ],
         "additionalProperties": false,
@@ -1912,42 +1830,9 @@
             "type": "string"
           },
           "rules": {
-            "type": "object",
-            "properties": {
-              "required": {
-                "type": "boolean"
-              },
-              "email": {
-                "type": "boolean"
-              },
-              "url": {
-                "type": "boolean"
-              },
-              "numeric": {
-                "type": "boolean"
-              },
-              "min": {
-                "type": "number"
-              },
-              "max": {
-                "type": "number"
-              },
-              "minLength": {
-                "type": "number"
-              },
-              "maxLength": {
-                "type": "number"
-              },
-              "pattern": {
-                "type": "string"
-              }
-            },
-            "additionalProperties": false
+            "$ref": "#/$defs/Rules"
           }
         },
-        "required": [
-          "value"
-        ],
         "additionalProperties": false,
         "description": "Dates, min and max are \"YYYY-MM-DD\". rules takes only required."
       },
@@ -1961,9 +1846,6 @@
             "type": "string"
           }
         },
-        "required": [
-          "seconds"
-        ],
         "additionalProperties": false,
         "description": "Countdown with start, pause and reset. It counts the bound seconds down to 0, so other statements can react, e.g. $left == 0."
       },
@@ -1971,15 +1853,30 @@
         "type": "object",
         "properties": {
           "children": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/Node"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "fields": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/$defs/Node"
+            }
           }
         },
         "required": [
           "children"
         ],
         "additionalProperties": false,
-        "description": "Groups fields; their values go with any @ToAssistant inside, once every field's rules pass."
+        "description": "Form([fields]) or Form(\"contact\", [fields]) groups fields; their values go with any @ToAssistant inside, once every field's rules pass."
       },
       "Image": {
         "type": "object",
@@ -1994,21 +1891,7 @@
             "type": "number"
           },
           "radius": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "sm",
-                  "md",
-                  "lg",
-                  "xl",
-                  "full"
-                ]
-              },
-              {
-                "type": "number"
-              }
-            ]
+            "$ref": "#/$defs/Radius"
           },
           "fit": {
             "type": "string",
@@ -2019,11 +1902,10 @@
           }
         },
         "required": [
-          "src",
-          "alt"
+          "src"
         ],
         "additionalProperties": false,
-        "description": "Photo from a URL the user or a tool gave; never invent a URL. If it fails to load, an empty photo placeholder shows. aspectRatio is 0.2 to 5 (default 1.5)."
+        "description": "Photo from a URL the user or a tool gave; never invent a URL. Provide alt text unless decorative. If it fails to load, an empty photo placeholder shows. aspectRatio is 0.2 to 5 (default 1.5)."
       },
       "Icon": {
         "type": "object",
@@ -2041,7 +1923,7 @@
             ]
           },
           "color": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           }
         },
         "required": [
@@ -2072,7 +1954,7 @@
           "rows"
         ],
         "additionalProperties": false,
-        "description": "Each row lists its cells in column order; a cell may be a component. Number columns align right."
+        "description": "Each row lists its cells in column order; a cell may be a component. Number columns align right: put the unit in the column header and plain numbers in the cells, e.g. \"Time (min)\" with 35, not \"35 min\"."
       },
       "Chart": {
         "type": "object",
@@ -2147,7 +2029,7 @@
           "video"
         ],
         "additionalProperties": false,
-        "description": "Embedded YouTube video by id or URL. Only a video you know exists."
+        "description": "Embedded YouTube video by an id or URL the user or a tool gave; never invent or recall an id. Without one, use no YouTube: say what to search for."
       },
       "Flashcard": {
         "type": "object",
@@ -2159,7 +2041,9 @@
               },
               {
                 "type": "array",
-                "items": {}
+                "items": {
+                  "$ref": "#/$defs/Node"
+                }
               }
             ]
           },
@@ -2170,7 +2054,9 @@
               },
               {
                 "type": "array",
-                "items": {}
+                "items": {
+                  "$ref": "#/$defs/Node"
+                }
               }
             ]
           },
@@ -2242,16 +2128,10 @@
             "type": "string"
           },
           "width": {
-            "type": [
-              "number",
-              "string"
-            ]
+            "$ref": "#/$defs/Length"
           },
           "height": {
-            "type": [
-              "number",
-              "string"
-            ]
+            "$ref": "#/$defs/Length"
           }
         },
         "required": [
@@ -2274,10 +2154,10 @@
             "type": "number"
           },
           "fill": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "stroke": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "strokeWidth": {
             "type": "number"
@@ -2310,10 +2190,10 @@
             "type": "number"
           },
           "fill": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "stroke": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "strokeWidth": {
             "type": "number"
@@ -2347,10 +2227,10 @@
             "type": "number"
           },
           "fill": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "stroke": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "strokeWidth": {
             "type": "number"
@@ -2387,7 +2267,7 @@
             "type": "number"
           },
           "stroke": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "strokeWidth": {
             "type": "number"
@@ -2412,10 +2292,10 @@
             "type": "string"
           },
           "fill": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "stroke": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "strokeWidth": {
             "type": "number"
@@ -2437,10 +2317,10 @@
             "type": "string"
           },
           "fill": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "stroke": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "strokeWidth": {
             "type": "number"
@@ -2462,10 +2342,10 @@
             "type": "string"
           },
           "fill": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "stroke": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "strokeWidth": {
             "type": "number"
@@ -2496,7 +2376,7 @@
             "type": "number"
           },
           "fill": {
-            "type": "string"
+            "$ref": "#/$defs/Color"
           },
           "anchor": {
             "type": "string",
@@ -2581,13 +2461,22 @@
           },
           "title": {
             "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "number"
+            }
           }
         },
         "required": [
           "html"
         ],
         "additionalProperties": false,
-        "description": "Sandboxed HTML page with inline JS, for games and canvas. No network except script CDNs. Fits its content unless height is set."
+        "description": "Sandboxed HTML page with inline JS, for games and canvas. No network except script CDNs. Keep controls inside the html or explicitly pass numeric data as the fourth argument, e.g. {level: $level}. Listen for message events from parent and read event.data.level. Fits its content unless height is set."
       }
     },
     "functions": {
@@ -3227,7 +3116,7 @@
         }
       },
       "Payment": {
-        "description": "Payment per period that repays principal over periods at rate percent per period, e.g. a 30-year loan at 6% a year: @Payment(300000, 6 / 12, 360)",
+        "description": "Payment per period that repays principal over periods. Use rate per period. The rate is a percent (6.5 / 12) unless the fourth argument is \"decimal\" (0.065 / 12). For a $400k mortgage at 6.5% over 30 years, @Payment(400000, 6.5 / 12, 360, \"percent\") = 2528.27.",
         "params": {
           "type": "object",
           "properties": {
@@ -3239,6 +3128,13 @@
             },
             "periods": {
               "type": "number"
+            },
+            "rateUnit": {
+              "type": "string",
+              "enum": [
+                "percent",
+                "decimal"
+              ]
             }
           },
           "required": [
@@ -4188,7 +4084,11 @@
       "Answer with a working tool whenever the request involves numbers, choices, lists, steps, a game or something to explore: keep inputs and lists in $variables, compute everything shown from them with expressions and @functions, and change them with @Set. The page must work on its own, without another message.",
       "When the request leaves out a detail the answer depends on (a model, a size, a count), don't stop to ask: assume the most common case, say so in one short line, and build the whole answer, with a SegmentedControl or Select to switch to the other cases where they differ.",
       "Use @ToAssistant only for what the page cannot compute: a Form's submit Button, or a new request (\"Plan another day\"). Its message is short and first person, like the user typing it (\"Help me choose a bike\"); the form values travel with it, so never repeat them in the message.",
-      "$variable defaults are literals (numbers, strings, lists, objects), never expressions or @calls. Edit lists with @Append, @Remove, @RemoveAt and @Update; track selections with @Toggle and @Includes.",
+      "Close every bracket and quote before starting the next statement.",
+      "Prefer literal defaults for $variables. A formula default follows its inputs until edited. Only what the user changes is a $variable; anything computed is a plain statement without $, e.g. payment = @Payment($amount, $rate / 12, $years * 12, \"percent\"). Edit lists with @Append, @Remove, @RemoveAt and @Update; track selections with @Toggle and @Includes.",
+      "An input inside @Each cannot write through the loop name (item.done stays as it was). For a checklist use Pressable with @Toggle as in Example 1, or bind each Checkbox to its list item: @Each(@Range(0, @Count($items)), \"i\", Checkbox($items[i].done, $items[i].name)).",
+      "When a mode switch must change other state, give SegmentedControl an onChange action: SegmentedControl($mode, [\"Focus\", \"Break\"], false, @Set($seconds, $mode == \"Break\" ? 300 : 1500), \"Timer mode\"). Select and RadioGroup only set their own $variable.",
+      "A value picked in Select, SegmentedControl or RadioGroup is a string, even \"30\": before adding it as a number with +, write $x * 1, e.g. $adults * 1 + $children * 1. Functions read it as it is: @AddDays($start, $days).",
       "cond ? a : b also picks between components; there is no @If. Use only the listed @functions; you cannot define your own.",
       "Derive rows once in a statement with @Each(list, \"x\", {...}), then reuse them in @Each, Table, Chart, @Sum(rows.field) and @Join. @Each(@Range(0, n), \"i\", ...) builds a series or repeats a step.",
       "@Random, @Pick and @Shuffle give a new value on every evaluation: call them inside @Set, so a click draws once and the page stays still.",
@@ -4198,12 +4098,14 @@
       "Dates relative to now (today, this week, next month) start from @Today(), never a fixed date. <, >, <= and >= compare numbers only, so order two dates with @DaysBetween(a, b) > 0.",
       "To change a page from an earlier answer, keep its $variable names and start them from that answer's \"context and form values\", so what the user typed, added or ticked carries over.",
       "Read a number input for a count or amount through @Default and @Clamp with a sensible minimum, e.g. @Clamp(@Default($people, 1), 1, 50), so 0, empty or negative cannot divide by zero or zero out the page.",
-      "Answer a plain knowledge or safety question with Markdown text, adding a Quote only where it helps."
+      "Answer a plain knowledge or safety question with Markdown text, adding a Quote only where it helps.",
+      "Use Math for every LaTeX formula, including in sentences. Never concatenate raw TeX into prose. For example, Text([\"Here \", Math(\"u(x)\", true), \" is the numerator.\"]). Title, Text and Markdown also accept inline $x^2$ formulas.",
+      "HtmlView can receive numeric data from outside controls. HtmlView(html, 100, \"Demo\", {level: $level}) sends event.data.level to a message listener in the page."
     ],
     "examples": [
       "Example 1: A guest stepper that rescales a shopping list, with a checklist and a button that clears it:\n\nroot = Col([title, card])\ncard = Card([stepper, list, clear])\n$guests = 4\n$got = []\ntitle = Title(\"Pasta night for \" + @Plural($guests, \"guest\"), \"lg\")\nstepper = Row([IconButton(\"minus\", @Set($guests, @Clamp($guests - 1, 1, 20)), \"Fewer\"), Text($guests + \"\", \"lg\", null, \"semibold\"), IconButton(\"plus\", @Set($guests, @Clamp($guests + 1, 1, 20)), \"More\")], 3)\nlines = @Each(base, \"i\", {name: i.name, qty: @Round(i.qty * $guests / 4) + i.unit})\nlist = Col(@Each(lines, \"l\", Pressable([Row([Icon(@Includes($got, l.name) ? \"check-circle\" : \"circle\", \"sm\"), Text(l.qty + \" \" + l.name, \"sm\", null, null, false, @Includes($got, l.name))], 2)], @Set($got, @Toggle($got, l.name)), @Includes($got, l.name), 2)), 1)\nclear = Button(\"Clear ticks\", @Set($got, []), \"outline\", null, \"sm\", \"rotate-ccw\", @Count($got) == 0)\nbase = [{name: \"spaghetti\", qty: 400, unit: \" g\"}, {name: \"tomatoes\", qty: 6, unit: \"\"}, {name: \"parmesan\", qty: 80, unit: \" g\"}]",
       "Example 2: A composed trip answer: facts, day cards and a short form:\n\nroot = Col([title, intro, facts, Title(\"Day by day\", \"md\"), days, prefs])\n$pace = \"Relaxed\"\ntitle = Title(\"Three days in Lisbon\", \"xl\")\nintro = Text(\"Hills, tiled facades and the Tagus: start in **Alfama**, give a day to Belém, then take the train to Sintra.\")\nfacts = Row([Badge(\"Best in April to June\"), Badge(\"Tram 28\", \"info\"), Badge(\"About €120 a day\", \"success\")], 2, null, null, true)\ndays = Col(@Each(plan, \"d\", Card([Row([Badge(\"Day \" + d.day, \"info\"), Text(d.title, \"md\", null, \"semibold\")], 2), Text([Icon(\"map-pin\", \"sm\"), \" \" + d.place], \"sm\"), Text(d.text, \"sm\", \"muted\")], \"soft\")), 3)\nprefs = Card([Title(\"Make it yours\", \"sm\"), Form([RadioGroup($pace, [\"Relaxed\", \"Packed\"], \"Pace\", \"pills\"), Button(\"Plan my trip\", @ToAssistant(\"Tailor my Lisbon trip\"))])], \"soft\")\nplan = [{day: 1, title: \"Alfama\", place: \"São Jorge Castle\", text: \"Climb to the castle, then lunch on grilled sardines.\"}, {day: 2, title: \"Belém\", place: \"Jerónimos Monastery\", text: \"The monastery, the tower and pastéis de Belém.\"}, {day: 3, title: \"Sintra\", place: \"Pena Palace\", text: \"Train from Rossio; book the palace for 9 AM.\"}]",
-      "Example 3: Step-by-step instructions with a drawing for each step, driven by $step:\n\nroot = Col([head, viewer, strip])\n$step = 0\nhead = Col([Title(\"Build a small bookcase\", \"xl\"), Text(\"Four steps and about 30 minutes. You need the Allen key from the box and a hammer.\", \"md\", \"muted\")], 2)\nsteps = [{title: \"Lay out the parts\", text: \"Two sides, the top, one shelf and the bottom. Tap the 12 wooden dowels into the holes on the sides.\"}, {title: \"Fix the boards to one side\", text: \"Push the top, shelf and bottom onto one side's dowels, then turn each cam lock clockwise until it pulls tight.\"}, {title: \"Add the other side\", text: \"Fit the second side onto the free dowels and tighten its cam locks the same way.\"}, {title: \"Nail on the back\", text: \"Lay it face down, check the corners are square, then nail the back panel about every 10 cm.\"}]\ns0 = Svg([Rect(16, 20, 22, 120, \"surface\", \"ink\", 2), Rect(48, 20, 22, 120, \"surface\", \"ink\", 2), Rect(100, 28, 120, 16, \"surface\", \"ink\", 2), Rect(100, 68, 120, 16, \"surface\", \"ink\", 2), Rect(100, 108, 120, 16, \"surface\", \"ink\", 2), Circle(27, 36, 3, \"chart1\"), Circle(27, 80, 3, \"chart1\"), Circle(27, 124, 3, \"chart1\"), SvgText(\"Sides\", 43, 154, 11, \"muted\", \"middle\"), SvgText(\"Top\", 160, 22, 11, \"muted\", \"middle\"), SvgText(\"Shelf\", 160, 62, 11, \"muted\", \"middle\"), SvgText(\"Bottom\", 160, 102, 11, \"muted\", \"middle\")], \"0 0 240 160\", \"The parts: two sides, a top, a shelf and a bottom\")\ns1 = Svg([Rect(40, 16, 18, 128, \"surface\", \"ink\", 2), Rect(58, 16, 130, 14, \"surface\", \"ink\", 2), Rect(58, 72, 130, 14, \"surface\", \"ink\", 2), Rect(58, 130, 130, 14, \"surface\", \"ink\", 2), Circle(68, 23, 4, \"info\"), Circle(68, 79, 4, \"info\"), Circle(68, 137, 4, \"info\"), Line(212, 79, 196, 79, \"info\", 2), Polygon(\"192,79 200,74 200,84\", \"info\"), SvgText(\"Cam lock\", 74, 104, 11, \"info\")], \"0 0 240 160\", \"Cam locks join the top, shelf and bottom to one side\")\ns2 = Svg([Rect(40, 16, 18, 128, \"surface\", \"ink\", 2), Rect(58, 16, 130, 14, \"surface\", \"ink\", 2), Rect(58, 72, 130, 14, \"surface\", \"ink\", 2), Rect(58, 130, 130, 14, \"surface\", \"ink\", 2), Rect(196, 16, 18, 128, \"surface\", \"info\", 2), Line(232, 80, 220, 80, \"info\", 2), Polygon(\"216,80 224,75 224,85\", \"info\")], \"0 0 240 160\", \"The second side slides onto the panels\")\ns3 = Svg([Rect(40, 16, 160, 128, \"#EFE9DF\", \"ink\", 2), Rect(40, 16, 160, 14, \"surface\", \"ink\", 2), Rect(40, 72, 160, 14, \"surface\", \"ink\", 2), Rect(40, 130, 160, 14, \"surface\", \"ink\", 2), Circle(48, 50, 2.5, \"ink\"), Circle(192, 50, 2.5, \"ink\"), Circle(48, 108, 2.5, \"ink\"), Circle(192, 108, 2.5, \"ink\"), SvgText(\"Back panel\", 120, 56, 11, \"muted\", \"middle\")], \"0 0 240 160\", \"The back panel nailed to the frame\")\ndrawings = [s0, s1, s2, s3]\nviewer = Card([Row([Badge(\"Step \" + ($step + 1) + \" of 4\", \"info\"), Spacer(), Caption(@Format(@Percent($step + 1, 4), \"percent\") + \" done\")], 2), Box([drawings[$step]], null, null, 3, \"surface\", \"lg\"), Title(steps[$step].title, \"md\"), Text(steps[$step].text, \"sm\"), Row([Button(\"Back\", @Set($step, @Clamp($step - 1, 0, 3)), \"outline\", null, null, \"arrow-left\", $step == 0), Spacer(), Button(\"Next step\", @Set($step, @Clamp($step + 1, 0, 3)), \"solid\", null, null, \"arrow-right\", $step == 3)], 2)], null, null, 4)\nstrip = Grid(@Each(@Range(0, 4), \"i\", Pressable([drawings[i], Caption((i + 1) + \". \" + steps[i].title)], @Set($step, i), i == $step, 2)), 4, 110, 2)"
+      "Example 3: Step-by-step instructions with a drawing for each step, driven by $step:\n\nroot = Col([head, viewer, strip])\n$step = 0\nhead = Col([Title(\"Build a small bookcase\", \"xl\"), Text(\"Four steps and about 30 minutes. You need the Allen key from the box and a hammer.\", \"md\", \"muted\")], 2)\nsteps = [{title: \"Lay out the parts\", text: \"Two sides, the top, one shelf and the bottom. Tap the 12 wooden dowels into the holes on the sides.\"}, {title: \"Fix the boards to one side\", text: \"Push the top, shelf and bottom onto one side's dowels, then turn each cam lock clockwise until it pulls tight.\"}, {title: \"Add the other side\", text: \"Fit the second side onto the free dowels and tighten its cam locks the same way.\"}, {title: \"Nail on the back\", text: \"Lay it face down, check the corners are square, then nail the back panel about every 10 cm.\"}]\ns0 = Svg([Rect(16, 20, 22, 120, \"surface\", \"ink\", 2), Rect(48, 20, 22, 120, \"surface\", \"ink\", 2), Rect(100, 28, 120, 16, \"surface\", \"ink\", 2), Rect(100, 68, 120, 16, \"surface\", \"ink\", 2), Rect(100, 108, 120, 16, \"surface\", \"ink\", 2), Circle(27, 36, 3, \"chart1\"), Circle(27, 80, 3, \"chart1\"), Circle(27, 124, 3, \"chart1\"), SvgText(\"Sides\", 43, 154, 11, \"muted\", \"middle\"), SvgText(\"Top\", 160, 22, 11, \"muted\", \"middle\"), SvgText(\"Shelf\", 160, 62, 11, \"muted\", \"middle\"), SvgText(\"Bottom\", 160, 102, 11, \"muted\", \"middle\")], \"0 0 240 160\", \"The parts: two sides, a top, a shelf and a bottom\")\ns1 = Svg([Rect(40, 16, 18, 128, \"surface\", \"ink\", 2), Rect(58, 16, 130, 14, \"surface\", \"ink\", 2), Rect(58, 72, 130, 14, \"surface\", \"ink\", 2), Rect(58, 130, 130, 14, \"surface\", \"ink\", 2), Circle(68, 23, 4, \"chart1\"), Circle(68, 79, 4, \"chart1\"), Circle(68, 137, 4, \"chart1\"), Line(212, 79, 196, 79, \"chart1\", 2), Polygon(\"192,79 200,74 200,84\", \"chart1\"), SvgText(\"Cam lock\", 74, 104, 11, \"chart1\")], \"0 0 240 160\", \"Cam locks join the top, shelf and bottom to one side\")\ns2 = Svg([Rect(40, 16, 18, 128, \"surface\", \"ink\", 2), Rect(58, 16, 130, 14, \"surface\", \"ink\", 2), Rect(58, 72, 130, 14, \"surface\", \"ink\", 2), Rect(58, 130, 130, 14, \"surface\", \"ink\", 2), Rect(196, 16, 18, 128, \"surface\", \"chart1\", 2), Line(232, 80, 220, 80, \"chart1\", 2), Polygon(\"216,80 224,75 224,85\", \"chart1\")], \"0 0 240 160\", \"The second side slides onto the panels\")\ns3 = Svg([Rect(40, 16, 160, 128, \"#EFE9DF\", \"ink\", 2), Rect(40, 16, 160, 14, \"surface\", \"ink\", 2), Rect(40, 72, 160, 14, \"surface\", \"ink\", 2), Rect(40, 130, 160, 14, \"surface\", \"ink\", 2), Circle(48, 50, 2.5, \"ink\"), Circle(192, 50, 2.5, \"ink\"), Circle(48, 108, 2.5, \"ink\"), Circle(192, 108, 2.5, \"ink\"), SvgText(\"Back panel\", 120, 56, 11, \"muted\", \"middle\")], \"0 0 240 160\", \"The back panel nailed to the frame\")\ndrawings = [s0, s1, s2, s3]\nviewer = Card([Row([Badge(\"Step \" + ($step + 1) + \" of 4\", \"info\"), Spacer(), Caption(@Format(@Percent($step + 1, 4), \"percent\") + \" done\")], 2), Box([drawings[$step]], null, null, 3, \"surface\", \"lg\"), Title(steps[$step].title, \"md\"), Text(steps[$step].text, \"sm\"), Row([Button(\"Back\", @Set($step, @Clamp($step - 1, 0, 3)), \"outline\", null, null, \"arrow-left\", $step == 0), Spacer(), Button(\"Next step\", @Set($step, @Clamp($step + 1, 0, 3)), \"solid\", null, null, \"arrow-right\", $step == 3)], 2)], null, null, 4)\nstrip = Grid(@Each(@Range(0, 4), \"i\", Pressable([drawings[i], Caption((i + 1) + \". \" + steps[i].title)], @Set($step, i), i == $step, 2)), 4, 110, 2)"
     ]
   }
 }
