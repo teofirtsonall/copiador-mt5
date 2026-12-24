@@ -282,10 +282,30 @@ fn a_failed_conversion_changes_nothing() {
     let path = office.dir.path().join("registro.sqlite");
     let before = trades(&path);
     office.db().execute_batch("CREATE TABLE clock (x)").unwrap(); // la última que se crea
-    assert!(office.start(&[A, B]).is_err());
+    let error = office.start(&[A, B]).err().expect("falla").to_string();
+    // Qué se hacía, por qué no se pudo, que nada se ha perdido y dónde está la copia.
+    let backup = office.dir.path().join("registro-v2.sqlite");
+    for part in ["convertir el registro de la versión 2 a la 3", "clock already exists", "sigue intacto", path.to_str().unwrap(), backup.to_str().unwrap()] {
+        assert!(error.contains(part), "falta «{part}» en: {error}");
+    }
+    assert_eq!(trades(&backup), before);
     assert_eq!(trades(&path), before);
     let tables = "SELECT count(*) FROM sqlite_master WHERE name IN ('result', 'notice')";
     assert_eq!(office.db().query_row(tables, (), |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
+fn without_a_backup_nothing_is_converted_and_it_says_so() {
+    let mut office = version_2();
+    let path = office.dir.path().join("registro.sqlite");
+    let before = trades(&path);
+    std::fs::create_dir(office.dir.path().join("registro-v2.sqlite.nuevo")).unwrap(); // no se puede escribir ahí
+    let error = office.start(&[A, B]).err().expect("falla").to_string();
+    for part in ["copiar el registro antes de convertirlo de la versión 2 a la 3", "sigue intacto", path.to_str().unwrap(), "registro-v2.sqlite"] {
+        assert!(error.contains(part), "falta «{part}» en: {error}");
+    }
+    assert_eq!(trades(&path), before);
+    assert!(!office.dir.path().join("registro-v2.sqlite").exists());
 }
 
 #[test]

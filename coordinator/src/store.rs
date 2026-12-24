@@ -98,13 +98,10 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         let version = db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
-        if (1..SCHEMA_VERSION).contains(&version) {
-            back_up(&db, path, version).map_err(|e| format!("no se pudo copiar el registro antes de convertirlo: {e}"))?;
-        }
         match version {
             0 => db.execute_batch(&format!("BEGIN; {SCHEMA} {PANEL_SCHEMA} COMMIT;"))?,
-            1 => db.execute_batch(&format!("BEGIN; {} {SCHEMA} {} {PANEL_SCHEMA} COMMIT;", FROM_V1[0], FROM_V1[1]))?,
-            2 => db.execute_batch(&format!("BEGIN; {PANEL_SCHEMA} COMMIT;"))?,
+            1 => convert(&db, path, version, &format!("{} {SCHEMA} {} {PANEL_SCHEMA}", FROM_V1[0], FROM_V1[1]))?,
+            2 => convert(&db, path, version, PANEL_SCHEMA)?,
             SCHEMA_VERSION => {}
             other => return Err(format!("el registro es de otra versión del programa ({other})").into()),
         }
@@ -255,19 +252,35 @@ fn name<T: Serialize>(value: &T) -> Result<String> {
     Ok(serde_json::from_value(serde_json::to_value(value)?)?)
 }
 
-/// Deja `registro-v2.sqlite` junto al registro, si no existe. Solo recibe ese nombre
-/// cuando está completa y en disco: a medias, impediría hacer otra.
-fn back_up(db: &Connection, path: &Path, version: i64) -> Result<()> {
+/// Pasa el registro a la versión actual: entero, o nada. Antes guarda una copia.
+fn convert(db: &Connection, path: &Path, version: i64, changes: &str) -> Result<()> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     let backup = path.with_file_name(format!("{stem}-v{version}.sqlite"));
+    let intact = format!("El registro sigue intacto en {}", path.display());
+    let steps = format!("de la versión {version} a la {SCHEMA_VERSION}");
+    back_up(db, &backup).map_err(|e| {
+        format!("no se pudo copiar el registro antes de convertirlo {steps}: {e}. {intact}. La copia iba a ser {}", backup.display())
+    })?;
+    db.execute_batch(&format!("BEGIN; {changes} COMMIT;")).map_err(|e| {
+        let why = match e {
+            rusqlite::Error::SqlInputError { msg, .. } => msg, // sin las instrucciones enteras
+            other => other.to_string(),
+        };
+        format!("no se pudo convertir el registro {steps}: {why}. {intact}, y hay una copia en {}", backup.display()).into()
+    })
+}
+
+/// Deja `registro-v2.sqlite` junto al registro, si no existe. Solo recibe ese nombre
+/// cuando está completa y en disco: a medias, impediría hacer otra.
+fn back_up(db: &Connection, backup: &Path) -> Result<()> {
     if backup.try_exists()? {
         return Ok(());
     }
-    let unfinished = path.with_file_name(format!("{stem}-v{version}.sqlite.nuevo"));
+    let unfinished = backup.with_extension("sqlite.nuevo");
     if unfinished.try_exists()? {
         std::fs::remove_file(&unfinished)?;
     }
     db.execute("VACUUM INTO ?1", [unfinished.to_str().ok_or("la ruta no es texto válido")?])?;
     std::fs::OpenOptions::new().write(true).open(&unfinished)?.sync_all()?;
-    Ok(std::fs::rename(&unfinished, &backup)?)
+    Ok(std::fs::rename(&unfinished, backup)?)
 }

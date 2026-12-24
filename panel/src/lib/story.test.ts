@@ -83,9 +83,13 @@ test("cada línea dice solo lo que pasó en su cuenta", () => {
 
 test("lo que no se sabe de una copia no se da por hecho", () => {
   const op: OperationView = closed();
-  op.sides[1].status = "unconfirmed";
+  Object.assign(op.sides[1], { status: "unconfirmed", position: null });
   op.sides[2].status = "earlier";
-  expect(steps(op, name, NOW).slice(1, 3).map((s) => s.text)).toEqual(["Sin confirmar en Ana", "Abierta en Luis"]);
+  const opened = () => steps(op, name, NOW).slice(1, 3).map((s) => s.text);
+  expect(opened()).toEqual(["Sin confirmar en Ana", "Abierta en Luis"]);
+  // Con su posición conocida se abrió seguro: la duda es si sigue abierta.
+  op.sides[1].position = "7";
+  expect(opened()).toEqual(["Abierta en Ana", "Abierta en Luis"]);
 });
 
 test("hasta tres cuentas, un color para cada una; con más, las seguidoras juntas", () => {

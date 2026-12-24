@@ -15,9 +15,10 @@ type Props = {
 export const operationName = (op: Pick<OperationView, "side" | "symbol">) => `${op.side === "buy" ? "Compra" : "Venta"} de ${op.symbol}`;
 
 const STATUS = { open: "Abierta", unconfirmed: "Sin confirmar", no_data: "Sin dato", earlier: "Cerrada antes", other_day: "Otro día" };
-const MANY = { ...STATUS, open: "Abiertas", earlier: "Cerradas antes" };
+const ONE = { ...STATUS, other_day: "en otro día" };
+const MANY = { ...ONE, open: "Abiertas", earlier: "Cerradas antes" };
 const KINDS = Object.keys(STATUS) as (keyof typeof STATUS)[];
-const counted = ({ kind, count }: { kind: keyof typeof STATUS; count: number }) => `${count} ${(count > 1 ? MANY : STATUS)[kind].toLowerCase()}`;
+const counted = ({ kind, count }: { kind: keyof typeof STATUS; count: number }) => `${count} ${(count > 1 ? MANY : ONE)[kind].toLowerCase()}`;
 
 /** Lo de una cuenta, o la suma de varias y cuántas faltan en ella. */
 export function Result({ cells, now }: { cells: Cell[]; now: Date }) {
@@ -42,15 +43,18 @@ function copied(op: OperationView): { text: string; warn: boolean } {
   if (op.kind === "foreign") return { text: "Abierta a mano", warn: false };
   const copies = op.sides.filter((s) => s.account !== op.account);
   const done = copies.filter((s) => s.status !== "not_copied");
+  const doubt = copies.filter((s) => s.status === "unconfirmed" || (s.status === "open" && s.position === null)).length;
   if (!copies.length) return { text: "–", warn: false };
   if (!done.length) return { text: "No copiada", warn: true };
+  if (doubt) return { text: doubt < copies.length ? `${doubt} sin confirmar` : "Sin confirmar", warn: true };
   if (done.length === copies.length && op.sides.every((s) => s.status === "open")) return { text: "Abierta", warn: false };
   return { text: `En ${done.length} de ${copies.length}`, warn: done.length < copies.length };
 }
 
 export function Table({ rows, now, groups, message, selected, onSelect }: Props) {
-  // Con importes de cinco cifras, las columnas se juntan para que quepan.
-  const long = rows.some(({ cells }) => Object.values(cells).some((c) => c.kind === "closed" && Math.abs(c.cents) >= 1_000_000));
+  // Con importes de cinco cifras o los estados más largos, las columnas se juntan para que quepan.
+  const wide = (c: Cell) => (c.kind === "closed" ? Math.abs(c.cents) >= 1_000_000 : c.kind === "earlier" || c.kind === "unconfirmed");
+  const long = rows.some(({ cells }) => Object.values(cells).some(wide));
   return (
     <section className={`box tb ${long ? "long" : ""}`} aria-label="Operaciones">
       {!rows.length ? <p className="none">{message}</p> : (

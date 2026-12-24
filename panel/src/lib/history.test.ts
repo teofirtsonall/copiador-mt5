@@ -235,6 +235,9 @@ test("al guardarse resultados se vuelve a preguntar", () => {
   const state = scene();
   expect(signature({ ...state, results: 1 })).not.toBe(signature(state));
   expect(signature({ ...state, at: 0, notices: [] })).toBe(signature(state));
+  // Una copia que se resuelve tarde: si no, se quedaría «Sin confirmar».
+  const doubtful = { ...state, copies: state.copies.map((c, i) => (i ? c : { ...c, status: "unconfirmed" as const })) };
+  expect(signature(doubtful)).not.toBe(signature(state));
 });
 
 test("Late y Settling dicen todo lo que abarcan en core/src/opening.rs", () => {

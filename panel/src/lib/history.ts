@@ -195,9 +195,9 @@ export function withState(ops: Operation[], state: PanelState, from: number, gon
   return list.sort((a, b) => b.opened_at - a.opened_at);
 }
 
-/** Cambia cuando se abre o se cierra algo en una cuenta, o se guardan resultados: hay que volver a preguntar. */
+/** Cambia cuando se abre o se cierra algo en una cuenta, cambia una copia o se guardan resultados: hay que volver a preguntar. */
 export const signature = (state: PanelState): string =>
-  JSON.stringify([state.results, state.accounts.map((a) => [a.account, a.positions.map((p) => p.id)]), state.copies.map((c) => [c.master, c.account, c.position])]);
+  JSON.stringify([state.results, state.accounts.map((a) => [a.account, a.positions.map((p) => p.id)]), state.copies.map((c) => [c.master, c.account, c.position, c.status])]);
 
 // --- Motivos ---
 

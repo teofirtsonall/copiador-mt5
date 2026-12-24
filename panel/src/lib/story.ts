@@ -42,7 +42,7 @@ export function steps(op: OperationView, name: (account: string) => string, now:
   if (copies.length || op.kind === "foreign") list.push({ when: hour(op.opened_at), text: `Se abre en ${place}` });
   for (const { account, status, delay_ms, position } of copies) {
     const when = delay_ms === null ? "–" : `+${(delay_ms / 1000).toFixed(2).replace(".", ",")} s`;
-    list.push({ when, text: status === "unconfirmed" || (status === "open" && position === null) ? `Sin confirmar en ${name(account)}` : `Abierta en ${name(account)}` });
+    list.push({ when, text: position === null && (status === "unconfirmed" || status === "open") ? `Sin confirmar en ${name(account)}` : `Abierta en ${name(account)}` });
   }
   // Las que se cerraron detrás de la maestra, en el mismo minuto, van en su misma línea.
   const end = first?.closed_at ?? null;

@@ -28,8 +28,14 @@ export function Detail({ state, gone, operation: op, now }: Props) {
   const why = reasons(op, name);
   const copied = op.kind === "master" && op.sides.some((s) => s.account !== op.account && s.status !== "not_copied");
   const lost = op.sides.filter((s) => s.status === "no_data");
-  const names = (coming: boolean) => lost.filter((s) => awaited(op, s, state, gone) === coming).map((s) => name(s.account));
-  const [coming, without] = [names(true), names(false)];
+  // A una cuenta caída o sin recuperar aún no se le ha preguntado: no se puede decir que MT5 no lo tenga.
+  const where = (side: SideView) => {
+    const account = state.accounts.find((a) => a.account === side.account);
+    if (account && !account.up) return "later";
+    return awaited(op, side, state, gone) || account?.recovered === false ? "coming" : "lost";
+  };
+  const names = (place: ReturnType<typeof where>) => lost.filter((s) => where(s) === place).map((s) => name(s.account));
+  const [coming, later, without] = [names("coming"), names("later"), names("lost")];
   const timeline = <ul className="line">{story.map(({ when, text }, i) => <li key={i}><span>{when}</span><span>{text}</span></li>)}</ul>;
   return (
     <div className="tk">
@@ -50,6 +56,7 @@ export function Detail({ state, gone, operation: op, now }: Props) {
         {source?.close_price != null && <Row name="Salida"><b>{price(source.close_price, digits)}</b></Row>}
       </div>
       {coming.length > 0 && <p className="mu">Esperando el resultado de {listed(coming)}.</p>}
+      {later.length > 0 && <p className="mu">Falta el resultado de {listed(later)}. Se pedirá a MT5 cuando se {later.length > 1 ? "conecten" : "conecte"}.</p>}
       {without.length > 0 && <p className="mu">Falta el resultado de {listed(without)} en el historial de MT5. No suma.</p>}
       {copied && <><h3>Cómo se copió</h3>{timeline}</>}
       {op.kind === "foreign" && <><h3>Abierta a mano</h3><p>No la abrió el copiador, y no la toca.</p>{timeline}</>}

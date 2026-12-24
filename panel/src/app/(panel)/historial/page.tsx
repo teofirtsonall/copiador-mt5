@@ -16,11 +16,12 @@ import type { PanelState } from "@/lib/types";
 
 const LABEL: Record<Period, string> = { today: "Hoy", "5d": "Últimos 5 días", "30d": "Últimos 30 días" };
 
-/** Que no hay ninguna, hasta donde se ha mirado. */
+/** Que no hay ninguna, hasta donde se ha mirado. De MT5 solo se recuperan 30 días: de antes, lo que vio el copiador. */
 function none(period: Period, covered: number): string {
   if (period === "today") return "Hoy no hay operaciones.";
   if (period === "30d") return "No hay operaciones en los últimos 30 días.";
-  return covered >= YEAR ? "No hay operaciones en el último año." : `No hay operaciones en los últimos ${covered} días. Más atrás no se ha podido mirar.`;
+  if (covered >= YEAR) return "El copiador no tiene operaciones guardadas del último año.";
+  return `El copiador no tiene operaciones guardadas de los últimos ${covered} días. Más atrás no se ha podido mirar.`;
 }
 
 /** Lo que aún puede faltar por no haberse recuperado. */

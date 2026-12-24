@@ -233,11 +233,25 @@ test("sin dato", async ({ page, office }) => {
   await expect(page.locator(".tip")).toHaveText("Mié 23Maestra+7,00Seguidora 1Sin datoSeguidora 2+3,00");
   await expect(detail(page)).toContainText("Falta el resultado de Seguidora 1 en el historial de MT5. No suma.");
   await photo(page, "sin-dato", false);
+  // A una cuenta caída o sin recuperar aún no se le ha preguntado: no se dice que MT5 no lo tenga.
+  const waiting = (change: object) => office.fake.stored({ accounts: scene().accounts.map((a, i) => (i === 1 ? { ...a, ...change } : a)) });
+  waiting({ up: false });
+  await expect(detail(page)).toContainText("Falta el resultado de Seguidora 1. Se pedirá a MT5 cuando se conecte.");
+  await expect(detail(page)).not.toContainText("en el historial de MT5");
+  await photo(page, "resultado-de-una-desconectada");
+  waiting({ recovered: false });
+  await expect(detail(page)).toContainText("Esperando el resultado de Seguidora 1.");
+  await expect(detail(page)).not.toContainText("en el historial de MT5");
+  waiting({});
+  await expect(detail(page)).toContainText("en el historial de MT5. No suma.");
   await summary(page, "Seguidora 1").click();
   await expect(page.locator(".sum")).toHaveText("Últimos 5 días, Seguidora 1Sin dato");
   // Es de ayer: ya no va a llegar, y no se insiste.
   await page.waitForTimeout(2500);
-  expect(office.asked).toHaveLength(3); // 30, 90 y 365 días
+  expect(office.asked.slice(0, 3)).toEqual([30, 90, 365]);
+  const asked = office.asked.length;
+  await page.waitForTimeout(2500);
+  expect(office.asked).toHaveLength(asked);
   // Con otra que sí se sabe, la suma y lo que falta.
   office.history = [op, operation({ position: "2", opened_at: at(23, 8), closed_at: at(23, 9), profits: [1, 2, 1] })];
   office.fake.stored();
@@ -260,7 +274,7 @@ test("sin operaciones en el periodo", async ({ page, office }) => {
   // Ni con un año entero.
   office.history = [];
   await page.reload();
-  await expect(table(page)).toHaveText("No hay operaciones en el último año.");
+  await expect(table(page)).toHaveText("El copiador no tiene operaciones guardadas del último año.");
   expect(office.asked.slice(-3)).toEqual([30, 90, 365]);
 });
 
@@ -356,7 +370,7 @@ test("solo se dice que no hay hasta donde se ha mirado", async ({ page, office, 
       ? { type: "reply", id: request.id, ok: false, error: "No se pudo leer el historial", data: null } : usual(request, panel);
   await page.goto("/historial");
   await expect(alert(page)).toContainText("No se ha podido consultar el historial");
-  const known = "No hay operaciones en los últimos 30 días. Más atrás no se ha podido mirar.";
+  const known = "El copiador no tiene operaciones guardadas de los últimos 30 días. Más atrás no se ha podido mirar.";
   await expect(table(page)).toHaveText(known);
   await photo(page, "solo-30-dias");
   await office.fake.stop();
@@ -405,8 +419,11 @@ test("copias que cerraron antes del periodo, y una que no se sabe si sigue abier
   office.history = HISTORY; // de esa no trae nada
   await open(page);
   await expect(row(page, "Jue 1 oct, 10:00")).toContainText("AbiertaCerrada antesSin confirmar");
+  await expect(row(page, "Jue 1 oct, 10:00").locator("td").nth(2)).toHaveText("1 sin confirmar");
+  await expect(row(page, "Jue 1 oct, 10:00").locator("td").nth(2)).toHaveClass("wa");
+  await fits(page);
   await row(page, "Jue 1 oct, 10:00").click();
-  await expect(detail(page)).toHaveText(/Seguidora 1–Cerrada antesSeguidora 2–Sin confirmar.*Abierta en Seguidora 1.*Sin confirmar en Seguidora 2/);
+  await expect(detail(page)).toHaveText(/Seguidora 1–Cerrada antesSeguidora 2–Sin confirmar.*Abierta en Seguidora 1.*Abierta en Seguidora 2/);
   await expect(detail(page)).not.toContainText("Falta el resultado");
   // Y si el historial la da por abierta, igual.
   office.history = [OPEN[1], ...HISTORY];
@@ -421,7 +438,12 @@ test("copias que cerraron antes del periodo, y una que no se sabe si sigue abier
   await expect(row(page, "Hoy, 11:00")).toHaveClass("on");
   await expect(row(page, "Hoy, 11:00").getByRole("button")).toHaveAttribute("aria-pressed", "true");
   await expect(row(page, "Hoy, 11:00").locator("td").last()).toHaveText("Sin confirmar");
-  await expect(detail(page)).toContainText("Seguidora 20,01Sin confirmar");
+  await expect(row(page, "Hoy, 11:00").locator("td").nth(2)).toHaveText("1 sin confirmar");
+  await expect(detail(page)).toHaveText(/Seguidora 20,01Sin confirmar.*Sin confirmar en Seguidora 2/);
+  await photo(page, "sin-confirmar");
+  sent.sides[1].position = null;
+  office.fake.stored();
+  await expect(row(page, "Hoy, 11:00").locator("td").nth(2)).toHaveText("Sin confirmar");
 });
 
 test("una respuesta vieja nunca pisa a la nueva", async ({ page, office }) => {
@@ -527,8 +549,8 @@ test("10 seguidoras: dos barras por día, y cada cuenta en su detalle", async ({
     ? { ...op, sides: op.sides.map((s) => (s.account === "2005" ? { ...s, closed_at: at(24, 8) } : s)) } : op));
   office.fake.stored();
   await summary(page, "Todas las cuentas").click();
-  await expect(row(page, "Mié 23, 09:47").first().locator("td").last()).toHaveText("+15,10, 9 otro día");
-  await expect(row(page, "Mié 23, 09:47").last().locator("td").last()).toHaveText("+128,35, 1 otro día");
+  await expect(row(page, "Mié 23, 09:47").first().locator("td").last()).toHaveText("+15,10, 9 en otro día");
+  await expect(row(page, "Mié 23, 09:47").last().locator("td").last()).toHaveText("+128,35, 1 en otro día");
 });
 
 test("al pasar la medianoche, lo cerrado deja de ser de hoy y lo abierto sigue siéndolo", async ({ page, office }) => {
