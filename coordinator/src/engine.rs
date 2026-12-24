@@ -131,7 +131,7 @@ impl Engine {
         self.input(Input::Connected { account })?;
         let known = self.store.last_closed(account).and_then(|at| Ok((at, self.store.offset(account)?)));
         let (last_closed, offset) = known.unwrap_or_default(); // si no se puede leer, se pide todo
-        self.results.connected(account, last_closed, offset);
+        self.results.connected(account, last_closed, offset, unix_ms()?);
         Ok(())
     }
 

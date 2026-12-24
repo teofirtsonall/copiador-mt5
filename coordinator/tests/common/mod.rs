@@ -206,7 +206,7 @@ pub struct Inside {
     /// Como el EA, no contesta a `closed_since` recién conectado.
     ready_at: u64,
     /// Identificadores que faltan por mandar de la petición en curso.
-    asking: Option<Vec<u64>>,
+    pub asking: Option<Vec<u64>>,
     tracked: (Vec<Id>, Vec<Id>),
     next_id: u64,
     closed: bool,

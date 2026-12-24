@@ -43,6 +43,14 @@ fn restart<const N: usize>(office: &mut Office, terminals: [Terminal; N]) {
     office.start(&[A, B]).unwrap();
 }
 
+/// Las tres terminales, con la hora del bróker conocida y la recuperación inicial terminada.
+fn recovered(office: &Office) -> [Terminal; 3] {
+    let terminals = office.staffed();
+    let done = |t: &Terminal| t.with(|t| !t.requests.is_empty() && t.asking.is_none());
+    eventually("termina la recuperación", || count(office, "clock") == 3 && terminals.iter().all(done));
+    terminals
+}
+
 // --- De punta a punta ---
 
 #[test]
@@ -109,7 +117,7 @@ fn recovering_twice_adds_nothing() {
 #[test]
 fn a_missing_result_is_asked_again() {
     let office = Office::open();
-    let [master, _a, _b] = office.staffed();
+    let [master, _a, _b] = recovered(&office);
     master.with(|t| t.history_delay = 3_000);
     master.open(1, 0.001);
     eventually("se ve", || office.state(1) == "Discarded");
@@ -122,6 +130,27 @@ fn a_missing_result_is_asked_again() {
     assert!((2..=4).contains(&(asked - before)), "{asked}"); // cada 2 s, no en cada foto
     sleep(Duration::from_millis(600));
     assert_eq!(master.with(|t| t.requests.len()), asked); // ya no falta nada
+}
+
+#[test]
+fn what_was_opened_and_closed_during_a_broker_cut_is_recorded() {
+    let office = Office::open();
+    let [master, _a, _b] = recovered(&office);
+    let cut = |closings: &[(u64, i64)]| {
+        master.with(|t| t.invalid = true); // sin bróker, pero la conexión con el coordinador sigue
+        sleep(Duration::from_millis(200));
+        let closings = closings.iter().map(|(id, at)| (0, closing(*id, at - 1_000, *at)));
+        master.with(|t| t.closings.extend(closings));
+        master.with(|t| t.invalid = false);
+    };
+    let now = unix() + OFFSET;
+    cut(&[(7, now)]);
+    eventually("se guarda", || results(&office) == [(MASTER, 7, 1416)]);
+    let requests = master.with(|t| t.requests.len());
+    sleep(Duration::from_millis(1_000));
+    assert_eq!(master.with(|t| t.requests.len()), requests); // una vez basta
+    cut(&[(8, now + 1)]);
+    eventually("y en otro corte", || positions(&office, MASTER) == [7, 8]);
 }
 
 #[test]
@@ -149,7 +178,7 @@ fn an_interrupted_recovery_loses_nothing() {
 fn a_stopped_broker_clock_does_not_move_results_to_another_day() {
     // Con un desfase guardado, vale ese.
     let mut office = Office::open();
-    let terminals = office.staffed();
+    let terminals = recovered(&office);
     restart(&mut office, terminals);
     let friday = unix() + OFFSET - 2 * DAY;
     let stopped = |t: &mut Inside| {
@@ -319,7 +348,7 @@ impl Watched {
     /// Con el desfase ya guardado y la última cerrada en `START`.
     fn new() -> Watched {
         let mut results = Results::default();
-        results.connected(ACCOUNT, Some(START), Some(OFFSET));
+        results.connected(ACCOUNT, Some(START), Some(OFFSET), START);
         Watched(results)
     }
 
@@ -389,7 +418,7 @@ fn a_result_that_never_comes_is_asked_thirty_times_and_again_on_reconnection() {
     assert_eq!(asked, 30);
     // Se cerró mucho antes que la última conocida: la recuperación también la cubre.
     let later = START + 5 * DAY;
-    watched.0.connected(ACCOUNT, Some(later), None);
+    watched.0.connected(ACCOUNT, Some(later), None, START);
     assert!(watched.see(300_000, &[]).unwrap() <= START);
     watched.answer(&[], true);
     assert!(watched.see(303_000, &[]).is_some());
@@ -432,25 +461,103 @@ fn a_position_missing_for_a_moment_is_not_asked() {
     watched.answer(&[], true);
     assert_eq!(watched.see(6_000, &[1]), None); // MT5 aún estaba sincronizando
     assert_eq!(watched.see(9_000, &[1]), None);
-    assert_eq!(watched.snapshot(12_000, &[], false, 0), None); // una foto no válida no dice nada
-    assert_eq!(watched.see(15_000, &[1]), None);
 }
 
 #[test]
-fn only_a_running_clock_gives_the_offset() {
+fn after_a_cut_the_time_without_photos_is_recovered() {
+    let mut watched = Watched::recovered(&[1]);
+    assert_eq!(watched.see(9_000, &[1]), None);
+    assert_eq!(watched.snapshot(12_000, &[], false, 0), None); // una foto no válida no dice nada
+    let last_seen = START + 9_000 - 2 * HOUR;
+    assert_eq!(watched.see(15_000, &[1]), Some(last_seen));
+    // Otro corte con la petición en curso: se espera a su respuesta y después se pide de nuevo.
+    assert_eq!(watched.snapshot(16_000, &[], false, 0), None);
+    assert_eq!(watched.see(20_000, &[1]), None);
+    watched.answer(&[], true);
+    assert_eq!(watched.see(21_000, &[1]), Some(START + 15_000 - 2 * HOUR));
+    watched.answer(&[], true);
+    // También si no llegó ninguna foto en mucho tiempo.
+    assert_eq!(watched.see(25_000, &[1]), None);
+    assert_eq!(watched.see(100_000, &[1]), Some(START + 25_000 - 2 * HOUR));
+    // Si se corta la conexión a medias, no se olvida, aunque el registro ya conozca otra posterior.
+    watched.0.connected(ACCOUNT, Some(START + 9 * DAY), None, START);
+    assert_eq!(watched.see(101_000, &[1]), Some(START + 25_000 - 2 * HOUR));
+}
+
+#[test]
+fn a_recovery_that_keeps_failing_is_spaced_out() {
+    let mut watched = Watched::new();
+    let mut asked = vec![];
+    for at in (0..200_000).step_by(1_000) {
+        if watched.see(at, &[]).is_some() {
+            asked.push(at);
+            assert!(watched.0.received(ACCOUNT, vec![], true).is_some()); // no se pudo guardar
+        }
+    }
+    assert_eq!(asked, [0, 2_000, 4_000, 64_000, 124_000, 184_000]);
+    assert!(watched.see(244_000, &[1]).is_some());
+    watched.answer(&[], true); // por fin
+    assert_eq!(watched.see(245_000, &[1]), None);
+    let first = watched.see(246_000, &[]); // vuelve al ritmo normal
+    watched.answer(&[], true);
+    assert_eq!((first.is_some(), watched.see(248_000, &[]).is_some()), (true, true));
+}
+
+/// Fotos con cada hora del bróker y del PC, contadas desde `START`.
+fn feed(watched: &mut Watched, photos: impl IntoIterator<Item = (u64, i64)>) -> Option<i64> {
+    for (at, server_time) in photos {
+        watched.snapshot(at, &[], true, START + server_time);
+    }
+    watched.0.offset(ACCOUNT)
+}
+
+/// Un precio por segundo entre esos segundos, con el bróker adelantado `offset`.
+fn ticking(seconds: std::ops::RangeInclusive<u64>, offset: i64) -> impl Iterator<Item = (u64, i64)> {
+    seconds.map(move |s| (s * 1_000, s as i64 * 1_000 + offset))
+}
+
+#[test]
+fn a_running_clock_gives_the_offset_after_ten_seconds() {
     let mut watched = Watched(Results::default());
-    let friday = START - 7 * HOUR; // cerrado hace siete horas: el desfase falso sería posible
-    watched.0.connected(ACCOUNT, None, None);
-    assert_eq!(watched.snapshot(0, &[], true, friday - HOUR), None);
-    // Al sincronizar, la hora salta hasta el último precio, que también es viejo.
-    assert_eq!(watched.snapshot(1_000, &[], true, friday), None);
-    assert_eq!(watched.snapshot(2_000, &[], true, friday), None);
-    // Tras un corte, avanzar un poco no dice cuándo fue.
-    assert_eq!(watched.snapshot(3_000, &[], false, friday), None);
-    assert_eq!(watched.snapshot(4_000, &[], true, friday + 1_000), None);
-    assert_eq!(watched.0.offset(ACCOUNT), None);
-    // Vuelven los precios.
-    assert_eq!(watched.snapshot(5_000, &[], true, START + 5_000 + OFFSET), None);
-    let since = watched.snapshot(6_000, &[], true, START + 6_000 + OFFSET);
-    assert_eq!((since, watched.0.offset(ACCOUNT)), (Some(START + 6_000 + OFFSET - 30 * DAY), Some(OFFSET)));
+    watched.0.connected(ACCOUNT, None, None, START);
+    assert_eq!(feed(&mut watched, ticking(0..=9, OFFSET)), None);
+    let since = watched.snapshot(10_000, &[], true, START + 10_000 + OFFSET);
+    assert_eq!((since, watched.0.offset(ACCOUNT)), (Some(START + OFFSET - 30 * DAY), Some(OFFSET)));
+
+    // Diez segundos no bastan con pocos precios, ni muchos precios en menos tiempo.
+    let mut watched = Watched(Results::default());
+    assert_eq!(feed(&mut watched, [0, 5, 10, 15, 20].map(|s| (s * 1_000, s as i64 * 1_000 + OFFSET))), None);
+    assert_eq!(feed(&mut watched, [(25_000, 25_000 + OFFSET)]), Some(OFFSET));
+    // Una foto no válida entre medias obliga a empezar.
+    let mut watched = Watched(Results::default());
+    feed(&mut watched, ticking(0..=6, OFFSET));
+    watched.snapshot(6_500, &[], false, 0);
+    assert_eq!(feed(&mut watched, ticking(7..=16, OFFSET)), None);
+    assert_eq!(feed(&mut watched, ticking(17..=17, OFFSET)), Some(OFFSET));
+}
+
+#[test]
+fn old_prices_do_not_replace_the_offset() {
+    let old = OFFSET - 7 * HOUR; // cerrado hace siete horas: el desfase falso sería posible, -5 h
+    // Dos precios viejos seguidos, y después nada.
+    let mut watched = Watched::new();
+    let stopped = (3..60).map(|s| (s * 1_000, old + 2_000));
+    assert_eq!(feed(&mut watched, [(0, old), (2_000, old + 2_000)].into_iter().chain(stopped)), Some(OFFSET));
+    // Muchos, durante más de diez segundos, más deprisa o más despacio que el reloj del PC.
+    for pace in [100, 500, 1_500, 30_000] {
+        let mut watched = Watched::new();
+        let photos = (0..60).map(|s| (s * 1_000, old + s as i64 * pace));
+        assert_eq!(feed(&mut watched, photos), Some(OFFSET), "{pace}");
+    }
+    // Sin ninguno guardado, se sigue esperando.
+    let mut watched = Watched(Results::default());
+    assert_eq!(feed(&mut watched, (0..60).map(|s| (s * 1_000, old + s as i64 * 500))), None);
+}
+
+#[test]
+fn a_real_change_of_offset_is_accepted() {
+    let mut watched = Watched::new();
+    assert_eq!(feed(&mut watched, ticking(0..=30, OFFSET)), Some(OFFSET));
+    assert_eq!(feed(&mut watched, ticking(31..=40, OFFSET + HOUR)), Some(OFFSET));
+    assert_eq!(feed(&mut watched, ticking(41..=41, OFFSET + HOUR)), Some(OFFSET + HOUR));
 }
