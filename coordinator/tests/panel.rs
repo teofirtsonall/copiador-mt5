@@ -215,9 +215,11 @@ fn a_read_only_panel_can_only_ask_for_history() {
         normal.send(line);
     }
     for (number, id) in ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"].into_iter().enumerate() {
-        let error = if id == "a2" { NOT_YET } else { "Esta conexión solo puede consultar" };
-        assert_eq!(reader.reply(id), (false, error.into()), "{id}");
-        let expected = if number == 0 { (true, String::new()) } else { (false, NOT_YET.into()) };
+        let accepted = (true, String::new());
+        let refused = |error: &str| (false, error.to_string());
+        let expected = if id == "a2" { accepted.clone() } else { refused("Esta conexión solo puede consultar") };
+        assert_eq!(reader.reply(id), expected, "{id}");
+        let expected = if number < 2 { accepted } else { refused(NOT_YET) };
         assert_eq!(normal.reply(id), expected, "{id}");
     }
     eventually("solo cuenta la normal", || master.with(|t| t.charts == [["GOLD"]]));

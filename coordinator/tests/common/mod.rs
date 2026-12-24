@@ -325,6 +325,11 @@ impl Inside {
         self.history.push(History { position: Id(id), magic: Id(magic), volume_in: volume, volume_out: 0.0 });
     }
 
+    /// Una posición que no es de la maestra ni del copiador.
+    pub fn open_by_hand(&mut self, id: u64) {
+        self.open(id, 0, WireSide::Buy, 0.02, 0.0, 0.0, self.broker + self.now as i64);
+    }
+
     pub fn reduce(&mut self, id: u64, remaining: f64) {
         if remaining == 0.0 {
             let closed_at = self.broker + self.now as i64;

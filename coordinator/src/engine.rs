@@ -34,6 +34,8 @@ pub enum Message {
     Panel(u64, PanelHello, PanelLink),
     Request(u64, Request),
     PanelClosed(u64),
+    /// Algo que decir en la consola.
+    Log(String),
     Command(String, Sender<String>),
 }
 
@@ -122,6 +124,7 @@ impl Engine {
                 }
                 Ok(Message::Request(id, request)) => self.panels.request(id, request),
                 Ok(Message::PanelClosed(id)) => self.panels.remove(id),
+                Ok(Message::Log(text)) => self.log(&text)?,
                 Ok(Message::Command(text, reply)) => {
                     let answer = self.command(&text)?;
                     let stop = answer.is_none();

@@ -15,7 +15,8 @@ use serde_json::Value;
 use crate::Result;
 use crate::config::Settings;
 use crate::engine::{Engine, Message};
-use crate::panel::{self, FromPanel, PanelHello, PanelLink, ToPanel};
+use crate::history::{Archive, Queries};
+use crate::panel::{self, FromPanel, PanelAction, PanelHello, PanelLink, Request, reply};
 use crate::protocol::{FromTerminal, ToTerminal, line};
 
 /// Contador de Windows en milisegundos: el mismo que lee el EA.
@@ -67,13 +68,14 @@ impl Coordinator {
     ) -> Result<Coordinator> {
         // En su propio hilo: una consola bloqueada no puede detener las copias.
         let (lines, printer) = channel();
+        let visitors = Visitors { key: settings.key.clone(), archive: Arc::new(Archive::new(db.into(), &settings)) };
         let engine = Engine::new(settings, db, clock, lines)?;
         let printer = thread::spawn(move || printer.into_iter().for_each(print));
         let address = listener.local_addr()?;
         let (tx, rx) = channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let (accept_tx, accept_stopped) = (tx.clone(), stopped.clone());
-        thread::spawn(move || accept(listener, accept_tx, &accept_stopped));
+        thread::spawn(move || accept(listener, accept_tx, &accept_stopped, Arc::new(visitors)));
         let engine = thread::spawn(move || run(engine, rx, &stopped, address));
         Ok(Coordinator { console: Console(tx), engine, printer })
     }
@@ -106,22 +108,28 @@ fn run(engine: Engine, rx: Receiver<Message>, stopped: &AtomicBool, address: Soc
     result
 }
 
-fn accept(listener: TcpListener, tx: Sender<Message>, stopped: &AtomicBool) {
+/// Lo que hace falta para atender el historial de los paneles sin el motor.
+struct Visitors {
+    key: String,
+    archive: Arc<Archive>,
+}
+
+fn accept(listener: TcpListener, tx: Sender<Message>, stopped: &AtomicBool, visitors: Arc<Visitors>) {
     for (id, stream) in (0..).zip(listener.incoming()) {
         if stopped.load(Ordering::SeqCst) {
             return;
         }
         match stream {
             Ok(stream) => {
-                let tx = tx.clone();
-                thread::spawn(move || read(id, stream, &tx));
+                let (tx, visitors) = (tx.clone(), visitors.clone());
+                thread::spawn(move || read(id, stream, &tx, &visitors));
             }
             Err(_) => thread::sleep(Duration::from_millis(100)), // no gira en vacío si falla sin parar
         }
     }
 }
 
-fn read(id: u64, stream: TcpStream, tx: &Sender<Message>) {
+fn read(id: u64, stream: TcpStream, tx: &Sender<Message>, visitors: &Visitors) {
     let link = match Link::new(&stream) {
         Ok(link) => link,
         Err(_) => return,
@@ -134,7 +142,7 @@ fn read(id: u64, stream: TcpStream, tx: &Sender<Message>) {
         match serde_json::from_value(first) {
             Ok(FromPanel::Panel(hello)) => {
                 drop(link); // tiene la suya
-                return read_panel(id, reader, hello, tx);
+                return read_panel(id, reader, hello, tx, visitors);
             }
             _ => None,
         }
@@ -156,18 +164,26 @@ fn read(id: u64, stream: TcpStream, tx: &Sender<Message>) {
     let _ = tx.send(Message::Closed(id));
 }
 
-fn read_panel(id: u64, mut reader: BufReader<TcpStream>, hello: PanelHello, tx: &Sender<Message>) {
+fn read_panel(id: u64, mut reader: BufReader<TcpStream>, hello: PanelHello, tx: &Sender<Message>, visitors: &Visitors) {
     let Ok(link) = PanelLink::new(reader.get_ref()) else { return };
+    // La clave se mira ya: el motor, que es quien lo rechaza, puede tardar.
+    let queries = hello.check(&visitors.key).is_ok().then(|| {
+        let tx = tx.clone();
+        Queries::start(visitors.archive.clone(), link.clone(), move |text| _ = tx.send(Message::Log(text)))
+    });
     let mut alive = tx.send(Message::Panel(id, hello, link.clone())).is_ok();
     while alive && let Some(Ok(line)) = next_line(&mut reader, MAX_PANEL_LINE) {
         if link.is_closing() {
             break;
         }
         match panel::request(&line) {
-            Ok(request) => alive = tx.send(Message::Request(id, request)).is_ok(),
-            Err(id) => {
-                link.push(&ToPanel::Reply { id, ok: false, error: Some(panel::NOT_UNDERSTOOD.into()), data: None });
+            Ok(Request { id, action: PanelAction::History { from, to } }) => {
+                if let Some(Err(error)) = queries.as_ref().map(|q| q.ask(&id, from, to)) {
+                    link.push(&reply(id, Some(error)));
+                }
             }
+            Ok(request) => alive = tx.send(Message::Request(id, request)).is_ok(),
+            Err(id) => link.push(&reply(id, Some(panel::NOT_UNDERSTOOD))),
         }
         thread::sleep(REQUEST_PAUSE);
     }

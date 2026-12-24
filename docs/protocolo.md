@@ -1,6 +1,6 @@
 # Protocolo del coordinador con el EA y con el panel
 
-TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los ejemplos de `protocol/` son el contrato: las pruebas de Rust los leen, y el EA y el panel deben leer los mismos. Hasta «Panel», todo es entre el EA y el coordinador.
+TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB, salvo la respuesta de `history`), en UTF-8. Los ejemplos de `protocol/` son el contrato: las pruebas de Rust los leen, y el EA y el panel deben leer los mismos. Hasta «Panel», todo es entre el EA y el coordinador.
 
 - Los identificadores de cuenta, posición y `magic` viajan como texto.
 - `taken_at`, `expires_at` y `at` son `GetTickCount64`. `server_time`, `opened_at` y `since` son milisegundos de la hora del bróker.
@@ -79,13 +79,13 @@ La aplicación del panel se conecta al mismo puerto. Se distingue por el `type` 
 | `panel` | Lo primero: versión, clave local y `read_only`. Si no vale, la respuesta es `refused` y se cierra |
 | `request` | Pide una `action`, con un `id` de hasta 100 letras que se repite en la respuesta |
 
-Con `read_only: true` solo se admite `history`. De momento funciona `chart`, con 8 símbolos como máximo y sin caracteres de control: sustituye a la lista anterior de esa conexión. Las demás acciones contestan «Aún no disponible».
+Con `read_only: true` solo se admite `history`. De momento funcionan `history` y `chart`, con 8 símbolos como máximo y sin caracteres de control: sustituye a la lista anterior de esa conexión. Las demás acciones contestan «Aún no disponible».
 
 | Al panel | Cuándo |
 |---|---|
 | `state` | Al conectar y cuando algo cambia, como mucho cada 250 ms |
 | `candles` | Tras `chart`: todas las que haya, hasta 120, con `reset: true`, y después las nuevas |
-| `reply` | Una vez por petición: si se acepta. Si no se entiende, `ok` es falso y la conexión sigue; sin un `id` legible, va vacío |
+| `reply` | Una vez por petición: si se acepta, y en `history`, los datos. Si no se entiende, `ok` es falso y la conexión sigue; sin un `id` legible, va vacío |
 | `outcome` | Tras `move` o `close` aceptados: lo que respondió la maestra. Todavía no se usa |
 
 - Todas las horas son del PC, en milisegundos desde 1970. Mientras no se conoce la hora del bróker, `opened_at` es `null` y las velas esperan.
@@ -103,3 +103,34 @@ Con `read_only: true` solo se admite `history`. De momento funciona `chart`, con
 | `closing`, `closes_on_return` | Falta confirmar su cierre; el segundo, si la seguidora no responde |
 | `unconfirmed` | No se sabe si se abrió, o estaba abierta y su cuenta o la maestra ya no la muestran, sin que el historial confirme el cierre |
 | `not_copied` | No se copió, o la copia ya terminó |
+
+### Historial
+
+`history` pide las operaciones de `[from, to)`, en hora del PC y de 366 días como mucho. La atiende un hilo de cada conexión, que lee el registro con su propia conexión de solo lectura: contesta aunque el motor esté parado, y ni la copia ni las demás peticiones lo esperan. Por eso su `reply` puede llegar después que el de una petición posterior. Caben 8 consultas en espera; las siguientes se rechazan, igual que un periodo no válido. La respuesta puede pasar de 1 MiB.
+
+`data` es una lista, la abierta más recientemente primero. Entra una operación si:
+
+- alguna cuenta la cerró en el periodo, o alguna copia sigue sin terminar, sea cual sea el periodo;
+- se abrió en el periodo y no se copió en ninguna, o no se conoce ningún cierre suyo.
+
+Así, una misma operación puede salir en varios periodos, siempre con todos sus lados: cada resultado cuenta en el día de su `closed_at`.
+
+| Campo | Qué es |
+|---|---|
+| `kind` | `master`, o `foreign` si solo existe en una seguidora: se abrió a mano o con otro programa |
+| `account`, `position` | Dónde se abrió. `symbol` es el nombre en esa cuenta |
+| `opened_at` | Si aún no se conoce ni el resultado ni la hora del bróker, cuándo la vio el copiador |
+| `sides` | Una entrada por cuenta: primero la maestra y después las seguidoras, en el orden de la configuración |
+
+| `status` | Cuándo |
+|---|---|
+| `closed` | Hay resultado. Es el único con `close_price`, `closed_at`, `profit` y `closed_by` |
+| `open` | No hay resultado y la copia no ha terminado; en la maestra, alguna de sus copias |
+| `no_data` | No hay resultado y ya terminó: no suma. Unos instantes tras cada cierre, y en la maestra también si no se copió y sigue abierta: el registro no lo distingue, pero `state` la muestra |
+| `not_copied` | No se abrió en esa cuenta. `reason` dice por qué |
+
+- `profit` va en la divisa de la cuenta, con comisión y swap, redondeado a céntimos.
+- `closed_by`: `user`, `sl`, `tp`, `stop_out`, `master` (la copia se cerró porque cerró la maestra), `panel` (un EA cerró en la maestra) u `other`.
+- `delay_ms` va desde que se detectó en la maestra hasta que respondió el bróker. Es `null` en la maestra, en lo no copiado y si no se midió.
+- `reason` es el último motivo registrado de esa copia, también si se cerró (`ClosedByMaster`, `ClosedInSlave`…), u `Off` si el copiador no vio la operación.
+- Solo salen las cuentas de la configuración actual. Un motivo común a todas se repite en cada seguidora. Si el copiador vio la operación y no hay nada registrado de una seguidora, es que entonces no participaba, y no sale. Si la maestra ya no es la misma, las operaciones de la anterior salen solo con sus copias: `account` puede no estar en `sides`.

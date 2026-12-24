@@ -1,5 +1,6 @@
 pub mod config;
 mod engine;
+pub mod history;
 pub mod notice;
 pub mod panel;
 pub mod probe;

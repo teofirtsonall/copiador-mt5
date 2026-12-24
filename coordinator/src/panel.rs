@@ -49,6 +49,19 @@ pub struct PanelHello {
     pub read_only: bool,
 }
 
+impl PanelHello {
+    /// Falla si no se puede admitir, y dice por qué.
+    pub fn check(&self, key: &str) -> Result<(), String> {
+        if self.version != VERSION {
+            return Err(format!("la versión del panel es {} y se espera la {VERSION}", self.version));
+        }
+        if self.key != key {
+            return Err("la clave local no coincide".into());
+        }
+        Ok(())
+    }
+}
+
 /// La acción y sus datos, en el mismo nivel que `id`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -205,7 +218,7 @@ pub fn request(bytes: &[u8]) -> Result<Request, String> {
     }
 }
 
-fn reply(id: String, error: Option<&str>) -> ToPanel {
+pub(crate) fn reply(id: String, error: Option<&str>) -> ToPanel {
     ToPanel::Reply { id, ok: error.is_none(), error: error.map(Into::into), data: None }
 }
 
@@ -225,6 +238,8 @@ struct Shared {
 struct Queue {
     state: Option<String>,
     messages: VecDeque<String>,
+    /// Una respuesta de historial: pueden ser grandes, y solo hay una a la vez.
+    history: Option<String>,
     /// No se admite nada más; al vaciarse, se cierra.
     ended: bool,
 }
@@ -257,6 +272,10 @@ impl PanelLink {
                 return Some(line);
             }
             if let Some(line) = queue.messages.pop_front() {
+                return Some(line);
+            }
+            if let Some(line) = queue.history.take() {
+                self.0.ready.notify_all(); // la siguiente ya cabe
                 return Some(line);
             }
             if queue.ended {
@@ -294,10 +313,19 @@ impl PanelLink {
         }
     }
 
+    /// Una respuesta de historial. Espera a que salga la anterior o a que la conexión acabe:
+    /// solo puede usarlo el hilo de las consultas.
+    pub(crate) fn history(&self, message: &ToPanel) {
+        let line = line(message);
+        let queue = self.0.queue.lock().unwrap();
+        drop(self.0.ready.wait_while(queue, |queue| queue.history.is_some() && !queue.ended).unwrap());
+        self.change(|queue| queue.history = Some(line));
+    }
+
     /// Explica el motivo y cierra, dejando tiempo a que el panel lo lea.
     pub fn refuse(&self, reason: &str) {
         let refused = line(&ToPanel::Refused { reason: reason.into() });
-        self.change(|queue| *queue = Queue { state: None, messages: [refused].into(), ended: true });
+        self.change(|queue| *queue = Queue { messages: [refused].into(), ended: true, ..Queue::default() });
     }
 
     pub fn close(&self) {
@@ -337,12 +365,7 @@ struct Panel {
 impl Panels {
     /// Admite el panel o dice por qué no.
     pub fn add(&mut self, id: u64, hello: &PanelHello, key: &str, link: PanelLink) -> Result<(), String> {
-        if hello.version != VERSION {
-            return Err(format!("la versión del panel es {} y se espera la {VERSION}", hello.version));
-        }
-        if hello.key != key {
-            return Err("la clave local no coincide".into());
-        }
+        hello.check(key)?;
         if self.open.len() >= MAX_PANELS {
             return Err("ya hay demasiados paneles conectados".into());
         }
@@ -365,7 +388,7 @@ impl Panels {
         // Una conexión rechazada puede tener peticiones en la cola.
         let Some(panel) = self.open.get_mut(&id) else { return };
         let error = match request.action {
-            PanelAction::History { .. } => Some(NOT_YET),
+            PanelAction::History { .. } => return, // la atiende `history`, sin pasar por aquí
             _ if panel.read_only => Some(READ_ONLY),
             PanelAction::Chart { symbols } => {
                 // Un carácter de control cortaría la conexión de la maestra cada vez que lo recibiera.
@@ -473,14 +496,14 @@ fn in_pc_time(symbol: String, reset: bool, candles: &[Candle], offset: i64) -> T
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
     use super::*;
 
     /// Una conexión cuyo hilo de escritura está atascado con una línea enorme.
-    fn stuck() -> (PanelLink, BufReader<TcpStream>) {
+    pub fn stuck() -> (PanelLink, BufReader<TcpStream>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let link = PanelLink::new(&listener.accept().unwrap().0).unwrap();

@@ -62,6 +62,9 @@ CREATE TABLE result ( -- horas: milisegundos desde 1970, ya corregidas
 );
 CREATE TABLE notice (id INTEGER PRIMARY KEY, at INTEGER, text TEXT);
 CREATE TABLE clock (account INTEGER PRIMARY KEY, offset_ms INTEGER); -- hora del bróker menos la del PC
+-- Para el historial; el de `trade` ahorra además recorrerla entera al anotar cada respuesta del EA.
+CREATE INDEX IF NOT EXISTS trade_magic ON trade (magic);
+CREATE INDEX result_magic ON result (magic);
 PRAGMA user_version = 3;";
 
 /// En la versión 1 cada operación iba a una sola seguidora.

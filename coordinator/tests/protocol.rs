@@ -1,5 +1,6 @@
 //! Los ejemplos de `protocol/` son el contrato con el EA: ambos lados los leen.
 
+use coordinator::history::Operation;
 use coordinator::panel::{FromPanel, ToPanel};
 use coordinator::protocol::{self, FromTerminal, ToTerminal};
 use copier_core::*;
@@ -35,7 +36,10 @@ fn terminal_messages_match_the_examples() {
 #[test]
 fn panel_messages_match_the_examples() {
     round_trip::<FromPanel>(include_str!("../../protocol/from_panel.jsonl"));
-    round_trip::<ToPanel>(include_str!("../../protocol/to_panel.jsonl"));
+    let messages = round_trip::<ToPanel>(include_str!("../../protocol/to_panel.jsonl"));
+    let history = messages.into_iter().find_map(|m| if let ToPanel::Reply { data, .. } = m { data } else { None }).unwrap();
+    let operations: Vec<Operation> = serde_json::from_value(history.clone()).unwrap();
+    assert_eq!(serde_json::to_value(operations).unwrap(), history);
 }
 
 #[test]
