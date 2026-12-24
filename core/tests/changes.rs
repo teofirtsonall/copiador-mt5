@@ -320,3 +320,16 @@ fn an_old_repeated_stop_set_by_the_user_much_later_is_respected() {
     position(&mut w, A).sl = price(3595.0);
     assert_eq!(changes(&w.run(1_000)), []);
 }
+
+#[test]
+fn changes_wait_while_the_slave_cannot_trade() {
+    let mut w = open(1.0);
+    w.terminal(A).trading_allowed = false;
+    assert_eq!(notices(&w.snap(A)), [Notice::TradingOff { account: A }]);
+    position(&mut w, MASTER).sl = price(3595.0);
+    position(&mut w, MASTER).volume = lots(0.5);
+    let waiting = w.run(20_000);
+    assert_eq!((changes(&waiting), notices(&waiting)), (vec![], vec![]));
+    w.terminal(A).trading_allowed = true;
+    assert_eq!(changes(&w.snap(A)), [stops(Some(3595.0), None), reduce(0.5)]);
+}

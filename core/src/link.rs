@@ -20,16 +20,18 @@ pub struct Link {
     settled: bool,
     /// Lo último que se avisó sobre si está disponible.
     pub up: Option<bool>,
+    /// Ya se avisó de que no permite operar.
+    pub trading_off: bool,
     pub specs: BTreeMap<String, SymbolSpec>,
 }
 
 impl Link {
     pub fn connect(&mut self) {
-        *self = Link { connected: true, up: self.up, ..Link::default() };
+        *self = Link { connected: true, up: self.up, trading_off: self.trading_off, ..Link::default() };
     }
 
     pub fn disconnect(&mut self) {
-        *self = Link { up: self.up, ..Link::default() };
+        *self = Link { up: self.up, trading_off: self.trading_off, ..Link::default() };
     }
 
     /// Devuelve `false` si la foto no aporta nada: repetida, atrasada o sin conexión.

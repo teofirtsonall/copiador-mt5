@@ -250,14 +250,45 @@ def rechazos(office):
         time.sleep(0.8)
     refused("precio alejado", "price", 3600.6, 3600, 0)
     assert office.logged("peor que el de la maestra")
+    a.set("frozen", 1)  # la red cae sin que MT5 lo note
+    time.sleep(6)
+    refused("precio congelado", "frozen", 1, 0, 0)
+    assert office.logged("no se actualiza")
     refused("rechazo de la terminal", "local", 1, 0, 0)
     refused("rechazo del bróker", "code", 10019, 0, 1)
+    a.set("placed", 1)
+    refused("colocada y luego rechazada", "code", 10006, 0, 1)
     a.set("algo", 0)
     time.sleep(0.7)
     m.open()
     eventually("sin permiso no está libre", lambda: office.states()[-1] == "Discarded")
     b_state = b.state
     assert b_state["opens"] + b_state["closes"] + b_state["changes"] == 0 and len(b_state["positions"]) == 1
+
+
+def trading_apagado(office):
+    m, a, b = office.staffed()
+    id = int(m.ask("open 0.5 0 0"))
+    eventually("se copia", lambda: a.copy or b.copy)
+    slave = a if a.copy else b
+    slave.set("algo", 0)
+    m.ask(f"sltp {id} 3590 0")
+    m.close(id, 0.2)
+    eventually("se avisa", lambda: any("no permite operar" in x for x in m.state["alerts"]))
+    time.sleep(6)
+    assert slave.state["changes"] == 0
+    slave.set("algo", 1)
+    eventually("el SL y el parcial llegan", lambda: (slave.copy["sl"], slave.copy["volume"]) == (3590, 0.3))
+
+
+def reinicio_con_orden_en_vuelo(office):
+    m, a, b = office.staffed(lose=1)
+    id = m.open()
+    eventually("se copia", lambda: a.copy or b.copy)
+    slave = a if a.copy else b
+    slave.ask("restart")  # cambiar de gráfico: el resultado ya no llegará
+    m.close(id, 0.2)
+    eventually("el recorte no espera un minuto", lambda: slave.copy["volume"] == 0.3, 12)
 
 
 def cuentas_no_admitidas(office):
@@ -388,7 +419,8 @@ def defensas(office):
 
 LOTS = {A: '{ modo = "multiplicador", factor = 0.5 }', B: '{ modo = "proporcional" }'}
 TESTS = [ciclos, reparto_y_corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrada_durante_la_caida, respuestas_perdidas,
-         respuesta_colocada_y_reinicio_del_ea, rechazos, cuentas_no_admitidas, lotajes, mensajes, defensas]
+         respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
+         reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas]
 
 
 def run(item):

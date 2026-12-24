@@ -134,6 +134,13 @@ impl State {
                     false => Notice::TerminalDown { account },
                 }));
             }
+            // La maestra no necesita permiso: solo informa.
+            if let Some(allowed) = link.view(now).map(|v| v.trading_allowed).filter(|_| account != self.config.master) {
+                if !allowed && !link.trading_off {
+                    out.push(Action::Notify(Notice::TradingOff { account }));
+                }
+                link.trading_off = !allowed;
+            }
         }
     }
 

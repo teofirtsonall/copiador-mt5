@@ -64,13 +64,13 @@ enum { POSITION_IDENTIFIER, POSITION_MAGIC, POSITION_SYMBOL, POSITION_TYPE, POSI
 enum { POSITION_TYPE_BUY, POSITION_TYPE_SELL };
 enum { DEAL_ENTRY, DEAL_MAGIC, DEAL_POSITION_ID, DEAL_VOLUME };
 enum { DEAL_ENTRY_IN, DEAL_ENTRY_OUT };
-enum { ORDER_STATE, ORDER_STATE_FILLED = 4 };
+enum { ORDER_STATE, ORDER_STATE_FILLED = 4, ORDER_STATE_REJECTED = 5 };
 enum { TRADE_TRANSACTION_DEAL_ADD = 6, TRADE_TRANSACTION_REQUEST = 10 };
 enum ENUM_TRADE_ACTION { TRADE_ACTION_NONE, TRADE_ACTION_DEAL = 1, TRADE_ACTION_SLTP = 6 };
 enum ENUM_ORDER_TYPE { ORDER_TYPE_BUY, ORDER_TYPE_SELL };
 enum ENUM_ORDER_TYPE_FILLING { ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN };
-enum { TRADE_RETCODE_PLACED = 10008, TRADE_RETCODE_DONE, TRADE_RETCODE_DONE_PARTIAL, TRADE_RETCODE_TIMEOUT = 10012 };
-struct MqlTick { double bid = 0, ask = 0; };
+enum { TRADE_RETCODE_REJECT = 10006, TRADE_RETCODE_PLACED = 10008, TRADE_RETCODE_DONE, TRADE_RETCODE_DONE_PARTIAL, TRADE_RETCODE_TIMEOUT = 10012 };
+struct MqlTick { double bid = 0, ask = 0; long time_msc = 0; };
 struct MqlTradeRequest { ENUM_TRADE_ACTION action; ulong magic, order; string symbol; double volume, price, sl, tp; ulong deviation; ENUM_ORDER_TYPE type; ENUM_ORDER_TYPE_FILLING type_filling; ulong position; };
 struct MqlTradeResult { uint retcode; ulong deal, order; string comment; uint request_id; };
 struct MqlTradeTransaction { int type; };
@@ -83,7 +83,7 @@ struct Flight { ulong due; uint id; MqlTradeRequest request; };
 struct Broker {
     std::vector<Pos> positions; std::vector<Deal> deals; std::vector<Flight> flights; std::map<ulong, int> orders;
     std::map<string, double> set = {{"login", 0}, {"real", 0}, {"netting", 0}, {"online", 1}, {"algo", 1}, {"balance", 1000}, {"price", 3600},
-        {"latency", 150}, {"lose", 0}, {"code", 0}, {"placed", 0}, {"fill", 1}, {"blank", 0}, {"local", 0}, {"fok", 0}, {"exists", 1}};
+        {"latency", 150}, {"lose", 0}, {"code", 0}, {"placed", 0}, {"fill", 1}, {"blank", 0}, {"local", 0}, {"fok", 0}, {"exists", 1}, {"frozen", 0}};
     ulong next = 1000; uint request = 0; int sent[8] = {}; double last_deviation = 0;
     bool on(const char* k) { return set.at(k) != 0; }
 } inline broker;
@@ -120,7 +120,7 @@ inline void broker_step() {
         if (GetTickCount64() < f.due) { i++; continue; }
         broker.flights.erase(broker.flights.begin() + i);
         uint code = broker_execute(f.request); ulong order = ++broker.next;
-        broker.orders[order] = code == 10009 ? ORDER_STATE_FILLED : 5;
+        broker.orders[order] = code == 10009 ? ORDER_STATE_FILLED : code == 10010 ? 2 : ORDER_STATE_REJECTED; // 2: cancelado el resto
         MqlTradeResult r{code, 0, order, "sim", f.id};
         OnTradeTransaction({TRADE_TRANSACTION_DEAL_ADD}, {}, {});
         if (broker.on("placed")) r.retcode = 10008;
@@ -137,6 +137,9 @@ inline bool OrderSendAsync(const MqlTradeRequest& r, MqlTradeResult& out) {
 }
 
 // --- Consultas de la cuenta
+// Sin precios nuevos, también se detiene la hora de TimeCurrent.
+inline long last_price_ms() { static long last = 0; if (!broker.on("frozen")) last = server_ms(); return last; }
+inline datetime TimeCurrent() { return last_price_ms() / 1000; }
 inline string InpServerSim = "Demo";
 inline long AccountInfoInteger(int k) {
     switch (k) { case ACCOUNT_LOGIN: return (long)broker.set["login"]; case ACCOUNT_TRADE_MODE: return broker.on("real") ? 2 : 0;
@@ -150,8 +153,8 @@ inline double SymbolInfoDouble(const string&, int k) {
     if (!broker.on("exists")) return 0;
     switch (k) { case SYMBOL_TRADE_CONTRACT_SIZE: return 100; case SYMBOL_VOLUME_MAX: return 50; default: return 0.01; } }
 inline long SymbolInfoInteger(const string&, int k) { return k == SYMBOL_DIGITS ? 2 : broker.on("fok") ? 3 : 2; }
-inline bool SymbolInfoTick(const string&, MqlTick& t) { t.bid = broker.set["price"]; t.ask = t.bid + 0.2; return true; }
-inline datetime TimeCurrent() { return server_ms() / 1000; }
+inline bool SymbolInfoTick(const string&, MqlTick& t) { t.bid = broker.set["price"]; t.ask = t.bid + 0.2; t.time_msc = last_price_ms(); return true; }
+
 
 inline Pos selected;
 inline int PositionsTotal() { return broker.on("blank") ? 0 : (int)broker.positions.size(); }

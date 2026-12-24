@@ -17,13 +17,15 @@ struct Pair<'a> {
     target: &'a Position,
     /// El EA aún espera el resultado de una apertura o un recorte de esta copia.
     in_flight: bool,
+    /// Sin permiso para operar los cambios esperan, sin gastar intentos.
+    can_trade: bool,
 }
 
 pub fn follow_master(id: TradeId, copy: &mut Copy, ctx: &Context, out: &mut Vec<Action>) {
     let (Some(master), Some(slave)) = (ctx.master.view(ctx.now), ctx.slave.view(ctx.now)) else { return };
     let Some(source) = master.position(id.position) else { return };
     let Some(target) = copy.position.and_then(|p| slave.position(p)) else { return };
-    let pair = Pair { source, target, in_flight: slave.in_flight.contains(&copy.magic) };
+    let pair = Pair { source, target, in_flight: slave.in_flight.contains(&copy.magic), can_trade: slave.trading_allowed };
     follow_stops(copy, &pair, ctx, out);
     follow_volume(id, copy, &pair, ctx, out);
 }
@@ -52,7 +54,7 @@ fn follow_stops(copy: &mut Copy, pair: &Pair, ctx: &Context, out: &mut Vec<Actio
         request = Request::default();
     }
     let (sl, tp) = (copy.sl.change.map(|c| c.target), copy.tp.change.map(|c| c.target));
-    if (sl.is_some() || tp.is_some()) && ctx.now >= request.next_at {
+    if (sl.is_some() || tp.is_some()) && pair.can_trade && ctx.now >= request.next_at {
         out.push(copy.order(Command::Change { position: target.id, sl, tp }));
         request.sent(copy.last_request, ctx.now);
     }
@@ -60,7 +62,7 @@ fn follow_stops(copy: &mut Copy, pair: &Pair, ctx: &Context, out: &mut Vec<Actio
 }
 
 fn follow_volume(id: TradeId, copy: &mut Copy, pair: &Pair, ctx: &Context, out: &mut Vec<Action>) {
-    let Pair { source, target, in_flight } = *pair;
+    let Pair { source, target, in_flight, can_trade } = *pair;
     if in_flight {
         if let Some(reduction) = &mut copy.reduction {
             reduction.request.untraced_since = None;
@@ -92,7 +94,7 @@ fn follow_volume(id: TradeId, copy: &mut Copy, pair: &Pair, ctx: &Context, out: 
         return;
     }
     let mut request = waiting.filter(|w| w.remaining == remaining).map(|w| w.request).unwrap_or_default();
-    if ctx.now >= request.next_at {
+    if can_trade && ctx.now >= request.next_at {
         out.push(copy.order(Command::Reduce { position: target.id, remaining }));
         request.sent(copy.last_request, ctx.now);
     }

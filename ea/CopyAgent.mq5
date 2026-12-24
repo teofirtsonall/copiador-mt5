@@ -33,6 +33,8 @@ const ulong SYMBOLS_MAX_MS = 60000;  // y cada cuánto se envían aunque no camb
 const ulong DOWN_MS        = 3000;
 const ulong SETTLE_MS      = 5000;
 const ulong RESULT_MS      = 60000;  // sin resultado en este tiempo, se declara dudosa
+const ulong REINIT_MS      = 5000;   // y en este, si el EA se reinició y pudo perderse el resultado
+const ulong PRICE_MS       = 5000;   // un precio que no cambia en este tiempo no es fiable
 const int   MAX_BUFFER     = 1048576;
 const int   DAY            = 86400;
 
@@ -63,6 +65,8 @@ ulong  g_seq = 0;
 ulong  g_last_snapshot = 0;
 bool   g_dirty = false;          // algo cambió: hace falta una foto
 string g_symbols[];
+long   g_price_times[];          // hora del último precio de cada símbolo...
+ulong  g_price_seen[];           // ...y cuándo se vio cambiar; cero si aún no ha cambiado
 string g_symbols_sent = "";
 ulong  g_symbols_checked = 0;
 ulong  g_symbols_sent_at = 0;
@@ -99,6 +103,8 @@ int OnInit()
    g_last_ack = GetTickCount64();
    g_streak = false;
    g_settled = false;
+   for(int i = 0; i < ArraySize(g_requests); i++) // al cambiar de gráfico se conservan, pero no los eventos
+      g_requests[i].sent_at = GetTickCount64() - RESULT_MS + REINIT_MS;
    return INIT_SUCCEEDED;
 }
 
@@ -217,6 +223,7 @@ void Attend()
    }
    if(!g_ready)
       return;
+   WatchPrices();
    SendSymbols();
    SendResults();
    if(g_dirty || GetTickCount64() - g_last_snapshot >= SNAPSHOT_MS)
@@ -226,15 +233,14 @@ void Attend()
 // Falso si hay que cerrar la conexión.
 bool Receive()
 {
-   if(!SocketIsConnected(g_socket))
-      return false;
-   uint available = SocketIsReadable(g_socket); // sin esto, leer podría esperar
+   // Primero se lee: al cerrar, el coordinador puede haber dejado escrito el motivo.
+   uint available = SocketIsReadable(g_socket);
    if(available == 0)
-      return true;
+      return SocketIsConnected(g_socket);
    uchar data[];
    int count = SocketRead(g_socket, data, available, 10);
    if(count <= 0)
-      return true;
+      return SocketIsConnected(g_socket);
    int size = ArraySize(g_buffer);
    if(size + count > MAX_BUFFER)
       return false;
@@ -325,8 +331,13 @@ void Welcome()
    ArrayResize(g_track_positions, 0);
    ArrayResize(g_track_magics, 0);
    ArrayResize(g_track_since, 0);
+   ArrayResize(g_price_times, ArraySize(g_symbols));
+   ArrayResize(g_price_seen, ArraySize(g_symbols));
    for(int i = 0; i < ArraySize(g_symbols); i++)
-      SymbolSelect(g_symbols[i], true); // sin esto no llegan sus precios
+   {
+      g_price_times[i] = 0;
+      g_price_seen[i] = 0;
+   }
    g_problem = "";
    Print("Conectado al coordinador");
    Comment("Copiador: conectado como ", InpRole == ROLE_MASTER ? "maestra" : "seguidora",
@@ -374,6 +385,7 @@ void SendSymbols()
    for(int i = 0; i < ArraySize(g_symbols); i++)
    {
       string name = g_symbols[i];
+      SymbolSelect(name, true); // sin esto no llegan sus precios
       double contract = SymbolInfoDouble(name, SYMBOL_TRADE_CONTRACT_SIZE);
       if(contract <= 0 || SymbolInfoDouble(name, SYMBOL_VOLUME_STEP) <= 0)
          continue; // no existe en este bróker, o aún no ha llegado
@@ -391,6 +403,29 @@ void SendSymbols()
       g_symbols_sent = list;
       g_symbols_sent_at = now;
    }
+}
+
+// La terminal tarda en notar que ha perdido la red, y mientras tanto repite el último precio.
+void WatchPrices()
+{
+   MqlTick tick;
+   for(int i = 0; i < ArraySize(g_symbols); i++)
+   {
+      if(!SymbolInfoTick(g_symbols[i], tick) || tick.time_msc == g_price_times[i])
+         continue;
+      if(g_price_times[i] != 0) // el primero que se ve puede ser antiguo
+         g_price_seen[i] = GetTickCount64();
+      g_price_times[i] = tick.time_msc;
+   }
+}
+
+bool PriceIsFresh(const string symbol)
+{
+   WatchPrices();
+   for(int i = 0; i < ArraySize(g_symbols); i++)
+      if(g_symbols[i] == symbol)
+         return g_price_seen[i] != 0 && GetTickCount64() - g_price_seen[i] <= PRICE_MS;
+   return false;
 }
 
 void SendSnapshot()
@@ -498,8 +533,9 @@ bool AddHistory(const ulong position, string &list)
          out += volume;
          continue;
       }
+      if(in == 0) // las siguientes entradas, como la de un swap, pueden no llevarlo
+         magic = (ulong)HistoryDealGetInteger(deal, DEAL_MAGIC);
       in += volume;
-      magic = (ulong)HistoryDealGetInteger(deal, DEAL_MAGIC);
    }
    if(in > 0) // si falta la entrada, el historial aún no está completo
       list += (list == "" ? "" : ",") + "{\"position\":" + Id(position) + ",\"magic\":" + Id(magic) +
@@ -623,6 +659,8 @@ string PrepareOpen(JsonObject &order, MqlTradeRequest &request)
    MqlTick tick;
    if(!SymbolInfoTick(request.symbol, tick) || tick.ask <= 0 || tick.bid <= 0)
       return "no hay precio de " + request.symbol;
+   if(!PriceIsFresh(request.symbol))
+      return "el precio de " + request.symbol + " no se actualiza";
    request.price = side == "buy" ? tick.ask : tick.bid;
    double worse = side == "buy" ? tick.ask - reference : reference - tick.bid;
    double point = SymbolInfoDouble(request.symbol, SYMBOL_POINT);
@@ -750,8 +788,9 @@ void CheckRequests()
    {
       if(g_requests[i].order != 0 && HistoryOrderSelect(g_requests[i].order))
       {
-         bool filled = HistoryOrderGetInteger(g_requests[i].order, ORDER_STATE) == ORDER_STATE_FILLED;
-         Complete(i, filled ? TRADE_RETCODE_DONE : TRADE_RETCODE_TIMEOUT, "según el historial");
+         long state = HistoryOrderGetInteger(g_requests[i].order, ORDER_STATE);
+         Complete(i, state == ORDER_STATE_FILLED ? TRADE_RETCODE_DONE :
+                     state == ORDER_STATE_REJECTED ? TRADE_RETCODE_REJECT : TRADE_RETCODE_TIMEOUT, "según el historial");
       }
       else if(GetTickCount64() - g_requests[i].sent_at > RESULT_MS)
          Complete(i, TRADE_RETCODE_TIMEOUT, "sin respuesta del bróker");

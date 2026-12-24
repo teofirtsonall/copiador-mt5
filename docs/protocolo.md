@@ -18,7 +18,7 @@ TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los eje
 
 **Fotos.** `valid` es verdadero solo si la terminal está conectada al bróker y el historial se pudo leer. Si un símbolo no existe en el bróker, no aparece en `symbols`.
 
-**`in_flight`.** El `magic` de cada apertura o cierre parcial, desde que `OrderSendAsync` la acepta hasta su resultado final. Si en 60 segundos no hay resultado, el EA la retira y envía `result` con el código 10012, que cuenta como dudoso. Sin ese límite la cuenta quedaría reservada para siempre.
+**`in_flight`.** El `magic` de cada apertura o cierre parcial, desde que `OrderSendAsync` la acepta hasta su resultado final. Si en 60 segundos no hay resultado (5 si el EA se reinició entretanto), el EA la retira y envía `result` con el código 10012, que cuenta como dudoso. Sin ese límite la cuenta quedaría reservada para siempre.
 
 **`history`.** Una entrada por posición pedida en `track`, o ninguna si el historial aún no muestra su apertura. `magic` es el de la operación de **apertura**: un cierre por SL o manual puede llevar otro. `volume_in` y `volume_out` suman todas las entradas y salidas de esa posición, incluidos los cierres contra una posición opuesta.
 
@@ -43,7 +43,7 @@ TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los eje
 
 Antes de cualquiera, el EA comprueba que la cuenta es demo y es la autorizada en sus parámetros, y que ha recibido un `ack` hace menos de 3 segundos. En `close`, `change` y `reduce`, además, que la posición existe y tiene el `magic` de la orden.
 
-- `open`: no se envía si el EA no lleva 5 segundos de conexión estable con el bróker, con al menos un precio nuevo, ni si hay algo en `in_flight`. Caduca en `expires_at`. No se envía si el precio disponible es peor que `reference` en más de `max_deviation`, si la cuenta tiene posiciones u órdenes, o si ya existe algo con ese `magic`. Una apertura o un recorte que el EA ya envió al bróker no se repite, y no se contesta: decir que no se envió sería falso.
+- `open`: no se envía si el EA no lleva 5 segundos de conexión estable con el bróker, con al menos un precio nuevo, si el precio del símbolo lleva más de 5 segundos sin cambiar, ni si hay algo en `in_flight`. Caduca en `expires_at`. No se envía si el precio disponible es peor que `reference` en más de `max_deviation`, si la cuenta tiene posiciones u órdenes, o si ya existe algo con ese `magic`. Una apertura o un recorte que el EA ya envió al bróker no se repite, y no se contesta: decir que no se envió sería falso.
 - `close`: cierra la posición entera. Puede repetirse.
 - `change`: valores finales; un campo ausente conserva el que tenga la posición.
 - `reduce`: cierra lo que sobre hasta dejar `remaining`. No se envía si hay algo en `in_flight`.

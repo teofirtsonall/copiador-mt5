@@ -460,6 +460,8 @@ pub enum Notice {
     ForeignPosition { account: AccountId, position: PositionId },
     TerminalDown { account: AccountId },
     TerminalUp { account: AccountId },
+    /// Esa seguidora no permite operar: ni recibe copias ni sigue los cambios.
+    TradingOff { account: AccountId },
 }
 
 /// Qué debe buscar un EA en su historial e incluir en sus fotos.

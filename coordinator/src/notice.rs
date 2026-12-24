@@ -37,6 +37,11 @@ pub fn text(notice: &Notice) -> String {
         }
         Notice::TerminalDown { account } => format!("La cuenta {} no responde", account.0),
         Notice::TerminalUp { account } => format!("La cuenta {} está conectada", account.0),
+        Notice::TradingOff { account } => format!(
+            "La cuenta {} no permite operar: no recibe copias ni cambios de SL, TP o volumen. Revisa el trading \
+             algorítmico y la autorización del EA",
+            account.0
+        ),
     }
 }
 
@@ -54,7 +59,7 @@ pub fn why(reason: Reason) -> &'static str {
         Reason::AboveMaximum => "el volumen supera el máximo",
         Reason::NoFreeSlave => "no hay ninguna cuenta libre",
         Reason::Broker => "la rechazó el bróker",
-        Reason::NotSent => "no se envió porque había caducado, el precio era peor o la cuenta estaba ocupada",
+        Reason::NotSent => "no se envió porque había caducado, el precio era peor o no llegaba, o la cuenta estaba ocupada",
         Reason::NoTrace => "no hay rastro de ella en la cuenta",
         Reason::ClosedByMaster => "se cerró en la maestra",
         Reason::ClosedInSlave => "se cerró en la seguidora",
