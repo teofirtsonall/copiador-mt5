@@ -307,7 +307,7 @@ impl Inside {
             }
         }
         let (magic, request) = (order.magic, order.request);
-        OrderResult { magic, request, sent: true, retcode: 10009, at: now + 200 }
+        OrderResult { magic, request, sent: true, retcode: 10009, at: now + 200, reason: String::new() }
     }
 }
 

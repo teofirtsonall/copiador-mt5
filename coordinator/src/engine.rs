@@ -208,6 +208,7 @@ impl Engine {
                 }
                 if outcome != Outcome::Done {
                     let detail = if result.sent { format!("código {}", result.retcode) } else { "no enviada".into() };
+                    let detail = format!("{detail}, {}", result.reason);
                     self.log(&format!("Cuenta {}: petición {request} de {}: {detail}", account.0, magic.0))?;
                 }
                 self.input(Input::Result { account, magic, request, outcome })

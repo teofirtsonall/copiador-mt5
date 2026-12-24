@@ -124,6 +124,8 @@ pub struct OrderResult {
     pub sent: bool,
     pub retcode: u32,
     pub at: u64,
+    /// Explicación para el usuario.
+    pub reason: String,
 }
 
 /// Del coordinador al EA.

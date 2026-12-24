@@ -2,7 +2,7 @@
 
 Reparte cada operación de una cuenta maestra de MetaTrader 5 a una única cuenta seguidora libre.
 
-**Estado:** las reglas (`core`) y el coordinador están hechos y probados con terminales simuladas. Falta el EA definitivo, así que todavía no copia operaciones.
+**Estado:** las reglas, el coordinador y el EA están hechos y probados con un MT5 simulado. Falta probarlos juntos en cuentas demo.
 
 ## Pruebas automáticas
 
@@ -16,6 +16,24 @@ Para probar más secuencias aleatorias: `PROPTEST_CASES=5000 cargo test --releas
 2. `cargo run --release`
 
 Comandos en su consola: `estado`, `terminar <operación>` y `salir`. El registro queda en `%LOCALAPPDATA%\copiador-mt5\registro.sqlite`. Los mensajes con el EA están en `docs/protocolo.md`.
+
+## EA `CopyAgent`
+
+En **cada** terminal, maestra y seguidoras:
+
+1. Copiar `ea/CopyAgent.mq5` y `ea/Json.mqh` a `MQL5/Experts` y compilar `CopyAgent.mq5` en MetaEditor.
+2. Herramientas > Opciones > Asesores Expertos: añadir `127.0.0.1` a WebRequest.
+3. Ponerlo en un solo gráfico, con su papel, el número de cuenta y la misma clave local que en `config.toml`.
+4. Solo en las seguidoras: activar el trading algorítmico y el parámetro que autoriza copiar órdenes.
+
+Si algo falta, el gráfico y la pestaña Expertos dicen qué es. La maestra nunca envía órdenes.
+
+Para probarlo sin MT5 (compila el mismo EA con un bróker simulado; necesita Visual Studio y Python):
+
+```
+cargo build
+python ea/pruebas/probar.py target/debug/coordinator.exe target/ea
+```
 
 ## Medir la conexión con MT5
 
