@@ -202,7 +202,7 @@ fn a_stopped_broker_clock_does_not_move_results_to_another_day() {
 #[test]
 fn copying_goes_on_if_results_and_notices_cannot_be_saved() {
     let office = Office::open();
-    let [master, a, b] = office.staffed();
+    let [master, a, b] = recovered(&office); // sin la hora del bróker no se guardaría ningún resultado
     office.db().execute_batch("DROP TABLE result; DROP TABLE notice; DROP TABLE clock").unwrap();
     for id in 1..=2 {
         master.open(id, 0.5);
@@ -212,7 +212,7 @@ fn copying_goes_on_if_results_and_notices_cannot_be_saved() {
         sleep(Duration::from_millis(500));
     }
     assert!(!master.closed() && !a.closed() && !b.closed());
-    eventually("se dice", || office.logged("No se pudo guardar"));
+    eventually("se dice", || office.logged("No se pudo guardar el resultado"));
 }
 
 #[test]
@@ -220,11 +220,11 @@ fn notices_are_kept_for_thirty_days() {
     let mut office = Office::open();
     let [master, _a, _b] = office.staffed();
     master.open(1, 0.001);
-    eventually("se guarda", || count(&office, "notice WHERE text LIKE 'Operación 1 no copiada%'") > 0);
+    eventually("se guarda", || count(&office, "notice WHERE text LIKE 'Compra de GOLD no copiada%'") > 0);
     office.stop();
     let (mut store, _) = Store::open(&office.dir.path().join("registro.sqlite")).unwrap();
     let kept = store.notices(100).unwrap();
-    assert!(kept.iter().any(|(at, text)| text.starts_with("Operación 1 no copiada") && (at - unix()).abs() < 10_000), "{kept:?}");
+    assert!(kept.iter().any(|(at, text)| text.starts_with("Compra de GOLD no copiada") && (at - unix()).abs() < 10_000), "{kept:?}");
     let now = unix() + 40 * DAY;
     store.save_notice(now - 30 * DAY - 1, "vieja").unwrap();
     store.save_notice(now - DAY, "ayer").unwrap();

@@ -11,15 +11,19 @@ use copier_core::{
 
 use crate::Result;
 use crate::config::Settings;
-use crate::notice;
+use crate::notice::{self, Names};
+use crate::panel::{PanelHello, PanelLink, Panels, Request};
 use crate::protocol::{self, ClosedPosition, FromTerminal, Hello, Role, ToTerminal};
 use crate::results::Results;
 use crate::server::{Clock, Link};
 use crate::store::{Moment, Store, unix_ms};
+use crate::view::{self, Account};
 
 const TICK: Duration = Duration::from_millis(100);
 /// Sin fotos válidas en este tiempo, otra terminal puede ocupar su sitio.
 const REPLACEABLE_MS: u64 = 3_000;
+/// Los avisos que ve el panel.
+const NOTICES_SHOWN: usize = 20;
 
 pub const HELP: &str = "Comandos: estado | terminar <operación> <seguidora> | salir";
 
@@ -27,6 +31,9 @@ pub enum Message {
     Hello(u64, Hello, Link),
     Terminal(u64, std::result::Result<FromTerminal, String>),
     Closed(u64),
+    Panel(u64, PanelHello, PanelLink),
+    Request(u64, Request),
+    PanelClosed(u64),
     Command(String, Sender<String>),
 }
 
@@ -46,6 +53,11 @@ pub struct Engine {
     notices: Vec<(i64, String)>,
     /// Ya se dijo que no se puede guardar lo del panel.
     unsaved: bool,
+    panels: Panels,
+    /// Lo último que se supo de cada cuenta, para el panel.
+    accounts: BTreeMap<AccountId, Account>,
+    /// Los últimos avisos, el más reciente primero: construir el estado no lee el disco.
+    recent: VecDeque<(i64, String)>,
 }
 
 struct Connection {
@@ -54,12 +66,16 @@ struct Connection {
     /// Última foto válida o, si aún no hay, el momento de conectar.
     last_valid: u64,
     tracked: Vec<Track>,
+    /// Los últimos símbolos que se le pidieron, y de cuáles quiere velas el panel.
+    symbols: Vec<String>,
+    charted: BTreeSet<String>,
 }
 
 impl Engine {
     pub fn new(settings: Settings, db: &Path, clock: Clock, print: Sender<String>) -> Result<Engine> {
         let (store, trades) = Store::open(db)?;
         let state = State::restore(settings.rules.clone(), trades, clock()).map_err(|e| notice::restore_error(&e))?;
+        let recent = store.notices(NOTICES_SHOWN).unwrap_or_default().into();
         Ok(Engine {
             settings,
             state: Some(state),
@@ -72,6 +88,9 @@ impl Engine {
             results: Results::default(),
             notices: Vec::new(),
             unsaved: false,
+            panels: Panels::default(),
+            accounts: BTreeMap::new(),
+            recent,
         })
     }
 
@@ -80,6 +99,7 @@ impl Engine {
     pub fn run(mut self, messages: Receiver<Message>) -> Result<()> {
         let result = self.serve(messages);
         self.connections.values().for_each(|c| c.link.close());
+        self.panels.close();
         result
     }
 
@@ -94,6 +114,14 @@ impl Engine {
                         self.drop_connection(account)?;
                     }
                 }
+                Ok(Message::Panel(id, hello, link)) => {
+                    if let Err(reason) = self.panels.add(id, &hello, &self.settings.key, link.clone()) {
+                        self.log(&format!("Panel rechazado: {reason}"))?;
+                        link.refuse(&reason);
+                    }
+                }
+                Ok(Message::Request(id, request)) => self.panels.request(id, request),
+                Ok(Message::PanelClosed(id)) => self.panels.remove(id),
                 Ok(Message::Command(text, reply)) => {
                     let answer = self.command(&text)?;
                     let stop = answer.is_none();
@@ -110,6 +138,7 @@ impl Engine {
                 self.input(Input::Tick)?;
             }
             self.save_notices()?;
+            self.update_panels()?;
         }
     }
 
@@ -125,8 +154,10 @@ impl Engine {
         if self.connections.contains_key(&account) {
             self.drop_connection(account)?;
         }
-        link.send(&ToTerminal::Welcome { version: protocol::VERSION, symbols: self.symbols_of(account) });
-        let connection = Connection { id, link, last_valid: (self.clock)(), tracked: Vec::new() };
+        let symbols = self.symbols_of(account);
+        link.send(&ToTerminal::Welcome { version: protocol::VERSION, symbols: symbols.clone() });
+        let (tracked, charted) = Default::default();
+        let connection = Connection { id, link, last_valid: (self.clock)(), tracked, symbols, charted };
         self.connections.insert(account, connection);
         self.input(Input::Connected { account })?;
         let known = self.store.last_closed(account).and_then(|at| Ok((at, self.store.offset(account)?)));
@@ -135,15 +166,23 @@ impl Engine {
         Ok(())
     }
 
-    /// Los de la configuración y los de sus copias sin terminar, aunque ya no estén en ella.
+    /// Los de la configuración, siempre, y después los de sus copias sin terminar y sus posiciones abiertas.
     fn symbols_of(&self, account: AccountId) -> Vec<String> {
         let mut symbols = self.settings.symbols_of(account);
-        for copy in self.unfinished().filter_map(|t| t.copy.as_ref()).filter(|c| c.slave == account) {
-            if !symbols.contains(&copy.symbol) {
-                symbols.push(copy.symbol.clone());
-            }
-        }
+        let copies = self.unfinished().filter_map(|t| t.copy.as_ref()).filter(|c| c.slave == account).map(|c| &c.symbol);
+        let open = self.accounts.get(&account).into_iter().flat_map(|a| &a.positions).map(|p| &p.symbol);
+        let others: BTreeSet<&String> = copies.chain(open).filter(|s| !symbols.contains(s)).collect();
+        let others: Vec<String> = others.into_iter().cloned().collect();
+        symbols.extend(others);
         symbols
+    }
+
+    fn update_symbols(&mut self, account: AccountId) {
+        let symbols = self.symbols_of(account);
+        if let Some(connection) = self.connections.get_mut(&account).filter(|c| c.symbols != symbols) {
+            connection.link.send(&ToTerminal::Symbols { symbols: symbols.clone() });
+            connection.symbols = symbols;
+        }
     }
 
     fn check(&self, hello: &Hello) -> std::result::Result<(), String> {
@@ -202,6 +241,7 @@ impl Engine {
                 }
                 let seq = snapshot.seq;
                 let valid = snapshot.valid;
+                let seen = snapshot.clone();
                 let snapshot = match snapshot.into_core() {
                     Ok(snapshot) => snapshot,
                     Err(error) => return self.reject_message(account, &error),
@@ -212,9 +252,12 @@ impl Engine {
                 }
                 connection.link.send(&ToTerminal::Ack { seq });
                 self.input(Input::Snapshot { account, snapshot: snapshot.clone() })?;
+                self.accounts.entry(account).or_default().see(&seen);
+                self.update_symbols(account);
                 self.ask_results(account, &snapshot)
             }
             Ok(FromTerminal::Symbols { symbols }) => {
+                self.accounts.entry(account).or_default().symbols = Some(symbols.clone());
                 self.input(Input::Symbols { account, specs: protocol::specs(symbols) })
             }
             Ok(FromTerminal::Result(result)) => {
@@ -240,8 +283,13 @@ impl Engine {
                 self.reject_message(account, "las velas contienen un número imposible")
             }
             Ok(FromTerminal::Closed { positions, done }) => self.save_results(account, positions, done),
-            // Todavía no se usan.
-            Ok(FromTerminal::Candles(_) | FromTerminal::Managed(_)) => Ok(()),
+            Ok(FromTerminal::Candles(candles)) => {
+                if let Some(connection) = self.connections.get(&account) {
+                    self.panels.candles(candles, &connection.charted); // solo se piden a la maestra
+                }
+                Ok(())
+            }
+            Ok(FromTerminal::Managed(_)) => Ok(()), // todavía no se usa
             Ok(FromTerminal::Hello(_)) => self.reject_message(account, "saludo repetido"),
             Err(error) => self.reject_message(account, &error),
         }
@@ -364,19 +412,49 @@ impl Engine {
         Ok(())
     }
 
+    /// Lo que hayan pedido los paneles y el estado, si toca. Sin paneles no hace nada.
+    fn update_panels(&mut self) -> Result<()> {
+        let master = self.settings.rules.master;
+        let connection = self.connections.get_mut(&master);
+        let (link, charted) = connection.map(|c| (&c.link, &mut c.charted)).unzip();
+        if let (Some(request), Some(link)) = (self.panels.chart(charted), link) {
+            link.send(&request);
+        }
+        self.panels.send_candles(self.results.offset(master));
+        if self.panels.state_due() {
+            let trades = self.state.iter().flat_map(State::trades);
+            let offset = |account| self.results.offset(account);
+            let notices = self.recent.iter().cloned();
+            let state = view::state(&self.settings, &self.accounts, trades, offset, notices, unix_ms()?);
+            self.panels.send_state(state);
+        }
+        Ok(())
+    }
+
     // --- Avisos y comandos ---
 
     fn notify(&mut self, notice: &Notice) -> Result<()> {
         let text = notice::text(notice);
         self.log(&text)?;
-        self.notices.push((unix_ms()?, text.clone()));
+        let source = |p: PositionId| {
+            self.state.iter().flat_map(State::trades).find(|t| t.id.position == p).map(|t| &t.source)
+        };
+        let for_panel = notice::for_panel(notice, &Names { accounts: &self.settings.names, source: &source });
+        let at = unix_ms()?;
+        self.notices.push((at, for_panel.clone()));
+        self.recent.push_front((at, for_panel));
+        self.recent.truncate(NOTICES_SHOWN);
         match notice {
             Notice::TerminalUp { account } => {
                 self.down.remove(account);
+                let seen = self.accounts.entry(*account).or_default();
+                (seen.up, seen.down_since) = (true, None);
                 return Ok(()); // buena noticia: basta con la consola
             }
             Notice::TerminalDown { account } => {
                 self.down.insert(*account);
+                let seen = self.accounts.entry(*account).or_default();
+                (seen.up, seen.down_since) = (false, Some(at));
             }
             _ => {}
         }

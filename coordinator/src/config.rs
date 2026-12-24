@@ -17,6 +17,8 @@ pub struct Settings {
     pub currency: String,
     /// Servidor de bróker esperado de cada cuenta.
     pub servers: BTreeMap<AccountId, String>,
+    /// Cómo se llama cada cuenta en el panel.
+    pub names: BTreeMap<AccountId, String>,
     pub rules: Config,
 }
 
@@ -39,6 +41,7 @@ fn default_port() -> u16 {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Master {
+    nombre: Option<String>,
     cuenta: u64,
     servidor: String,
 }
@@ -46,6 +49,7 @@ struct Master {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Slave {
+    nombre: Option<String>,
     cuenta: u64,
     servidor: String,
     lotaje: Lot,
@@ -79,12 +83,15 @@ impl Settings {
 
         let master = AccountId(file.maestra.cuenta);
         let mut servers = BTreeMap::from([(master, file.maestra.servidor)]);
+        let name = |given: Option<String>, default: String| given.filter(|n| !n.trim().is_empty()).unwrap_or(default);
+        let mut names = BTreeMap::from([(master, name(file.maestra.nombre, "Maestra".into()))]);
         let mut slaves = Vec::new();
-        for slave in file.seguidora {
+        for (number, slave) in (1..).zip(file.seguidora) {
             let account = AccountId(slave.cuenta);
             if servers.insert(account, slave.servidor).is_some() {
                 return Err(format!("la cuenta {} aparece dos veces", account.0).into());
             }
+            names.insert(account, name(slave.nombre, format!("Seguidora {number}")));
             if let Some(name) = slave.simbolos.keys().find(|name| !file.simbolo.contains_key(*name)) {
                 return Err(format!("la cuenta {} usa {name}, que no tiene su apartado [simbolo.{name}]", account.0).into());
             }
@@ -113,14 +120,19 @@ impl Settings {
             key: file.clave_local,
             currency: file.divisa,
             servers,
+            names,
             rules: Config { master, slaves, symbols },
         })
     }
 
     /// Nombres de los símbolos copiables en esa cuenta.
     pub fn symbols_of(&self, account: AccountId) -> Vec<String> {
-        let renamed = self.rules.slaves.iter().find(|s| s.account == account).map(|s| &s.symbols);
-        let local = |name: &String| renamed.and_then(|r| r.get(name)).unwrap_or(name).clone();
-        self.rules.symbols.keys().map(local).collect()
+        self.rules.symbols.keys().map(|name| self.symbol_in(account, name).to_string()).collect()
+    }
+
+    /// Cómo se llama en esa cuenta un símbolo de la maestra.
+    pub fn symbol_in<'a>(&'a self, account: AccountId, name: &'a str) -> &'a str {
+        let slave = self.rules.slaves.iter().find(|s| s.account == account);
+        slave.and_then(|s| s.symbols.get(name)).map_or(name, String::as_str)
     }
 }

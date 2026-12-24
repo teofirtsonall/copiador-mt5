@@ -1,7 +1,82 @@
 //! Los avisos, en palabras.
 
-use copier_core::{AccountId, Notice, Reason, RestoreError, TradeId, TradeState};
+use std::collections::BTreeMap;
 
+use copier_core::{AccountId, Notice, PositionId, Reason, RestoreError, Side, Source, TradeId, TradeState};
+
+/// De dónde salen los nombres de los avisos del panel.
+pub struct Names<'a> {
+    pub accounts: &'a BTreeMap<AccountId, String>,
+    /// Cómo era en la maestra la operación de esa posición.
+    pub source: &'a dyn Fn(PositionId) -> Option<&'a Source>,
+}
+
+impl Names<'_> {
+    fn account(&self, account: AccountId) -> &str {
+        self.accounts.get(&account).map_or("Una cuenta", String::as_str)
+    }
+
+    fn operation(&self, position: PositionId) -> String {
+        match (self.source)(position) {
+            Some(Source { side: Side::Buy, symbol, .. }) => format!("Compra de {symbol}"),
+            Some(Source { side: Side::Sell, symbol, .. }) => format!("Venta de {symbol}"),
+            None => "Operación".into(),
+        }
+    }
+}
+
+/// Para el panel: con nombres y sin números de cuenta ni de posición.
+pub fn for_panel(notice: &Notice, names: &Names) -> String {
+    let operation = |trade: &TradeId| names.operation(trade.position);
+    let copy = |trade: &TradeId| format!("{} en {}", operation(trade), names.account(slave(trade)));
+    match notice {
+        Notice::NotCopied { position, slaves, reason } => {
+            let accounts: Vec<&str> = slaves.iter().map(|a| names.account(*a)).collect();
+            let place = if slaves.is_empty() { String::new() } else { format!(" en {}", accounts.join(", ")) };
+            format!("{} no copiada{place}: {}.", names.operation(*position), why(*reason))
+        }
+        Notice::Rejected { trade, reason } => {
+            format!("{} no abierta en {}: {}.", operation(trade), names.account(slave(trade)), why(*reason))
+        }
+        Notice::Unresolved { trade } => {
+            format!("{}: no se sabe si se abrió. La cuenta queda reservada hasta aclararlo.", copy(trade))
+        }
+        Notice::CloseUnconfirmed { trade, account } => format!(
+            "{} ya no aparece en {}, pero su historial no confirma el cierre. Revísala.",
+            operation(trade),
+            names.account(*account)
+        ),
+        Notice::StillClosing { trade } => format!("{}: la copia sigue sin cerrarse. Se reintenta.", copy(trade)),
+        Notice::CannotFinish { trade } => {
+            format!("{}: la copia sigue abierta o no se puede comprobar. Ciérrala en su terminal.", copy(trade))
+        }
+        Notice::StopsRejected { trade } => {
+            format!("{}: no se pudo cambiar el SL o TP. La copia conserva el anterior.", copy(trade))
+        }
+        Notice::ReductionRejected { trade } => {
+            format!("{}: no se pudo cerrar en parte. La copia conserva su volumen.", copy(trade))
+        }
+        Notice::ReductionDeferred { trade } => {
+            format!("{}: cierre parcial aplazado, porque es menor que el mínimo del bróker.", copy(trade))
+        }
+        Notice::MasterGrew { trade } => format!("{} aumentó en la maestra. Las copias no aumentan.", operation(trade)),
+        Notice::LateCopy { trade } => {
+            format!("{}: la copia apareció cuando ya había terminado. Se está cerrando.", copy(trade))
+        }
+        Notice::ForeignPosition { account, .. } => {
+            format!("{} está ocupada por una posición que no es del copiador.", names.account(*account))
+        }
+        Notice::TerminalDown { account } => format!("{} no responde.", names.account(*account)),
+        Notice::TerminalUp { account } => format!("{} está conectada.", names.account(*account)),
+        Notice::TradingOff { account } => format!(
+            "{} no permite operar: no recibe copias ni cambios de SL, TP o volumen. Revisa el trading algorítmico y la \
+             autorización del EA.",
+            names.account(*account)
+        ),
+    }
+}
+
+/// Para la consola.
 pub fn text(notice: &Notice) -> String {
     match notice {
         Notice::NotCopied { position, slaves, reason } => {

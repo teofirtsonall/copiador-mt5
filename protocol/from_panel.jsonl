@@ -1,0 +1,9 @@
+{"type":"panel","version":2,"key":"una-clave","read_only":false}
+{"type":"request","id":"a1","action":"chart","symbols":["GOLD"]}
+{"type":"request","id":"a2","action":"history","from":1797980400000,"to":1798066800000}
+{"type":"request","id":"a3","action":"move","position":"500000001","sl":3640.0}
+{"type":"request","id":"a4","action":"close","position":"500000001"}
+{"type":"request","id":"a5","action":"close_copy","position":"500000001","account":"2001"}
+{"type":"request","id":"a6","action":"pause","account":null,"paused":true}
+{"type":"request","id":"a7","action":"lot","account":"2001","mode":"multiplier","factor":0.5}
+{"type":"request","id":"a8","action":"symbol","name":"GOLD","max_deviation":0.3,"aliases":{"2002":"XAUUSD"}}

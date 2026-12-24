@@ -157,6 +157,10 @@ impl Raw {
         self.0.read_line(&mut line).unwrap_or_default();
         line
     }
+
+    pub fn stream(&self) -> TcpStream {
+        self.0.get_ref().try_clone().unwrap()
+    }
 }
 
 pub fn hello(account: u64) -> Hello {
@@ -189,7 +193,9 @@ pub struct Inside {
     pub blank: bool,
     pub balance: f64,
     pub slippage: f64,
+    /// Los símbolos pedidos con `welcome` o `symbols`, y cada `chart`.
     pub asked: Vec<String>,
+    pub charts: Vec<Vec<String>>,
     pub account: u64,
     /// Posiciones cerradas y desde cuándo las muestra el historial.
     pub closings: Vec<(u64, ClosedPosition)>,
@@ -352,6 +358,10 @@ impl Inside {
         Some(FromTerminal::Closed { done, positions })
     }
 
+    pub fn server_time(&self) -> i64 {
+        self.stopped_at.unwrap_or(self.broker + self.now as i64)
+    }
+
     fn snapshot(&self, seq: u64) -> Snapshot {
         let wanted = |h: &&History| self.tracked.0.contains(&h.position) || self.tracked.1.contains(&h.magic);
         Snapshot {
@@ -360,7 +370,7 @@ impl Inside {
             taken_at: self.now,
             valid: !self.invalid,
             trading_allowed: true,
-            server_time: self.stopped_at.unwrap_or(self.broker + self.now as i64),
+            server_time: self.server_time(),
             balance: self.balance,
             pending_orders: 0,
             trade_problem: String::new(),
@@ -380,15 +390,13 @@ impl Inside {
                 let result = (!self.frozen).then(|| self.execute(order, now));
                 return result.filter(|_| !self.mute_results);
             }
-            ToTerminal::Welcome { symbols, .. } => self.asked = symbols,
+            ToTerminal::Welcome { symbols, .. } | ToTerminal::Symbols { symbols } => self.asked = symbols,
+            ToTerminal::Chart { symbols } => self.charts.push(symbols),
             ToTerminal::ClosedSince { since } => {
                 self.requests.push(since);
                 self.asking = Some(vec![]);
             }
-            ToTerminal::Refused { .. }
-            | ToTerminal::Symbols { .. }
-            | ToTerminal::Chart { .. }
-            | ToTerminal::Manage(_) => {}
+            ToTerminal::Refused { .. } | ToTerminal::Manage(_) => {}
         }
         None
     }

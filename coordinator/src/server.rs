@@ -9,9 +9,13 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
 use crate::Result;
 use crate::config::Settings;
 use crate::engine::{Engine, Message};
+use crate::panel::{self, FromPanel, PanelHello, PanelLink, ToPanel};
 use crate::protocol::{FromTerminal, ToTerminal, line};
 
 /// Contador de Windows en milisegundos: el mismo que lee el EA.
@@ -20,6 +24,8 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 const MAX_LINE: u64 = 1024 * 1024;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Un panel que pide sin parar no puede llenar la cola que comparte con las terminales.
+const REQUEST_PAUSE: Duration = Duration::from_millis(10);
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -119,12 +125,24 @@ fn read(id: u64, stream: TcpStream, tx: &Sender<Message>) {
         Err(_) => return,
     };
     let mut reader = BufReader::new(stream);
-    let hello = match next(&mut reader) {
-        Some(Ok(FromTerminal::Hello(hello))) => hello,
-        Some(_) => return link.refuse("el primer mensaje no es un saludo válido"),
-        None => return,
-    };
+    let Some(first) = next::<Value>(&mut reader) else { return };
     let _ = reader.get_ref().set_read_timeout(None);
+    let first = first.unwrap_or_default();
+    let hello = if first["type"] == "panel" {
+        match serde_json::from_value(first) {
+            Ok(FromPanel::Panel(hello)) => {
+                drop(link); // tiene la suya
+                return read_panel(id, reader, hello, tx);
+            }
+            _ => None,
+        }
+    } else {
+        match serde_json::from_value(first) {
+            Ok(FromTerminal::Hello(hello)) => Some(hello),
+            _ => None,
+        }
+    };
+    let Some(hello) = hello else { return link.refuse("el primer mensaje no es un saludo válido") };
     if tx.send(Message::Hello(id, hello, link.clone())).is_err() {
         return;
     }
@@ -136,11 +154,36 @@ fn read(id: u64, stream: TcpStream, tx: &Sender<Message>) {
     let _ = tx.send(Message::Closed(id));
 }
 
-/// La línea siguiente, o `None` si la conexión terminó.
-fn next(reader: &mut BufReader<TcpStream>) -> Option<std::result::Result<FromTerminal, String>> {
+fn read_panel(id: u64, mut reader: BufReader<TcpStream>, hello: PanelHello, tx: &Sender<Message>) {
+    let Ok(link) = PanelLink::new(reader.get_ref()) else { return };
+    let mut alive = tx.send(Message::Panel(id, hello, link.clone())).is_ok();
+    while alive && let Some(Ok(line)) = next_line(&mut reader) {
+        if link.is_closing() {
+            break;
+        }
+        match panel::request(&line) {
+            Ok(request) => alive = tx.send(Message::Request(id, request)).is_ok(),
+            Err(id) => {
+                link.push(&ToPanel::Reply { id, ok: false, error: Some(panel::NOT_UNDERSTOOD.into()), data: None });
+            }
+        }
+        thread::sleep(REQUEST_PAUSE);
+    }
+    if !link.is_closing() {
+        link.close(); // si se le rechazó, cierra su hilo, cuando le haya dado tiempo a leerlo
+    }
+    let _ = tx.send(Message::PanelClosed(id));
+}
+
+/// El mensaje siguiente, o `None` si la conexión terminó.
+fn next<T: DeserializeOwned>(reader: &mut BufReader<TcpStream>) -> Option<std::result::Result<T, String>> {
+    Some(next_line(reader)?.and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string())))
+}
+
+fn next_line(reader: &mut BufReader<TcpStream>) -> Option<std::result::Result<Vec<u8>, String>> {
     let mut bytes = Vec::new();
     match reader.by_ref().take(MAX_LINE).read_until(b'\n', &mut bytes) {
-        Ok(_) if bytes.ends_with(b"\n") => Some(serde_json::from_slice(&bytes).map_err(|e| e.to_string())),
+        Ok(_) if bytes.ends_with(b"\n") => Some(Ok(bytes)),
         Ok(n) if n as u64 == MAX_LINE => Some(Err("mensaje demasiado largo".into())),
         _ => None,
     }

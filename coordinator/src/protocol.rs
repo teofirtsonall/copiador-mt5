@@ -115,7 +115,7 @@ pub struct Position {
     pub profit: f64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WireSide {
     Buy,
@@ -175,8 +175,10 @@ pub struct Candles {
     /// `true` si sustituyen a las que había.
     pub reset: bool,
     /// Hora de apertura, apertura, máximo, mínimo y cierre.
-    pub candles: Vec<(i64, f64, f64, f64, f64)>,
+    pub candles: Vec<Candle>,
 }
+
+pub type Candle = (i64, f64, f64, f64, f64);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Managed {
@@ -262,7 +264,7 @@ pub struct Manage {
     pub action: ManageAction,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum ManageAction {
     Change {

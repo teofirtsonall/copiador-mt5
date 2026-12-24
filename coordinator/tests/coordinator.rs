@@ -1,5 +1,6 @@
 //! El coordinador visto desde fuera: qué órdenes salen, qué se guarda y qué se avisa.
 
+#[allow(dead_code)] // cada archivo de pruebas usa una parte
 mod common;
 use std::thread::sleep;
 use std::time::Duration;

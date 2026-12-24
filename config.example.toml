@@ -7,11 +7,13 @@ clave_local = "cambia-este-texto" # la misma en cada EA
 divisa = "USD"                    # todas las cuentas deben usarla
 
 [maestra]
+# nombre = "Maestra" # cómo se llama en el panel; si falta, "Maestra", "Seguidora 1"…
 cuenta = 1001
 servidor = "Broker-Demo"
 
 # En caso de empate, reciben operaciones en este orden.
 [[seguidora]]
+# nombre = "Seguidora 1"
 cuenta = 2001
 servidor = "Broker-Demo"
 lotaje = { modo = "mismo" }

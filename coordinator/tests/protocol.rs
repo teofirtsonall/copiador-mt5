@@ -1,5 +1,6 @@
 //! Los ejemplos de `protocol/` son el contrato con el EA: ambos lados los leen.
 
+use coordinator::panel::{FromPanel, ToPanel};
 use coordinator::protocol::{self, FromTerminal, ToTerminal};
 use copier_core::*;
 use serde::{Serialize, de::DeserializeOwned};
@@ -29,6 +30,12 @@ fn terminal_messages_match_the_examples() {
         other => panic!("{other:?}"),
     });
     assert_eq!(outcomes.collect::<Vec<_>>(), [Outcome::Done, Outcome::NotSent]);
+}
+
+#[test]
+fn panel_messages_match_the_examples() {
+    round_trip::<FromPanel>(include_str!("../../protocol/from_panel.jsonl"));
+    round_trip::<ToPanel>(include_str!("../../protocol/to_panel.jsonl"));
 }
 
 #[test]

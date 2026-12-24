@@ -1,6 +1,6 @@
-# Protocolo entre el EA y el coordinador
+# Protocolo del coordinador con el EA y con el panel
 
-TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los ejemplos de `protocol/` son el contrato: las pruebas de Rust los leen y el EA debe leer los mismos.
+TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los ejemplos de `protocol/` son el contrato: las pruebas de Rust los leen, y el EA y el panel deben leer los mismos. Hasta «Panel», todo es entre el EA y el coordinador.
 
 - Los identificadores de cuenta, posición y `magic` viajan como texto.
 - `taken_at`, `expires_at` y `at` son `GetTickCount64`. `server_time`, `opened_at` y `since` son milisegundos de la hora del bróker.
@@ -49,9 +49,9 @@ Un número imposible en una foto, en `closed` o en `candles` cierra la conexión
 | `track` | Sustituye su lista: añade a cada foto el historial de `positions` y el de las aperturas con esos `magics`, buscando desde dos días antes de su `since` |
 | `order` | Repite sus comprobaciones y la envía con `OrderSendAsync` |
 | `alert` | Muestra el texto |
-| `symbols` | Sustituye los símbolos de `welcome` y envía sus datos |
+| `symbols` | Sustituye los símbolos de `welcome` y envía sus datos. Son los configurados, siempre, los de sus copias sin terminar y los de sus posiciones abiertas |
 | `closed_since` | Envía en `closed` las posiciones cerradas desde `since`, hora del bróker |
-| `chart` | Sustituye los símbolos de los que envía `candles` |
+| `chart` | Sustituye los símbolos de los que envía `candles`. Solo se manda a la maestra, como mucho una vez por segundo: lo que miran los paneles, y vacío cuando no queda ninguno |
 | `manage` | Cambia (`action: "change"`, con `sl` y `tp`) o cierra (`action: "close"`) la posición `position` y contesta `managed`. Un `sl` o `tp` ausente conserva el que tenga |
 | `refused` | Muestra el motivo. El coordinador cierra la conexión |
 
@@ -67,3 +67,39 @@ Antes de cualquiera, el EA comprueba que la cuenta es demo y es la autorizada en
 - `reduce`: cierra lo que sobre hasta dejar `remaining`. No se envía si hay algo en `in_flight`.
 
 Un mensaje no válido o un cambio de cuenta en la terminal cierran la conexión. El EA reintenta cada segundo, o a los 10 segundos si recibió `refused`.
+
+## Panel
+
+La aplicación del panel se conecta al mismo puerto. Se distingue por el `type` de su primera línea; el límite de línea y los 5 segundos para saludar son los mismos. Puede haber varias conexiones, hasta 8. Ejemplos en `protocol/from_panel.jsonl` y `protocol/to_panel.jsonl`.
+
+**La copia nunca espera al panel.** El estado se construye después de las reglas y las órdenes, solo si hay alguien, y cada conexión tiene su propio hilo de escritura. Si el panel va lento, recibe solo el estado más reciente. Si acumula 256 mensajes sin salir, o no lee nada durante 2 segundos con la conexión llena, se le corta. Las peticiones se leen de una en una, con 10 ms entre ellas.
+
+| Del panel | Qué hace |
+|---|---|
+| `panel` | Lo primero: versión, clave local y `read_only`. Si no vale, la respuesta es `refused` y se cierra |
+| `request` | Pide una `action`, con un `id` de hasta 100 letras que se repite en la respuesta |
+
+Con `read_only: true` solo se admite `history`. De momento funciona `chart`, con 8 símbolos como máximo: sustituye a la lista anterior de esa conexión. Las demás acciones contestan «Aún no disponible».
+
+| Al panel | Cuándo |
+|---|---|
+| `state` | Al conectar y cuando algo cambia, como mucho cada 250 ms |
+| `candles` | Tras `chart`: todas las que haya, hasta 120, con `reset: true`, y después las nuevas |
+| `reply` | Una vez por petición: si se acepta. Si no se entiende, `ok` es falso y la conexión sigue; sin un `id` legible, va vacío |
+| `outcome` | Tras `move` o `close` aceptados: lo que respondió la maestra. Todavía no se usa |
+
+- Todas las horas son del PC, en milisegundos desde 1970. Mientras no se conoce la hora del bróker, `opened_at` es `null` y las velas esperan.
+- **Cuentas.** `up` dice si responde. Si no, se ven su saldo y sus posiciones de la última foto válida, y `down_since` dice desde cuándo; es `null` si aún no se sabe si responde. `balance` es `null` hasta la primera foto. En las posiciones, un `sl` o `tp` igual a cero significa «sin valor», y `symbol` es el nombre en esa cuenta.
+- **Símbolos.** Los configurados y los de posiciones abiertas que no lo están (`configured: false`). `digits`, `tick_size` y `tick_value` son `null` si no se conocen o no son posibles. `missing_in` son las cuentas que han mandado sus símbolos y no lo tienen.
+- **Avisos.** Los 20 últimos, el más reciente primero, con nombres y sin números de cuenta. La consola sigue usando números.
+
+**`copies`.** Una entrada por seguidora para cada posición abierta de la maestra, y una por cada copia sin terminar. `position` es la de la copia, si se conoce, y `reason`, el nombre del motivo; es `null` si no hay motivo.
+
+| `status` | Cuándo |
+|---|---|
+| `same` | Mismo SL y TP que la maestra |
+| `changing`, `moves_on_return` | Difiere y el copiador aún tiene que cambiarlo; el segundo, si la seguidora no responde |
+| `sl_differs`, `tp_differs` | Difiere y no hay cambio pendiente: lo puso el usuario o lo rechazó el bróker. Si difieren los dos, `sl_differs` |
+| `closing`, `closes_on_return` | Falta confirmar su cierre; el segundo, si la seguidora no responde |
+| `unconfirmed` | No se sabe si se abrió, o está abierta y su cuenta no la muestra |
+| `not_copied` | No se copió, o la copia ya terminó |
