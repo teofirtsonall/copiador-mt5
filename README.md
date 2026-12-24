@@ -2,7 +2,7 @@
 
 Copia cada operación de una cuenta maestra de MetaTrader 5 en todas las cuentas seguidoras. Cada seguidora tiene como máximo una posición: si está ocupada, esa operación no se copia en ella y se avisa.
 
-**Estado:** las reglas, el coordinador y el EA están hechos y probados con un MT5 simulado. La versión que copia en una sola seguidora pasó las pruebas en cuentas demo; falta repetirlas copiando en todas.
+**Estado:** las reglas, el coordinador y el EA están hechos y probados con un MT5 simulado. En cuentas demo, copiar en todas se ha comprobado con una operación; los 50 ciclos y los 20 cortes se hicieron con la versión anterior, que copiaba en una sola.
 
 ## Pruebas automáticas
 
