@@ -6,40 +6,46 @@ const CANDLES_KEPT = 120;
 export type Live = {
   connection: Connection;
   state: PanelState | null;
-  /** `problem`: por qué no hay velas de ese símbolo. */
-  chart: { symbol: string; candles: Candle[]; problem: string | null } | null;
+  /** La hora del último estado, que sin conexión sigue avanzando: lo de ayer se ve como de ayer. */
+  now: number;
+  /** `problem`: por qué no hay velas de ese símbolo. `old`: son de antes de un corte, y puede faltar un trozo. */
+  chart: { symbol: string; candles: Candle[]; problem: string | null; old: boolean } | null;
   /** Se cortó el flujo y desde entonces no ha llegado nada. */
   cut: boolean;
 };
 
-export const START: Live = { connection: { status: "connecting", reason: null }, state: null, chart: null, cut: false };
+export const START: Live = { connection: { status: "connecting", reason: null }, state: null, now: 0, chart: null, cut: false };
 
 /** Se cortó el flujo entre la pestaña y el panel. */
 export const LOST = { type: "lost" } as const;
 
+type Clock = { type: "clock"; now: number };
+
 const GONE = "El panel no responde";
 
-export function receive(before: Live, message: LiveMessage | typeof LOST): Live {
+export function receive(before: Live, message: LiveMessage | typeof LOST | Clock): Live {
+  if (message.type === "clock") return { ...before, now: message.now };
   const live = message.type !== "lost" && before.cut ? { ...before, cut: false } : before;
+  const oldChart = live.chart && { ...live.chart, old: true };
   switch (message.type) {
     case "connection":
-      return { ...live, connection: { status: message.status, reason: message.reason } };
+      return { ...live, connection: { status: message.status, reason: message.reason }, chart: message.status === "up" ? live.chart : oldChart };
     case "state":
-      return { ...live, state: message };
+      return { ...live, state: message, now: message.at };
     case "candles": {
       const { symbol, reset, candles } = message;
-      const kept = !reset && live.chart?.symbol === symbol ? live.chart.candles : [];
-      const byTime = new Map([...kept, ...candles].map((c) => [c[0], c]));
+      const kept = !reset && live.chart?.symbol === symbol ? live.chart : null;
+      const byTime = new Map([...(kept?.candles ?? []), ...candles].map((c) => [c[0], c]));
       const merged = [...byTime.values()].sort((a, b) => a[0] - b[0]).slice(-CANDLES_KEPT);
-      return { ...live, chart: { symbol, candles: merged, problem: null } };
+      return { ...live, chart: { symbol, candles: merged, problem: null, old: kept?.old ?? false } };
     }
     case "no_chart":
-      return { ...live, chart: { symbol: message.symbol, candles: [], problem: message.reason } };
+      return { ...live, chart: { symbol: message.symbol, candles: [], problem: message.reason, old: false } };
     case "lost":
       // El panel corta tras decir un fallo de configuración, y lo repite en cada intento: ese motivo vale
       // hasta que un intento acabe sin nada.
-      if (!live.cut && (live.connection.status === "down" || live.connection.status === "refused")) return { ...live, cut: true };
-      return { ...live, cut: true, connection: { status: "down", reason: GONE } };
+      if (!live.cut && (live.connection.status === "down" || live.connection.status === "refused")) return { ...live, chart: oldChart, cut: true };
+      return { ...live, chart: oldChart, cut: true, connection: { status: "down", reason: GONE } };
     default:
       return live;
   }

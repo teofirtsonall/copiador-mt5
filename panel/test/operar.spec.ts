@@ -125,6 +125,11 @@ test("maestra desconectada", async ({ page, office }) => {
   await expect(side(page)).toContainText("La maestra no está conectada desde las 10:58.");
   await expect(side(page)).toContainText("Las copias siguen abiertas, con su SL y su TP puestos en el bróker.");
   await fits(page);
+  // Nada suyo parece de ahora, ni se dice que las copias la siguen.
+  for (const old of [".pl.sl", ".pl.tp", ".ch div:nth-of-type(3) b", ".ch div:nth-of-type(4) b"]) {
+    await expect(shown(page).locator(old), old).toHaveCSS("opacity", "0.6");
+  }
+  await expect(page.getByText("las copias siguen a la maestra")).toHaveCount(0);
   await photo(page, "maestra-desconectada");
   await account(page, "Seguidora 1").click();
   await expect(side(page)).toContainText("Stop Loss3.633,51Take Profit3.660,00EstadoIgual que la maestra");
@@ -381,4 +386,71 @@ test("si se cierra la operación elegida, se pasa a la que toca", async ({ page,
   office.show(state);
   await expect(shown(page).locator(".ch")).toContainText("Entrada3.644,02");
   await expect(page.locator("tbody tr")).toHaveCount(1);
+});
+
+/** Lo opaco que se ve algo, contando lo que lo contiene. */
+const opacity = (page: Page, selector: string) => page.locator(selector).first().evaluate((e) => {
+  let seen = 1;
+  for (let at: Element | null = e; at; at = at.parentElement) seen *= Number(getComputedStyle(at).opacity);
+  return Number(seen.toFixed(2));
+});
+
+test("tras reconectar, las velas de antes siguen atenuadas hasta que llegan las nuevas", async ({ page, office }) => {
+  const state = scene();
+  state.accounts.forEach((a) => (a.positions = [])); // sin operación, el precio sale de la última vela
+  state.copies = [];
+  office.show(state);
+  await open(page);
+  expect([await opacity(page, ".chart svg"), await opacity(page, ".pl.now")]).toEqual([1, 1]);
+  await office.fake.stop();
+  await expect(alert(page)).toHaveCount(1);
+  office.fake.answer = ({ id }) => ({ type: "reply", id, ok: true, error: null, data: null }); // aún sin velas
+  await office.fake.listen();
+  await expect(alert(page)).toHaveCount(0);
+  expect(await opacity(page, ".sum")).toBe(1);
+  expect(await opacity(page, ".chart svg")).toBe(0.45);
+  expect([await opacity(page, ".pl.now"), await opacity(page, ".ch div b")]).toEqual([0.6, 0.6]);
+  await photo(page, "velas-de-antes");
+  office.show(state, candles(3650));
+  await expect(page.locator(".chart svg")).toHaveCSS("opacity", "1");
+  expect(await opacity(page, ".pl.now")).toBe(1);
+});
+
+test("si nada cambia y pasa la medianoche, lo de ayer lleva su día", async ({ page, office }) => {
+  const state = scene();
+  state.at = new Date(2026, 11, 24, 23, 59, 57).getTime();
+  Object.assign(state.accounts[2], { up: false, down_since: state.at - 60_000 });
+  state.notices = [{ at: state.at - 60_000, text: "Seguidora 2 no responde." }];
+  office.show(state);
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  await expect(side(page)).toContainText("Sin conexión desde las 23:58.");
+  await expect(page.locator(".feed p")).toHaveText("23:58Seguidora 2 no responde.");
+  // Solo llegan latidos.
+  await expect(side(page)).toContainText("Sin conexión desde el 24 dic a las 23:58.");
+  await expect(page.locator(".feed p")).toHaveText("24 dicSeguidora 2 no responde.");
+});
+
+test("con el coordinador cerrado toda la noche, los avisos de ayer llevan su día", async ({ page, office }) => {
+  await page.clock.install();
+  await open(page);
+  await expect(page.locator(".feed p").first()).toContainText("10:51");
+  await office.fake.stop();
+  await expect(alert(page)).toHaveCount(1);
+  await page.clock.fastForward("14:00:00");
+  await expect(page.locator(".feed p").first()).toContainText("24 dic");
+});
+
+test("coordinador congelado: a los 6 s se dice y se atenúa", async ({ page, office }) => {
+  await open(page);
+  office.fake.beats = false;
+  office.fake.greets = false;
+  try {
+    await expect(alert(page)).toHaveText("El coordinador no responde. Las cifras son las últimas que llegaron.", { timeout: 9_000 });
+    expect(await opacity(page, ".sum")).toBe(0.45);
+    await photo(page, "coordinador-congelado");
+  } finally {
+    office.fake.beats = office.fake.greets = true;
+  }
+  await expect(alert(page)).toHaveCount(0, { timeout: 10_000 });
 });

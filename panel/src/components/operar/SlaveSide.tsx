@@ -6,7 +6,7 @@ import { Money, Row } from "./bits";
 
 const MODES = { same: "El mismo que la maestra", multiplier: "Multiplicar por un factor", proportional: "Proporcional al saldo" };
 
-export function SlaveSide({ state, account }: { state: PanelState; account: Account }) {
+export function SlaveSide({ state, now, account }: { state: PanelState; now: number; account: Account }) {
   const { up, lot, down_since, trade_problem } = account;
   const paused = state.paused || account.paused;
   const copy = copyOf(state, account.account);
@@ -23,7 +23,7 @@ export function SlaveSide({ state, account }: { state: PanelState; account: Acco
   return (
     <div className="tk">
       <h2>{account.name}</h2>
-      {!up && <p className="ban">Sin conexión{down_since !== null && ` ${since(down_since, state.at)}`}. Mientras tanto no recibe operaciones nuevas.</p>}
+      {!up && <p className="ban">Sin conexión{down_since !== null && ` ${since(down_since, now)}`}. Mientras tanto no recibe operaciones nuevas.</p>}
       {up && trade_problem && <p className="ban">No puede operar: {trade_problem}. Mientras tanto no recibe operaciones ni cambios.</p>}
       <p className="mu">
         {paused ? "En pausa: no copia operaciones nuevas." : !up ? "Volverá a copiar cuando se conecte." : trade_problem ? "Volverá a copiar cuando se arregle." : "Copia las operaciones nuevas."}

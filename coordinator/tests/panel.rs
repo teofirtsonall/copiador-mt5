@@ -135,7 +135,7 @@ fn a_line_over_16_kib_closes_an_admitted_panel() {
 }
 
 #[test]
-fn the_state_arrives_on_connecting_and_when_something_changes() {
+fn the_state_arrives_on_connecting_on_changes_and_every_two_seconds() {
     let office = Office::open();
     let panel = Panel::open(&office, false);
     eventually("llega el primero", || !panel.states().is_empty());
@@ -164,14 +164,21 @@ fn the_state_arrives_on_connecting_and_when_something_changes() {
     assert!((3..=most).contains(&sent), "{sent}");
     let profit = master.with(|t| t.positions[0].profit);
     eventually("llega el último", || panel.shows(|s| s.accounts[0].positions[0].profit == profit));
-    // Y ninguno si nada cambia.
+    // Si nada cambia, uno cada 2 s como mucho, con la hora de ese momento.
     eventually("se conoce la hora del bróker", || {
         panel.shows(|s| s.accounts.iter().all(|a| a.positions.iter().all(|p| p.opened_at.is_some())))
     });
     sleep(Duration::from_millis(600));
-    let quiet = panel.states().len();
-    sleep(Duration::from_millis(700));
-    assert_eq!(panel.states().len(), quiet);
+    let (quiet, mut last) = (panel.states().len(), Instant::now());
+    for beat in 1..=3 {
+        eventually("llega el latido", || panel.states().len() >= quiet + beat);
+        let waited = last.elapsed();
+        assert!(waited < Duration::from_millis(2_200), "{beat}: {waited:?}");
+        last = Instant::now();
+        let state = panel.states().pop().unwrap();
+        assert!((state.at - unix()).abs() < 500, "{} y son las {}", state.at, unix());
+    }
+    assert_eq!(panel.states().len(), quiet + 3); // y no más de los necesarios
     // Otro panel recibe el suyo igualmente, con los avisos.
     let other = Panel::open(&office, true);
     eventually("llega al segundo", || other.shows(same(2)));

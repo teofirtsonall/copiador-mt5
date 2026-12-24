@@ -4,9 +4,9 @@ import type { Account, PanelState, Position } from "@/lib/types";
 
 import { Money, Row } from "./bits";
 
-type Props = { state: PanelState; account: Account; trade: Position | null; digits: number };
+type Props = { state: PanelState; now: number; account: Account; trade: Position | null; digits: number };
 
-export function MasterSide({ state, account, trade, digits }: Props) {
+export function MasterSide({ state, now, account, trade, digits }: Props) {
   const copies = trade ? state.copies.filter((c) => c.master === trade.id && copyPosition(state, c)) : [];
   const down = state.accounts.filter((a) => !a.up && copies.some((c) => c.account === a.account)).map((a) => a.name);
   const stop = (value: number, none: string) => <b className={account.up ? "" : "old"}>{value ? price(value, digits) : none}</b>;
@@ -15,7 +15,7 @@ export function MasterSide({ state, account, trade, digits }: Props) {
       <h2>{account.name}</h2>
       {!account.up && (
         <p className="ban">
-          La maestra no está conectada{account.down_since !== null && ` ${since(account.down_since, state.at)}`}.
+          La maestra no está conectada{account.down_since !== null && ` ${since(account.down_since, now)}`}.
           {trade && " Lo que ves de ella es lo último que se supo."}
         </p>
       )}
@@ -33,10 +33,10 @@ export function MasterSide({ state, account, trade, digits }: Props) {
           <div className="fld"><span>Take Profit</span>{stop(trade.tp, "Sin TP")}</div>
           <div className="fld"><span>Stop Loss</span>{stop(trade.sl, "Sin SL")}</div>
           <div className="rk">
-            <Row name="Si salta el SL"><Money value={trade.sl ? valueAt(state, trade.id, trade.sl) : null} unit=" USD" /></Row>
-            <Row name="Si llega al TP"><Money value={trade.tp ? valueAt(state, trade.id, trade.tp) : null} unit=" USD" /></Row>
+            <Row name="Si salta el SL"><Money value={trade.sl ? valueAt(state, trade.id, trade.sl) : null} unit=" USD" old={!account.up} /></Row>
+            <Row name="Si llega al TP"><Money value={trade.tp ? valueAt(state, trade.id, trade.tp) : null} unit=" USD" old={!account.up} /></Row>
           </div>
-          <p className="mu">Mueve y cierra en MT5: las copias siguen a la maestra.</p>
+          {account.up && <p className="mu">Mueve y cierra en MT5: las copias siguen a la maestra.</p>}
         </>
       )}
     </div>

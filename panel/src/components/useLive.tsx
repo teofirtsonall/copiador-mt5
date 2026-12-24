@@ -5,6 +5,7 @@ import { createContext, use, useEffect, useReducer, useState } from "react";
 import { type Live, LOST, receive, START } from "@/lib/live";
 
 const RETRY_MS = 3000;
+const CLOCK_MS = 30_000;
 
 type Watch = (symbol: string | undefined) => void;
 export const LiveContext = createContext<{ live: Live; watch: Watch }>({ live: START, watch: () => {} });
@@ -32,6 +33,16 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       source.close();
     };
   }, [symbol]);
+
+  // Con conexión, la hora llega en cada estado.
+  const lost = live.state !== null && live.connection.status !== "up";
+  const last = live.state?.at ?? 0;
+  useEffect(() => {
+    if (!lost) return;
+    const since = Date.now();
+    const timer = setInterval(() => dispatch({ type: "clock", now: last + Date.now() - since }), CLOCK_MS);
+    return () => clearInterval(timer);
+  }, [lost, last]);
 
   return <LiveContext value={{ live, watch }}>{children}</LiveContext>;
 }

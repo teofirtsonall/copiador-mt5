@@ -9,14 +9,17 @@ import { PanelError } from "./error";
 
 const VERSION = 2;
 const RETRY_MS = 1000;
-/** Para responder a una petición, y para mandar algo tras conectar. */
+/** Para responder a una petición, y para admitirnos tras conectar. */
 const ANSWER_MS = 5000;
+/** Lo más que se espera entre dos estados: el coordinador manda uno cada 2 s aunque nada cambie. */
+const STATE_MS = 6000;
 /** Los límites del coordinador. */
 const MAX_LINE = 16 * 1024;
 const MAX_SYMBOLS = 8;
 const MAX_NAME = 31;
 const CANDLES_KEPT = 120;
 
+const SILENT = "El coordinador no responde";
 const NO_ROOM = `Ya hay ${MAX_SYMBOLS} símbolos con la gráfica abierta. Cierra otra pestaña`;
 
 type Listener = { send: (m: LiveMessage) => void; symbol?: string };
@@ -36,6 +39,9 @@ export class Link {
   readonly #options: { port: number; key: string; readOnly: boolean };
   #socket!: Socket;
   #retry?: NodeJS.Timeout;
+  #silence?: NodeJS.Timeout;
+  /** Se cortó por no decir nada: está conectado, pero parado. */
+  #silent = false;
   #closed = false;
   #connection: Connection = { status: "connecting", reason: null };
   #state: PanelState | null = null;
@@ -139,7 +145,7 @@ export class Link {
     this.#socket = socket;
     this.#charted = [];
     // Un programa ajeno en ese puerto, o un coordinador parado, puede aceptar y no decir nada.
-    const silence = setTimeout(() => socket.destroy(), ANSWER_MS);
+    this.#listen(ANSWER_MS);
     socket.on("connect", () => {
       const { key, readOnly } = this.#options;
       socket.write(`${JSON.stringify({ type: "panel", version: VERSION, key, read_only: readOnly })}\n`);
@@ -147,7 +153,6 @@ export class Link {
     // Se corta por líneas antes de pasar a texto: un trozo puede acabar a mitad de una letra.
     let parts: Buffer[] = [];
     socket.on("data", (chunk) => {
-      clearTimeout(silence);
       for (let end; (end = chunk.indexOf(10)) >= 0; chunk = chunk.subarray(end + 1)) {
         parts.push(chunk.subarray(0, end));
         const line = Buffer.concat(parts).toString("utf8");
@@ -158,10 +163,20 @@ export class Link {
     });
     socket.on("error", () => {}); // después siempre llega `close`
     socket.on("close", () => {
-      clearTimeout(silence);
+      clearTimeout(this.#silence);
       this.#lost();
       if (!this.#closed) this.#retry = setTimeout(() => this.#connect(), Math.max(0, started + RETRY_MS - Date.now()));
     });
+  }
+
+  /** Corta si pasa ese tiempo sin un estado. */
+  #listen(ms: number): void {
+    clearTimeout(this.#silence);
+    this.#silent = false;
+    this.#silence = setTimeout(() => {
+      this.#silent = true;
+      this.#socket.destroy();
+    }, ms);
   }
 
   #receive(line: string): void {
@@ -177,6 +192,7 @@ export class Link {
       case "state": {
         const { type, ...state } = message;
         this.#state = state;
+        this.#listen(STATE_MS);
         // El primer estado es la señal de que el coordinador nos admitió.
         if (!this.connected()) {
           this.#become({ status: "up", reason: null });
@@ -221,7 +237,7 @@ export class Link {
     }
     // Tras rechazarnos cierra él: el motivo sigue valiendo hasta el intento siguiente.
     if (this.#connection.status !== "refused" || !this.#socket.bytesRead) {
-      this.#become({ status: "down", reason: null });
+      this.#become({ status: "down", reason: this.#silent ? SILENT : null });
     }
   }
 

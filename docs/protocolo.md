@@ -83,11 +83,12 @@ Con `read_only: true` solo se admite `history`. De momento funcionan `history` y
 
 | Al panel | Cuándo |
 |---|---|
-| `state` | Al conectar y cuando algo cambia, como mucho cada 250 ms |
+| `state` | Al conectar, cuando algo cambia y, aunque nada cambie, al menos cada 2 s. Como mucho, cada 250 ms |
 | `candles` | Tras `chart`: todas las que haya, hasta 120, con `reset: true`, y después las nuevas |
 | `reply` | Una vez por petición: si se acepta, y en `history`, los datos. Si no se entiende, `ok` es falso y la conexión sigue; sin un `id` legible, va vacío |
 | `outcome` | Tras `move` o `close` aceptados: lo que respondió la maestra. Todavía no se usa |
 
+- `at` es la hora en que se construyó el estado. Si pasan 6 s sin ninguno, el panel da la conexión por caída y vuelve a conectar: el coordinador puede estar parado con la conexión abierta.
 - Todas las horas son del PC, en milisegundos desde 1970. Mientras no se conoce la hora del bróker, `opened_at` es `null` y las velas esperan.
 - **Cuentas.** `up` dice si responde. Si no, se ven su saldo y sus posiciones de la última foto válida, y `down_since` dice desde cuándo; es `null` si aún no se sabe si responde. `balance` es `null` hasta la primera foto. En las posiciones, un `sl` o `tp` igual a cero significa «sin valor», y `symbol` es el nombre en esa cuenta.
 - **Símbolos.** Los configurados y los de posiciones abiertas que no lo están (`configured: false`). `digits`, `tick_size` y `tick_value` son `null` si no se conocen o no son posibles; un `tick_value` de 0 tampoco lo es. `missing_in` son las cuentas que han mandado sus símbolos y no lo tienen.

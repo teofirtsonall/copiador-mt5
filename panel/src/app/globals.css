@@ -67,6 +67,7 @@ h3 { font-weight: 600; padding: 0 14px 6px; }
 /* Gráfica */
 .chart { position: relative; min-height: 0; overflow: hidden; --ax: 74px; }
 .chart svg { position: absolute; left: 0; top: 0; width: calc(100% - var(--ax)); height: calc(100% - 22px); }
+.chart svg.gone { opacity: .45; }
 .plot { position: absolute; left: 0; right: 0; top: 0; bottom: 22px; }
 .wait { position: absolute; inset: 0 var(--ax) 22px 0; display: grid; place-items: center; text-align: center; color: var(--mu); }
 .gl { position: absolute; left: 0; right: 0; border-top: 1px solid var(--gr); }

@@ -11,6 +11,8 @@ export function examples(name: "from_panel" | "to_panel") {
 
 export const STATE: { type: "state" } & PanelState = examples("to_panel").find((m) => m.type === "state");
 
+const BEAT_MS = 2000;
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Message = any;
 
@@ -38,9 +40,13 @@ export class FakeCoordinator {
   state: PanelState = STATE;
   /** Falso: acepta la conexión y no dice nada. */
   greets = true;
+  /** Falso: sigue conectado, pero ya no manda el estado cada 2 s. */
+  beats = true;
   /** Sin nada que devolver, no contesta. */
   answer: (request: Message, panel: Panel) => object | null = ({ id }) => ({ type: "reply", id, ok: true, error: null, data: null });
   #server?: Server;
+  #beat?: NodeJS.Timeout;
+  readonly #admitted = new Set<Panel>();
 
   static async start(): Promise<FakeCoordinator> {
     const fake = new FakeCoordinator();
@@ -52,10 +58,17 @@ export class FakeCoordinator {
     this.#server = createServer((socket) => this.#accept(socket));
     await new Promise<void>((resolve) => this.#server!.listen(this.port, "127.0.0.1", resolve));
     this.port = (this.#server.address() as { port: number }).port;
+    this.#beat = setInterval(() => {
+      // Como el de verdad: lo mismo, con la hora de ahora.
+      this.state = { ...this.state, at: this.state.at + BEAT_MS };
+      if (this.beats) this.#admitted.forEach((p) => p.send({ ...this.state, type: "state" }));
+    }, BEAT_MS);
   }
 
   async stop(): Promise<void> {
     if (!this.#server) return;
+    clearInterval(this.#beat);
+    this.#admitted.clear();
     const closed = new Promise((resolve) => this.#server!.close(resolve));
     this.#server = undefined;
     this.panels.forEach((p) => p.socket.destroy());
@@ -74,6 +87,7 @@ export class FakeCoordinator {
     let text = "";
     socket.setEncoding("utf8");
     socket.on("error", () => {});
+    socket.on("close", () => this.#admitted.delete(panel));
     socket.on("data", (chunk) => {
       const lines = (text + chunk).split("\n");
       text = lines.pop()!;
@@ -81,8 +95,10 @@ export class FakeCoordinator {
         panel.received.push(message);
         if (message.type === "panel") {
           if (!this.greets) continue;
-          if (this.refusal === null) panel.send({ ...this.state, type: "state" });
-          else socket.end(`${JSON.stringify({ type: "refused", reason: this.refusal })}\n`);
+          if (this.refusal === null) {
+            this.#admitted.add(panel);
+            panel.send({ ...this.state, type: "state" });
+          } else socket.end(`${JSON.stringify({ type: "refused", reason: this.refusal })}\n`);
         } else {
           const answer = this.answer(message, panel);
           if (answer) panel.send(answer);

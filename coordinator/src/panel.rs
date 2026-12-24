@@ -26,6 +26,9 @@ const MAX_SYMBOLS: usize = 8;
 const MAX_NAME: usize = 31;
 const CANDLES_KEPT: usize = 120;
 const STATE_EVERY: Duration = Duration::from_millis(250);
+/// Aunque nada cambie se manda uno cada 2 s: así el panel sabe que seguimos vivos. Se mira cada
+/// 250 ms, o 350 con lo que tarda el motor en volver.
+const HEARTBEAT: Duration = Duration::from_millis(1_650);
 /// Cada lista nueva hace que el EA de la maestra vuelva a leer todas las velas.
 const CHART_EVERY: Duration = Duration::from_secs(1);
 
@@ -350,6 +353,8 @@ pub struct Panels {
     charted_at: Option<Instant>,
     state: Option<PanelState>,
     state_at: Option<Instant>,
+    /// Cuándo se envió el último a todos.
+    sent_at: Option<Instant>,
 }
 
 struct Panel {
@@ -470,15 +475,19 @@ impl Panels {
         !self.open.is_empty() && self.state_at.is_none_or(|at| at.elapsed() >= STATE_EVERY)
     }
 
-    /// Lo envía a todos si cambió algo más que la hora, y siempre a los nuevos.
+    /// Lo envía a todos si cambió algo más que la hora o toca el latido, y siempre a los nuevos.
     pub fn send_state(&mut self, state: PanelState) {
         self.state_at = Some(Instant::now());
         let changed = self.state.as_ref().is_none_or(|old| *old != PanelState { at: old.at, ..state.clone() });
-        if !changed && !self.open.values().any(|p| p.new) {
+        let all = changed || self.sent_at.is_none_or(|at| at.elapsed() >= HEARTBEAT);
+        if !all && !self.open.values().any(|p| p.new) {
             return;
         }
+        if all {
+            self.sent_at = self.state_at;
+        }
         let line = line(&ToPanel::State(state.clone()));
-        for panel in self.open.values_mut().filter(|p| changed || p.new) {
+        for panel in self.open.values_mut().filter(|p| all || p.new) {
             panel.link.state(line.clone());
             panel.new = false;
         }

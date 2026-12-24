@@ -82,12 +82,13 @@ test("asentar dos veces lo mismo no cambia nada", () => {
 
 test("solo se dibujan las velas del símbolo que se ve", () => {
   const candle: Candle = [1, 1, 1, 1, 1];
-  const chart = { symbol: "GOLD", candles: [candle], problem: null };
+  const chart = { symbol: "GOLD", candles: [candle], problem: null, old: false };
   const state = scene();
   expect(chartOf(state, chart, "GOLD").candles).toEqual([candle]);
-  expect(chartOf(state, chart, "EURUSD")).toEqual({ candles: [], message: "Esperando las velas…" });
-  expect(chartOf(state, { symbol: "GOLD", candles: [], problem: "No cabe" }, "GOLD").message).toBe("No cabe");
-  expect(chartOf(state, { symbol: "GOLD", candles: [], problem: "No cabe" }, "EURUSD").message).toBe("Esperando las velas…");
+  expect(chartOf(state, { ...chart, old: true }, "GOLD")).toMatchObject({ candles: [candle], old: true });
+  expect(chartOf(state, chart, "EURUSD")).toEqual({ candles: [], message: "Esperando las velas…", old: false });
+  expect(chartOf(state, { symbol: "GOLD", candles: [], problem: "No cabe", old: false }, "GOLD").message).toBe("No cabe");
+  expect(chartOf(state, { symbol: "GOLD", candles: [], problem: "No cabe", old: false }, "EURUSD").message).toBe("Esperando las velas…");
   state.accounts[0].up = false;
   expect(chartOf(state, null, "GOLD").message).toBe("Las velas llegarán cuando se conecte la maestra.");
   expect(chartOf(state, null, undefined).message).toBe("No hay símbolos configurados.");

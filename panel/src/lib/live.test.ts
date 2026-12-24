@@ -12,17 +12,17 @@ const all = (...messages: LiveMessage[]) => messages.reduce(receive, START);
 
 test("las velas se unen por hora, y con reset se cambian todas", () => {
   let live = all(candles(true, [at(1), at(2)]), candles(false, [at(2, 5), at(3)]));
-  expect(live.chart).toEqual({ symbol: "GOLD", candles: [at(1), at(2, 5), at(3)], problem: null });
+  expect(live.chart).toEqual({ symbol: "GOLD", candles: [at(1), at(2, 5), at(3)], problem: null, old: false });
   live = receive(live, candles(false, Array.from({ length: 130 }, (_, i) => at(i + 2))));
   expect([live.chart!.candles.length, live.chart!.candles[0], live.chart!.candles.at(-1)]).toEqual([120, at(12), at(131)]);
   expect(receive(live, candles(true, [at(9)])).chart!.candles).toEqual([at(9)]);
   // Las de otro símbolo nunca se mezclan con las que había.
-  expect(receive(live, candles(false, [at(9)], "EURUSD")).chart).toEqual({ symbol: "EURUSD", candles: [at(9)], problem: null });
+  expect(receive(live, candles(false, [at(9)], "EURUSD")).chart).toEqual({ symbol: "EURUSD", candles: [at(9)], problem: null, old: false });
 });
 
 test("sin sitio para la gráfica se dice, hasta que llegan sus velas", () => {
   const live = all(candles(true, [at(1)], "EURUSD"), { type: "no_chart", symbol: "GOLD", reason: "No cabe" });
-  expect(live.chart).toEqual({ symbol: "GOLD", candles: [], problem: "No cabe" });
+  expect(live.chart).toEqual({ symbol: "GOLD", candles: [], problem: "No cabe", old: false });
   expect(receive(live, candles(true, [at(1)])).chart!.problem).toBeNull();
 });
 
@@ -66,4 +66,24 @@ test("si cae el propio panel se dice que hay que abrirlo, también si antes fall
     const alive = receive(receive(once, { type: "connection", status, reason: "motivo" }), LOST);
     expect(banner(alive), status).toContain("motivo");
   }
+});
+
+test("las velas de antes de un corte son viejas hasta que llegan todas otra vez", () => {
+  const up: LiveMessage = { type: "connection", status: "up", reason: null };
+  const before = all(up, state(), candles(true, [at(1), at(2)]));
+  expect(before.chart!.old).toBe(false);
+  for (const cut of [LOST, { type: "connection", status: "down", reason: null }] as const) {
+    let live = [cut, up, state()].reduce(receive, before);
+    expect([stale(live), live.chart!.old]).toEqual([false, true]);
+    live = receive(live, candles(false, [at(9)])); // con un hueco en medio
+    expect(live.chart!.old).toBe(true);
+    expect(receive(live, candles(true, [at(9)])).chart).toMatchObject({ candles: [at(9)], old: false });
+  }
+});
+
+test("sin conexión la hora sigue, y el estado no cambia", () => {
+  const live = all(state());
+  expect(live.now).toBe(live.state!.at);
+  const later = receive(live, { type: "clock", now: live.now + 1000 });
+  expect([later.now, later.state]).toEqual([live.now + 1000, live.state]);
 });

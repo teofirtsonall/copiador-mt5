@@ -43,6 +43,10 @@ function tab(link: Link, symbol?: string) {
 }
 
 const until = (check: () => void) => vi.waitFor(check, { timeout: 4000, interval: 5 });
+/** Sin adelantar el reloj simulado, como hace `vi.waitUntil`. */
+const soon = async (check: () => unknown) => {
+  while (!check()) await new Promise((resolve) => setImmediate(resolve));
+};
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const candle = (at: number, close = 1): Candle => [at, 1, 2, 0, close];
 const candles = (symbol: string, reset: boolean, list: Candle[]) => ({ type: "candles", symbol, reset, candles: list });
@@ -174,6 +178,40 @@ describe("conexión", () => {
     expect(statuses()).toEqual(["connecting"]);
     vi.advanceTimersByTime(1);
     await vi.waitUntil(() => statuses().at(-1) === "down");
+  });
+
+  test("conectado, pero 6 s sin ningún estado: cuenta como caído, dice por qué y vuelve a conectar", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fake.beats = false;
+    const link = open();
+    const { got, statuses } = tab(link, "GOLD");
+    await soon(() => link.connected());
+    vi.advanceTimersByTime(5999);
+    fake.panel().send({ ...STATE, at: 1 });
+    await soon(() => link.state()?.at === 1);
+    vi.advanceTimersByTime(5999); // el plazo empieza con cada estado
+    expect(link.connected()).toBe(true);
+    fake.panel().send(candles("GOLD", true, [candle(1)])); // otra cosa no lo alarga
+    await soon(() => got.at(-1)?.type === "candles");
+    vi.advanceTimersByTime(1);
+    await soon(() => !link.connected());
+    const frozen = { type: "connection", status: "down", reason: "El coordinador no responde" };
+    expect([got.at(-1), link.state()]).toEqual([frozen, null]);
+
+    // Congelado del todo: acepta la conexión y no saluda. El motivo sigue siendo ese.
+    fake.greets = false;
+    vi.advanceTimersByTime(1000);
+    await soon(() => fake.panels[1]?.received.length);
+    vi.advanceTimersByTime(5000);
+    fake.greets = true;
+    await soon(() => (vi.advanceTimersByTime(10), link.connected()));
+    expect(got.filter((m) => m.type === "connection" && m.status === "down")).toEqual([frozen]);
+    expect(statuses()).toEqual(["connecting", "up", "down", "up"]);
+
+    // Y si después se cierra de verdad, ya no es que no responda.
+    await fake.stop();
+    await soon(() => !link.connected());
+    expect(got.at(-1)).toMatchObject({ status: "down", reason: null });
   });
 });
 

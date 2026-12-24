@@ -25,10 +25,10 @@ export function select(state: PanelState, choice: Choice, account: string): Choi
   return { ...before.choice, account, trade: shown(state, before.trade?.id ?? null, account)?.id ?? null };
 }
 
-/** Las velas de ese símbolo, nunca las de otro, o por qué no hay. */
-export function chartOf(state: PanelState, chart: Live["chart"], symbol: string | undefined): { candles: Candle[]; message: string } {
+/** Las velas de ese símbolo, nunca las de otro, o por qué no hay. `old`: son de antes de un corte. */
+export function chartOf(state: PanelState, chart: Live["chart"], symbol: string | undefined): { candles: Candle[]; message: string; old: boolean } {
   const own = chart && chart.symbol === symbol ? chart : null;
   const up = state.accounts.some((a) => a.role === "master" && a.up);
   const waiting = !symbol ? "No hay símbolos configurados." : up ? "Esperando las velas…" : "Las velas llegarán cuando se conecte la maestra.";
-  return { candles: own?.candles ?? [], message: own?.problem ?? waiting };
+  return { candles: own?.candles ?? [], message: own?.problem ?? waiting, old: own?.old ?? false };
 }

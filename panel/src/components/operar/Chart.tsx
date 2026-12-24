@@ -16,11 +16,15 @@ type Props = {
   /** Las de la maestra en este símbolo. */
   positions: Position[];
   current: number | null;
-  /** Falso si la maestra no responde: el precio es el último que se supo. */
+  /** Falso si la maestra no responde: su SL y su TP son los últimos que se supieron. */
   live: boolean;
+  /** Falso si el precio no es de ahora. */
+  fresh: boolean;
+  /** Las velas son de antes de un corte. */
+  old: boolean;
 };
 
-export function Chart({ state, symbol, digits, candles, message, trade, positions, current, live }: Props) {
+export function Chart({ state, symbol, digits, candles, message, trade, positions, current, live, fresh, old }: Props) {
   const slots = candles.length + Math.max(8, Math.round(candles.length * 0.1));
   const stops = trade ? [trade.sl, trade.tp].filter(Boolean) : [];
   const range = scale(candles, [...(current === null ? [] : [current]), ...(trade ? [trade.price] : []), ...stops]);
@@ -35,7 +39,7 @@ export function Chart({ state, symbol, digits, candles, message, trade, position
     if (!trade || !value) return null;
     const result = valueAt(state, trade.id, value);
     return (
-      <div className={`pl ${kind}`} style={edge(value)}>
+      <div className={`pl ${kind} ${live ? "" : "old"}`} style={edge(value)}>
         <div className="hd"><span>{kind.toUpperCase()}</span><span>{money(result)}{result !== null && " USD"}</span></div>
         <b>{price(value, digits)}</b>
       </div>
@@ -48,24 +52,24 @@ export function Chart({ state, symbol, digits, candles, message, trade, position
           <div key={v} className="gl" style={{ top: `${y(v)}%` }}>{free(v) && <span>{price(v, digits)}</span>}</div>
         ))}
       </div>
-      {range && <Candles candles={candles} slots={slots} lo={range.lo} hi={range.hi} />}
+      {range && <Candles candles={candles} slots={slots} lo={range.lo} hi={range.hi} old={old} />}
       {!candles.length && <p className="wait">{message}</p>}
       <div className="plot">
         {range && <Marks {...{ state, positions, candles, slots, y, left }} />}
         {trade && <div className="pl ent" style={edge(trade.price)}><b>{price(trade.price, digits)}</b></div>}
         {stop("tp")}
         {stop("sl")}
-        {current !== null && <div className={`pl now ${live ? "" : "old"}`} style={edge(current)}><b>{price(current, digits)}</b></div>}
+        {current !== null && <div className={`pl now ${fresh ? "" : "old"}`} style={edge(current)}><b>{price(current, digits)}</b></div>}
       </div>
       {timeLabels(candles, slots).map(({ index, at }) => <span key={at} className="tm" style={{ left: left(index) }}>{hour(at)}</span>)}
     </div>
   );
 }
 
-const Candles = memo(function Candles({ candles, slots, lo, hi }: { candles: Candle[]; slots: number } & Scale) {
+const Candles = memo(function Candles({ candles, slots, lo, hi, old }: { candles: Candle[]; slots: number; old: boolean } & Scale) {
   const y = (v: number) => ((hi - v) / (hi - lo)) * 100;
   return (
-    <svg viewBox={`0 0 ${slots} 100`} preserveAspectRatio="none" aria-hidden>
+    <svg viewBox={`0 0 ${slots} 100`} preserveAspectRatio="none" aria-hidden className={old ? "gone" : ""}>
       {candles.map(([at, open, high, low, close], i) => {
         const color = close >= open ? "var(--up)" : "var(--dn)";
         const [top, bottom] = [y(Math.max(open, close)), y(Math.min(open, close))];
