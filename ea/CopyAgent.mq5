@@ -1,7 +1,8 @@
 //+------------------------------------------------------------------+
 //| CopyAgent: une una terminal MT5 con el coordinador del copiador.  |
 //|                                                                    |
-//| Maestra: solo informa de su estado. Nunca envía órdenes.          |
+//| Maestra: informa de su estado y nunca abre. Solo si se autoriza,  |
+//| cambia el SL o TP de una posición o la cierra desde el panel.     |
 //| Seguidora: además ejecuta las órdenes del coordinador, y solo si  |
 //| la cuenta es demo, es la escrita en los parámetros y se ha        |
 //| activado la autorización. Repite sus comprobaciones cada vez.     |
@@ -23,6 +24,7 @@ input long      InpAccount = 0;          // Número de la cuenta demo
 input string    InpKey     = "";         // Clave local (la de config.toml)
 input int       InpPort    = 7800;       // Puerto del coordinador
 input bool      InpTrade   = false;      // Seguidora: autorizo copiar órdenes en esta demo
+input bool      InpManage  = false;      // Maestra: autorizo mover y cerrar desde el panel
 
 const int   PROTOCOL       = 2;
 const ulong RETRY_MS       = 1000;
@@ -56,6 +58,7 @@ struct Request
    ulong  order;     // solo si el bróker dijo "colocada"
    ulong  sent_at;
    bool   critical;  // apertura o recorte: repetirla haría daño
+   bool   manage;    // del panel a la maestra: su número no es el de una copia
 };
 
 // Una posición que falta entera en el historial.
@@ -361,6 +364,8 @@ bool Handle(const string text)
    }
    else if(type == "order")
       return Execute(message);
+   else if(type == "manage")
+      return Manage(message);
    else if(type == "symbols")
    {
       string names[];
@@ -713,6 +718,8 @@ void SendClosed()
       g_closed_next++;
       bool incomplete = false;
       bool read = ReadClosed(position, incomplete);
+      if(read && !incomplete)
+         StopWaiting(position);
       if(read && (!incomplete || !WaitFor(position)))
          continue;
       int left = ArraySize(g_closed_left);
@@ -768,6 +775,13 @@ bool WaitFor(const ulong position)
    g_late[count].position = position;
    g_late[count].since = GetTickCount64();
    return true;
+}
+
+void StopWaiting(const ulong position)
+{
+   for(int i = ArraySize(g_late) - 1; i >= 0; i--)
+      if(g_late[i].position == position)
+         ArrayRemove(g_late, i, 1);
 }
 
 // Apunta las posiciones con alguna salida desde esa hora. Falso si no se pudo leer.
@@ -998,9 +1012,9 @@ void SendCandles()
 // Lo que impide enviar órdenes en esta terminal, o vacío.
 string TradeProblem()
 {
-   if(InpRole == ROLE_MASTER)
-      return "la maestra no envía órdenes";
-   if(!InpTrade)
+   if(InpRole == ROLE_MASTER && !InpManage)
+      return "falta la autorización «Maestra: autorizo mover y cerrar desde el panel» en los parámetros del EA";
+   if(InpRole == ROLE_SLAVE && !InpTrade)
       return "falta la autorización en los parámetros del EA";
    if(!TerminalInfoInteger(TERMINAL_CONNECTED))
       return "la terminal no está conectada al bróker";
@@ -1030,7 +1044,7 @@ bool Execute(JsonObject &order)
    }
    MqlTradeRequest request = {};
    request.magic = magic;
-   string problem = TradeProblem();
+   string problem = InpRole == ROLE_MASTER ? "la maestra no copia" : TradeProblem();
    if(problem == "" && !CoordinatorAlive())
       problem = "el coordinador no responde";
    if(problem == "" && critical && CriticalPending())
@@ -1049,9 +1063,35 @@ bool Execute(JsonObject &order)
          return false;
    }
    if(problem == "")
-      problem = Submit(request, number, critical);
+      problem = Submit(request, number, critical, false);
    if(problem != "")
-      AddResult(magic, number, false, 0, problem);
+      AddResult(magic, number, false, false, 0, problem);
+   return true;
+}
+
+// Lo que pide el panel sobre una posición de la maestra: moverla o cerrarla. Falso si el mensaje no es válido.
+bool Manage(JsonObject &order)
+{
+   string action = order.Text("action");
+   string number = order.Text("request");
+   ulong position = order.Id("position");
+   if(!order.Ok() || (action != "change" && action != "close"))
+      return false;
+   MqlTradeRequest request = {};
+   string problem = InpRole == ROLE_MASTER ? TradeProblem() : "una seguidora no se gestiona desde el panel";
+   if(problem == "" && !CoordinatorAlive())
+      problem = "el coordinador no responde";
+   if(problem == "" && !IsOpen(position))
+      problem = "la posición no existe";
+   if(problem == "")
+   {
+      request.magic = (ulong)PositionGetInteger(POSITION_MAGIC); // IsOpen la deja seleccionada
+      problem = action == "close" ? PrepareClose(order, request, false) : PrepareChange(order, request);
+   }
+   if(problem == "")
+      problem = Submit(request, number, false, true);
+   if(problem != "")
+      AddResult(request.magic, number, true, false, 0, problem);
    return true;
 }
 
@@ -1110,6 +1150,8 @@ string PrepareClose(JsonObject &order, MqlTradeRequest &request, const bool part
       return "la posición no existe o no es de esta operación";
    request.action = TRADE_ACTION_DEAL;
    request.position = (ulong)PositionGetInteger(POSITION_TICKET);
+   if(request.position == 0)
+      return "la posición ya no existe"; // sin ticket, el cierre abriría otra al revés
    request.symbol = PositionGetString(POSITION_SYMBOL);
    request.volume = PositionGetDouble(POSITION_VOLUME);
    bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
@@ -1143,6 +1185,8 @@ string PrepareChange(JsonObject &order, MqlTradeRequest &request)
       return "la posición no existe o no es de esta operación";
    request.action = TRADE_ACTION_SLTP;
    request.position = (ulong)PositionGetInteger(POSITION_TICKET);
+   if(request.position == 0)
+      return "la posición ya no existe";
    request.symbol = PositionGetString(POSITION_SYMBOL);
    int digits = (int)SymbolInfoInteger(request.symbol, SYMBOL_DIGITS);
    // MT5 exige los dos: el que no se pide conserva el valor actual.
@@ -1170,8 +1214,10 @@ ENUM_ORDER_TYPE_FILLING Filling(const string symbol)
 }
 
 // Vacío si la orden salió hacia el bróker.
-string Submit(MqlTradeRequest &request, const string number, const bool critical)
+string Submit(MqlTradeRequest &request, const string number, const bool critical, const bool manage)
 {
+   if(InpRole == ROLE_MASTER && request.position == 0)
+      return "la maestra nunca abre"; // última barrera: toda orden suya lleva una posición
    MqlTradeResult result = {};
    if(!OrderSendAsync(request, result))
       return StringFormat("la terminal no la envía, código %u %s", result.retcode, result.comment);
@@ -1183,6 +1229,7 @@ string Submit(MqlTradeRequest &request, const string number, const bool critical
    g_requests[index].order = 0;
    g_requests[index].sent_at = GetTickCount64();
    g_requests[index].critical = critical;
+   g_requests[index].manage = manage;
    if(critical)
    {
       int count = ArraySize(g_submitted);
@@ -1228,20 +1275,24 @@ void CheckRequests()
 
 void Complete(const int index, const uint retcode, const string comment)
 {
-   AddResult(g_requests[index].magic, g_requests[index].number, true, retcode, comment);
+   AddResult(g_requests[index].magic, g_requests[index].number, g_requests[index].manage, true, retcode, comment);
    ArrayRemove(g_requests, index, 1);
    g_dirty = true;
 }
 
-void AddResult(const ulong magic, const string number, const bool sent, const uint retcode, const string reason)
+void AddResult(const ulong magic, const string number, const bool manage, const bool sent, const uint retcode, const string reason)
 {
    int count = ArraySize(g_results);
    ArrayResize(g_results, count + 1);
-   g_results[count] = "{\"type\":\"result\",\"magic\":" + Id(magic) + ",\"request\":" + number + ",\"sent\":" + Bool(sent) +
-                      StringFormat(",\"retcode\":%u,\"at\":%I64u,\"reason\":", retcode, GetTickCount64()) +
-                      JsonText(reason) + "}";
+   if(manage)
+      g_results[count] = "{\"type\":\"managed\",\"request\":" + number + ",\"sent\":" + Bool(sent) +
+                         StringFormat(",\"retcode\":%u,\"reason\":", retcode) + JsonText(reason) + "}";
+   else
+      g_results[count] = "{\"type\":\"result\",\"magic\":" + Id(magic) + ",\"request\":" + number + ",\"sent\":" + Bool(sent) +
+                         StringFormat(",\"retcode\":%u,\"at\":%I64u,\"reason\":", retcode, GetTickCount64()) +
+                         JsonText(reason) + "}";
    if(!sent || (retcode != TRADE_RETCODE_DONE && retcode != TRADE_RETCODE_DONE_PARTIAL))
-      Print("Petición ", number, " de ", IntegerToString((long)magic), ": ",
+      Print("Petición ", number, " ", manage ? "del panel" : "de " + IntegerToString((long)magic), ": ",
             sent ? StringFormat("código %u ", retcode) : "no enviada, ", reason);
 }
 

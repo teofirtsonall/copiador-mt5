@@ -26,7 +26,7 @@ TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los eje
 
 **`candles`.** Cada vela es `[hora de apertura, apertura, máximo, mínimo, cierre]`, con la hora del bróker en milisegundos. Con `reset: true` van 120; después, las dos últimas. Puede haber varios `reset`, y con menos de 120 velas: mientras MT5 las descarga, tras un corte o al repetirse `chart`. Cada uno sustituye a todas las anteriores. Si pedirlas a MT5 detiene el EA más de 200 ms, deja de enviar las de ese símbolo hasta que cambie la lista de `chart` o se reconecte.
 
-**`managed`.** Repite el `request` de `manage`. `sent`, `retcode` y `reason`, como en `result`.
+**`managed`.** Repite el `request` de `manage`. `sent`, `retcode` y `reason`, como en `result`; también espera a la siguiente conexión si no la hay, y da 10012 si no se conoce el resultado.
 
 Un número imposible en una foto, en `closed` o en `candles` cierra la conexión.
 
@@ -56,6 +56,8 @@ Un número imposible en una foto, en `closed` o en `candles` cierra la conexión
 | `refused` | Muestra el motivo. El coordinador cierra la conexión |
 
 ## Órdenes
+
+`order` es solo para las seguidoras: la maestra las rechaza todas, porque nunca abre. `manage` es solo para la maestra: exige su propio permiso en los parámetros del EA, apagado de fábrica, y que la posición exista, con cualquier `magic`. Su número de petición es independiente del de las órdenes y no figura en `in_flight`.
 
 Antes de cualquiera, el EA comprueba que la cuenta es demo y es la autorizada en sus parámetros, y que ha recibido un `ack` hace menos de 3 segundos. En `close`, `change` y `reduce`, además, que la posición existe y tiene el `magic` de la orden.
 

@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 COORDINATOR, TEMP = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 MASTER, A, B = 1001, 2001, 2002
 LONG = "9223372036854775807"
+NO_MANAGE = "falta la autorización «Maestra: autorizo mover y cerrar desde el panel» en los parámetros del EA"
 
 
 def translate(text):
@@ -48,11 +49,11 @@ def eventually(what, condition, seconds=8):
 
 
 class Terminal:
-    def __init__(self, office, account, key="k", trade=True, result_ms=60000, **changes):
+    def __init__(self, office, account, key="k", trade=True, manage=False, result_ms=60000, **changes):
         role = "master" if account == MASTER else "slave"
         self.log = open(office.dir / f"ea-{account}.log", "ab")
         self.process = subprocess.Popen(
-            [TEMP / "agent.exe", role, str(account), key, str(office.port), "01"[trade], str(result_ms)],
+            [TEMP / "agent.exe", role, str(account), key, str(office.port), "01"[trade], str(result_ms), "01"[manage]],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8", bufsize=1)
         for name, value in changes.items():
             self.set(name, value)
@@ -62,7 +63,7 @@ class Terminal:
         return self.process.stdout.readline().strip()
 
     def set(self, name, value): self.ask(f"set {name} {value}")
-    def open(self, volume=0.5, sl=3590, tp=3620): return int(self.ask(f"open {volume} {sl} {tp}"))
+    def open(self, volume=0.5, sl=3590, tp=3620, magic=0, sell=0): return int(self.ask(f"open {volume} {sl} {tp} {magic} {sell}"))
     def close(self, id, volume): assert self.ask(f"reduce {id} {volume}") == "1"
     def deal(self, id, volume, profit=0, commission=0, reason=0): assert self.ask(f"deal {id} {volume} {profit} {commission} {reason}") == "1"
     @property
@@ -120,7 +121,8 @@ class Office:
 
 
 def ciclos(office):
-    m, a, b = office.staffed()
+    m, a, b = office.terminal(MASTER, manage=True), office.terminal(A), office.terminal(B)  # el permiso no afecta a la copia
+    office.settle(m, a, b)
     def both(what, check): eventually(what, lambda: a.copy and b.copy and check(a.copy) and check(b.copy))
     for n in range(1, 5):
         id = m.open()
@@ -364,6 +366,17 @@ class FakeCoordinator:
         eventually(f"resultado de {magic}", found, seconds)
         return found()
 
+    def manage(self, request, action, position, seconds=3, **fields):
+        self.send(type="manage", request=request, action=action, position=str(position), **fields)
+        return self.managed(request, seconds)
+
+    def managed(self, request, seconds=3):
+        found = lambda: [m for m in self.all("managed") if m["request"] == request]
+        eventually(f"respuesta a la petición {request}", found, seconds)
+        answer, = found()
+        assert set(answer) == {"type", "request", "sent", "retcode", "reason"}, answer
+        return answer
+
 
 def defensas(office):
     office.kill()
@@ -397,6 +410,10 @@ def defensas(office):
     fake.order(LONG, "change", 4, position=id, tp=3650.0)
     fake.result(LONG, 4)
     assert (a.copy["sl"], a.copy["tp"]) == (3590, 3650)
+
+    a.set("gone", 1)  # desaparece tras elegirla: un cierre sin ticket abriría otra
+    refuses(LONG, "ya no existe", "close", request=9, position=id)
+    a.set("gone", 0)
 
     a.set("latency", 1000)
     fake.order(LONG, "reduce", 5, position=id, remaining=0.3)
@@ -445,7 +462,7 @@ def informa_para_el_panel(office):
     a.process.kill()
     office.terminal(MASTER)
     eventually("la maestra también", lambda: fake.last("snapshot")["account"] == str(MASTER))
-    assert "maestra" in fake.last("snapshot")["trade_problem"] and not fake.last("snapshot")["trading_allowed"]
+    assert fake.last("snapshot")["trade_problem"] == NO_MANAGE and not fake.last("snapshot")["trading_allowed"]
 
 
 def cerradas(office):
@@ -544,6 +561,11 @@ def cerradas(office):
         done = shape() != [(9, False)]
     assert time.time() - began > 10 and shape()[-1][1] and sum(n for n, _ in shape()) == 9, shape()
     assert len(answer(since)) == 9 and len(fake.all("closed")) == 1  # ya no se espera otra vez
+    m.set("lost", 0)
+    assert len(answer(since)) == 10
+    m.set("lost", half)  # ya se leyó completa: si vuelve a faltar, se espera de nuevo
+    ask(since)
+    eventually("se espera otra vez", lambda: shape() == [(9, False)], 2)
     m.set("lost", 0)
     m.set("online", 0)
     time.sleep(0.8)
@@ -655,11 +677,125 @@ def velas_lentas(office):
     assert "Velas de GOLD" in (office.dir / f"ea-{MASTER}.log").read_text("utf-8", "replace")
 
 
+def maestra_gestionada(office):
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    m = office.terminal(MASTER, manage=True)
+    eventually("conecta", lambda: fake.all("snapshot"))
+    sent = lambda t: [t.state[k] for k in ("opens", "changes", "closes")]
+    levels = lambda id: next((p["sl"], p["tp"]) for p in m.positions if p["id"] == id)
+    def refuses(t, answer, reason, before):
+        assert not answer["sent"] and answer["retcode"] == 0 and reason in answer["reason"], answer
+        assert sent(t) == before, reason
+    time.sleep(0.3)
+    assert fake.last("snapshot")["trade_problem"] == "" and fake.last("snapshot")["trading_allowed"]
+
+    id, other = m.open(), m.open(sl=3700, tp=3500, magic=77, sell=1)
+    answer = fake.manage(1, "change", id, sl=3640.0)
+    assert answer["sent"] and answer["retcode"] == 10009 and levels(id) == (3640, 3620), answer
+    fake.manage(2, "change", id, sl=0.0)
+    assert levels(id) == (0, 3620)
+    fake.manage(3, "change", id, tp=3655.0)
+    assert levels(id) == (0, 3655) and levels(other) == (3700, 3500)
+    refuses(m, fake.manage(4, "close", 77), "no existe", [0, 3, 0])
+    refuses(m, fake.manage(5, "change", 0, sl=1.0), "no existe", [0, 3, 0])
+
+    for n, (command, fields) in enumerate([("open", {}), ("close", {"position": str(other)}), ("reduce", {"position": str(other), "remaining": 0.1}),
+                                           ("change", {"position": str(other), "sl": 1.0})]):
+        fake.order(77, command, n + 1, **fields)  # órdenes de copia, con el magic de una posición suya
+        refuses(m, fake.result(77, n + 1)[0] | {"retcode": 0}, "la maestra no copia", [0, 3, 0])
+
+    m.set("gone", 1)  # la posición desaparece justo después de elegirla
+    refuses(m, fake.manage(6, "close", id), "ya no existe", [0, 3, 0])
+    refuses(m, fake.manage(7, "change", id, sl=1.0), "ya no existe", [0, 3, 0])
+    m.set("gone", 0)
+    m.set("algo", 0)
+    refuses(m, fake.manage(8, "close", id), "algorítmico", [0, 3, 0])
+    m.set("algo", 1)
+
+    m.set("latency", 800)
+    fake.send(type="manage", request=9, action="close", position=str(other))
+    time.sleep(0.5)
+    assert m.state["pending"] == 1 and fake.last("snapshot")["in_flight"] == [] and not [x for x in fake.all("managed") if x["request"] == 9]
+    assert fake.managed(9)["retcode"] == 10009 and [p["id"] for p in m.positions] == [id]
+    fake.send(type="manage", request=10, action="close", position=str(id))
+    time.sleep(0.3)
+    m.close(id, 0.5)  # la cierra el usuario con la petición ya en camino
+    answer = fake.managed(10)
+    assert answer["sent"] and answer["retcode"] == 10036 and not m.positions and sent(m) == [0, 3, 2], answer
+
+    id = m.open()
+    fake.send(type="manage", request=11, action="close", position=str(id))
+    time.sleep(0.3)
+    fake.send(type="refused", reason="prueba")  # diez segundos sin conexión: la respuesta espera
+    eventually("se cierra sin conexión", lambda: not m.positions and not m.state["pending"])
+    assert not m.state["ready"] and not [x for x in fake.all("managed") if x["request"] == 11]
+    assert fake.managed(11, 15)["retcode"] == 10009
+    m.set("latency", 100)
+
+    id = m.open()
+    fake.acks = False
+    hellos = len(fake.all("hello"))
+    eventually("desconecta y vuelve", lambda: len(fake.all("hello")) > hellos and m.state["ready"], 10)
+    refuses(m, fake.manage(12, "close", id), "el coordinador no responde", [0, 3, 3])
+    fake.acks = True
+    m.set("login", 7)
+    eventually("con otra cuenta no conecta", lambda: not m.state["ready"] and "parámetros" in m.state["problem"])
+    m.set("login", MASTER); m.set("real", 1)
+    eventually("ni con una real", lambda: "demo" in m.state["problem"])
+    assert not m.state["ready"] and sent(m) == [0, 3, 3] and len(m.positions) == 1
+
+
+def maestra_sin_permiso(office):
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    m = office.terminal(MASTER)
+    eventually("conecta", lambda: fake.all("snapshot"))
+    id = m.open()
+    for n, (action, fields) in enumerate([("close", {}), ("change", {"sl": 3640.0})]):
+        answer = fake.manage(n + 1, action, id, **fields)
+        assert not answer["sent"] and answer["reason"] == NO_MANAGE, answer
+    assert fake.last("snapshot")["trade_problem"] == NO_MANAGE and not fake.last("snapshot")["trading_allowed"]
+    fake.order(5, "open")
+    assert "la maestra no copia" in fake.result(5)[0]["reason"]
+    fake.send(type="chart", symbols=["GOLD"])
+    eventually("lo demás funciona", lambda: fake.all("candles"))
+    state = m.state
+    assert (state["opens"], state["changes"], state["closes"], len(state["positions"])) == (0, 0, 0, 1)
+    m.process.kill()
+
+    a = office.terminal(A, manage=True)  # en una seguidora no vale de nada
+    eventually("conecta la seguidora", lambda: fake.last("snapshot")["account"] == str(A))
+    id = a.open()
+    for n, (action, fields) in enumerate([("close", {}), ("change", {"sl": 3640.0})]):
+        answer = fake.manage(n + 3, action, id, **fields)
+        assert not answer["sent"] and "seguidora" in answer["reason"], answer
+    state = a.state
+    assert (state["opens"], state["changes"], state["closes"]) == (0, 0, 0)
+    assert [(p["volume"], p["sl"], p["tp"]) for p in state["positions"]] == [(0.5, 3590, 3620)]
+
+
+def gestion_sin_respuesta(office):
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    m = office.terminal(MASTER, manage=True, lose=1, result_ms=3000)
+    eventually("conecta", lambda: fake.all("snapshot"))
+    time.sleep(0.3)
+    id = m.open()
+    began = time.time()
+    answer = fake.manage(1, "change", id, 6, sl=3595.0)
+    assert answer["sent"] and answer["retcode"] == 10012 and time.time() - began >= 2.9, answer
+    m.set("placed", 1); m.set("lose", 0)  # "colocada" no es el final: lo dice el historial
+    assert fake.manage(2, "close", id)["retcode"] == 10009
+    assert not m.positions and m.state["opens"] == 0
+
+
 LOTS = {A: '{ modo = "multiplicador", factor = 0.5 }', B: '{ modo = "proporcional" }'}
 TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrada_durante_la_caida, respuestas_perdidas,
          respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
          reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas,
-         informa_para_el_panel, cerradas, velas, velas_sin_descargar, velas_lentas]
+         informa_para_el_panel, cerradas, velas, velas_sin_descargar, velas_lentas,
+         maestra_gestionada, maestra_sin_permiso, gestion_sin_respuesta]
 
 
 def run(item):

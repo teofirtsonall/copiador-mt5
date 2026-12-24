@@ -91,7 +91,7 @@ struct Broker {
     std::vector<Pos> positions; std::vector<Deal> deals; std::vector<Flight> flights; std::map<ulong, int> orders;
     std::map<string, double> set = {{"login", 0}, {"real", 0}, {"netting", 0}, {"online", 1}, {"algo", 1}, {"balance", 1000}, {"price", 3600},
         {"latency", 150}, {"lose", 0}, {"code", 0}, {"placed", 0}, {"fill", 1}, {"blank", 0}, {"local", 0}, {"fok", 0}, {"exists", 1}, {"frozen", 0},
-        {"swap", 0}, {"commission", 0}, {"fee", 0}, {"history", 1}, {"slow", 0}, {"bars", 100000}, {"minutes", 0}, {"lost", 0}, {"synced", 1}, {"copy_ms", 0}, {"indicator", 1}};
+        {"swap", 0}, {"commission", 0}, {"fee", 0}, {"history", 1}, {"slow", 0}, {"bars", 100000}, {"minutes", 0}, {"lost", 0}, {"synced", 1}, {"copy_ms", 0}, {"indicator", 1}, {"gone", 0}};
     int copies = 0, reads = 0, tried = 0, handle = 0; std::map<int, string> handles; // consultas hechas e indicadores abiertos
     ulong next = 1000; uint request = 0; int sent[8] = {}; double last_deviation = 0;
     bool on(const char* k) { return set.at(k) != 0; }
@@ -193,7 +193,7 @@ inline int PositionsTotal() { return broker.on("blank") ? 0 : (int)broker.positi
 inline ulong PositionGetTicket(int i) { if (i >= PositionsTotal()) return 0; selected = broker.positions[i]; return selected.ticket; }
 inline long PositionGetInteger(int k) {
     switch (k) { case POSITION_IDENTIFIER: return selected.id; case POSITION_MAGIC: return selected.magic; case POSITION_TYPE: return selected.type;
-        case POSITION_TIME_MSC: return selected.opened; default: return selected.ticket; } }
+        case POSITION_TIME_MSC: return selected.opened; default: return broker.on("gone") ? 0 : selected.ticket; } }
 inline double PositionGetDouble(int k) {
     switch (k) { case POSITION_VOLUME: return selected.volume; case POSITION_PRICE_OPEN: return selected.price; case POSITION_SL: return selected.sl; case POSITION_TP: return selected.tp;
         case POSITION_SWAP: return broker.set["swap"];

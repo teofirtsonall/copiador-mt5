@@ -26,7 +26,7 @@ En **cada** terminal, maestra y seguidoras:
 3. Ponerlo en un solo gráfico, con su papel, el número de cuenta y la misma clave local que en `config.toml`.
 4. Solo en las seguidoras: activar el trading algorítmico y el parámetro que autoriza copiar órdenes.
 
-Si algo falta, el gráfico y la pestaña Expertos dicen qué es. La maestra nunca envía órdenes.
+Si algo falta, el gráfico y la pestaña Expertos dicen qué es. La maestra nunca abre posiciones; solo mueve o cierra las suyas desde el panel si activas en ella el trading algorítmico y «Maestra: autorizo mover y cerrar desde el panel».
 
 Para probarlo sin MT5 (compila el mismo EA con un bróker simulado; necesita Visual Studio y Python):
 
