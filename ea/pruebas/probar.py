@@ -522,22 +522,28 @@ def cerradas(office):
     # Un historial que no se puede leer se reintenta: no se da por vacío.
     m.set("history", 0)
     ask(since)
-    time.sleep(0.5)
+    before = m.state["reads"]
+    time.sleep(1)
     assert not fake.all("closed") and m.state["ready"]
+    assert 2 <= m.state["reads"] - before <= 5  # cada 250 ms, no en cada ciclo
     m.set("history", 1)
     eventually("contesta al poder leerlo", lambda: fake.all("closed") and fake.last("closed")["done"])
     assert len(fake.last("closed")["positions"]) == 10
-    m.set("lost", half)  # falta su apertura: se espera, pero no para siempre
+    shape = lambda: [(len(x["positions"]), x["done"]) for x in fake.all("closed")]
+    m.set("lost", half)  # falta su apertura: se espera, pero las demás, que van detrás, salen ya
     ask(since)
-    time.sleep(0.5)
-    assert not fake.all("closed")
+    eventually("salen las demás", lambda: shape() == [(9, False)], 1)
     m.set("lost", 0)
-    eventually("contesta al completarse", lambda: fake.all("closed") and fake.last("closed")["done"])
-    assert len(fake.last("closed")["positions"]) == 10
+    eventually("contesta al completarse", lambda: shape() == [(9, False), (1, True)], 1)
     m.set("lost", half)
-    ask(since)
-    eventually("contesta sin ella", lambda: fake.all("closed") and fake.last("closed")["done"], 13)
-    assert len(fake.last("closed")["positions"]) == 9
+    began, done = time.time(), False
+    while not done:  # aunque se repita la petición, no se espera para siempre
+        assert time.time() - began < 14, "la espera empieza de nuevo con cada petición"
+        ask(since)
+        time.sleep(2)
+        done = shape() != [(9, False)]
+    assert time.time() - began > 10 and shape()[-1][1] and sum(n for n, _ in shape()) == 9, shape()
+    assert len(answer(since)) == 9 and len(fake.all("closed")) == 1  # ya no se espera otra vez
     m.set("lost", 0)
     m.set("online", 0)
     time.sleep(0.8)
@@ -589,14 +595,71 @@ def velas(office):
     fake.client.shutdown(socket.SHUT_RDWR)
     eventually("reconecta", lambda: fake.all("hello") and fake.all("snapshot"))
     time.sleep(1)
-    assert not fake.all("candles")
+    assert not fake.all("candles") and m.state["handles"] == 0
+
+
+def velas_sin_descargar(office):
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    m = office.terminal(MASTER, synced=0)
+    eventually("conecta", lambda: fake.all("snapshot"))
+    fake.send(type="chart", symbols=["GOLD"])
+    time.sleep(1.5)
+    began, opened = time.time(), str(m.open())
+    while not any(p["id"] == opened for x in fake.all("snapshot") for p in x["positions"]):
+        assert time.time() - began < 0.2, "la foto esperó a las velas"
+        time.sleep(0.002)
+    assert not fake.all("candles") and (m.state["copies"], m.state["handles"]) == (0, 1)
+    m.set("synced", 1)
+    eventually("llegan al sincronizarse", lambda: fake.all("candles"))
+    assert fake.all("candles")[0]["reset"] and len(fake.all("candles")[0]["candles"]) == 120
+    fake.send(type="chart", symbols=["GOLD", "EURUSD"])
+    eventually("un indicador por símbolo", lambda: m.state["handles"] == 2)
+    fake.send(type="chart", symbols=["EURUSD"])
+    eventually("suelta el que sobra", lambda: m.state["handles"] == 1)
+    fake.send(type="chart", symbols=[])
+    eventually("y el último", lambda: m.state["handles"] == 0)
+    m.set("bars", 0)  # sincronizado, pero con el indicador aún sin calcular
+    before = m.state["copies"]
+    fake.send(type="chart", symbols=["GOLD"])
+    time.sleep(1)
+    assert m.state["copies"] == before
+    fake.send(type="chart", symbols=[])
+    m.set("bars", 40)  # pocas y sin crecer: no se repite la petición entera
+    fake.messages.clear()
+    fake.send(type="chart", symbols=["GOLD"])
+    time.sleep(6.5)
+    assert [len(x["candles"]) for x in fake.all("candles") if x["reset"]] == [40]
+    m.set("indicator", 0)  # MT5 no lo crea: se reintenta sin prisa
+    fake.send(type="chart", symbols=["EURUSD"])
+    before = m.state["tried"]
+    time.sleep(1)
+    assert m.state["tried"] - before <= 1 and m.state["handles"] == 0
+
+
+def velas_lentas(office):
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    m = office.terminal(MASTER, copy_ms=300)
+    eventually("conecta", lambda: fake.all("snapshot"))
+    def copies(*symbols):
+        before = m.state["copies"]
+        fake.send(type="chart", symbols=symbols)
+        time.sleep(2)
+        return m.state["copies"] - before
+    assert copies("GOLD") == 1
+    assert copies("GOLD") == 0  # la misma lista no es un cambio
+    m.set("copy_ms", 0)
+    assert not fake.all("candles") and copies("GOLD", "EURUSD") > 2
+    assert {x["symbol"] for x in fake.all("candles")} == {"GOLD", "EURUSD"}
+    assert "Velas de GOLD" in (office.dir / f"ea-{MASTER}.log").read_text("utf-8", "replace")
 
 
 LOTS = {A: '{ modo = "multiplicador", factor = 0.5 }', B: '{ modo = "proporcional" }'}
 TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrada_durante_la_caida, respuestas_perdidas,
          respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
          reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas,
-         informa_para_el_panel, cerradas, velas]
+         informa_para_el_panel, cerradas, velas, velas_sin_descargar, velas_lentas]
 
 
 def run(item):

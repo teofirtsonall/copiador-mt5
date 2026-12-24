@@ -22,7 +22,7 @@ using uchar = unsigned char; using ushort = unsigned short; using uint = unsigne
 using ulong = unsigned long long; using mql_long = long long; using datetime = long long;
 #define long mql_long // en MQL5 siempre tiene 64 bits
 
-template <class T> struct Array { std::vector<T> v; T& operator[](size_t i) { return v.at(i); } const T& operator[](size_t i) const { return v.at(i); } };
+template <class T> struct Array { std::conditional_t<std::is_same_v<T, bool>, std::deque<T>, std::vector<T>> v; T& operator[](size_t i) { return v.at(i); } const T& operator[](size_t i) const { return v.at(i); } };
 template <class T> int ArraySize(const Array<T>& a) { return (int)a.v.size(); }
 template <class T> int ArrayResize(Array<T>& a, int n, int = 0) { a.v.resize(n); return n; }
 template <class T> void ArrayRemove(Array<T>& a, int from, int n) { a.v.erase(a.v.begin() + from, a.v.begin() + from + n); }
@@ -68,7 +68,8 @@ enum { DEAL_ENTRY, DEAL_MAGIC, DEAL_POSITION_ID, DEAL_VOLUME, DEAL_TYPE, DEAL_RE
 enum { DEAL_ENTRY_IN, DEAL_ENTRY_OUT, DEAL_ENTRY_INOUT, DEAL_ENTRY_OUT_BY };
 enum { DEAL_TYPE_BUY, DEAL_TYPE_SELL, DEAL_TYPE_BALANCE };
 enum { DEAL_REASON_CLIENT, DEAL_REASON_MOBILE, DEAL_REASON_WEB, DEAL_REASON_EXPERT, DEAL_REASON_SL, DEAL_REASON_TP, DEAL_REASON_SO, DEAL_REASON_ROLLOVER };
-enum { PERIOD_M1 = 1 };
+enum { PERIOD_M1 = 1, SERIES_SYNCHRONIZED = 0, MODE_SMA = 0, PRICE_CLOSE = 1 };
+const int INVALID_HANDLE = -1;
 enum { ORDER_STATE, ORDER_STATE_FILLED = 4, ORDER_STATE_REJECTED = 5 };
 enum { TRADE_TRANSACTION_DEAL_ADD = 6, TRADE_TRANSACTION_REQUEST = 10 };
 enum ENUM_TRADE_ACTION { TRADE_ACTION_NONE, TRADE_ACTION_DEAL = 1, TRADE_ACTION_SLTP = 6 };
@@ -90,7 +91,8 @@ struct Broker {
     std::vector<Pos> positions; std::vector<Deal> deals; std::vector<Flight> flights; std::map<ulong, int> orders;
     std::map<string, double> set = {{"login", 0}, {"real", 0}, {"netting", 0}, {"online", 1}, {"algo", 1}, {"balance", 1000}, {"price", 3600},
         {"latency", 150}, {"lose", 0}, {"code", 0}, {"placed", 0}, {"fill", 1}, {"blank", 0}, {"local", 0}, {"fok", 0}, {"exists", 1}, {"frozen", 0},
-        {"swap", 0}, {"commission", 0}, {"fee", 0}, {"history", 1}, {"slow", 0}, {"bars", 100000}, {"minutes", 0}, {"lost", 0}};
+        {"swap", 0}, {"commission", 0}, {"fee", 0}, {"history", 1}, {"slow", 0}, {"bars", 100000}, {"minutes", 0}, {"lost", 0}, {"synced", 1}, {"copy_ms", 0}, {"indicator", 1}};
+    int copies = 0, reads = 0, tried = 0, handle = 0; std::map<int, string> handles; // consultas hechas e indicadores abiertos
     ulong next = 1000; uint request = 0; int sent[8] = {}; double last_deviation = 0;
     bool on(const char* k) { return set.at(k) != 0; }
 } inline broker;
@@ -167,8 +169,16 @@ inline double SymbolInfoDouble(const string&, int k) {
     switch (k) { case SYMBOL_TRADE_CONTRACT_SIZE: return 100; case SYMBOL_VOLUME_MAX: return 50; case SYMBOL_TRADE_TICK_VALUE: return 1; default: return 0.01; } }
 inline long SymbolInfoInteger(const string&, int k) { return k == SYMBOL_DIGITS ? 2 : broker.on("fok") ? 3 : 2; }
 inline bool SymbolInfoTick(const string&, MqlTick& t) { t.bid = broker.set["price"]; t.ask = t.bid + 0.2; t.time_msc = last_price_ms(); return true; }
+inline ulong GetMicrosecondCount() { LARGE_INTEGER n, f; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f); return (ulong)((double)n.QuadPart * 1e6 / (double)f.QuadPart); }
+inline int iMA(const string& s, int, int, int, int, int) { broker.tried++; if (!broker.on("indicator")) return INVALID_HANDLE; broker.handles[++broker.handle] = s; return broker.handle; }
+inline bool IndicatorRelease(int h) { return broker.handles.erase(h) > 0; }
+inline int BarsCalculated(int h) { return broker.handles.count(h) ? (int)broker.set["bars"] : -1; }
+inline long SeriesInfoInteger(const string&, int, int) { return broker.on("synced"); }
 // Velas inventadas que suben siempre; "bars" limita las que hay y "minutes" adelanta el reloj.
+// Como en MT5, pedir lo que no hay detiene el EA mientras se descarga.
 inline int CopyRates(const string&, int, int, int n, Array<MqlRates>& out) {
+    broker.copies++;
+    Sleep(!broker.on("synced") || n > broker.set["bars"] ? 3000 : (DWORD)broker.set["copy_ms"]);
     long now = last_price_ms() / 1000 + (long)broker.set["minutes"] * 60, last = now / 60;
     n = std::min(n, (int)broker.set["bars"]);
     out.v.clear();
@@ -195,6 +205,7 @@ inline int OrdersTotal() { return 0; }
 inline std::vector<Deal> chosen;
 // "slow": milisegundos por consulta; con "history" a cero, no se puede leer; "lost": posición cuya entrada aún no figura.
 template <class F> bool choose(F wanted) {
+    broker.reads++;
     if (broker.on("slow")) Sleep((DWORD)broker.set["slow"]);
     chosen.clear();
     if (!broker.on("history")) return false;
@@ -219,7 +230,6 @@ inline bool HistoryOrderSelect(ulong t) { return broker.orders.count(t) > 0; }
 inline long HistoryOrderGetInteger(ulong t, int) { return broker.orders[t]; }
 
 // --- Red y temporizador
-const int INVALID_HANDLE = -1;
 inline int GetLastErrorSim() { return 0; }
 inline void ResetLastError() {}
 inline bool EventSetMillisecondTimer(int) { return true; }

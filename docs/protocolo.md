@@ -22,9 +22,9 @@ TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB), en UTF-8. Los eje
 
 **Fotos.** `valid` es verdadero solo si la terminal está conectada al bróker y el historial se pudo leer. Si un símbolo no existe en el bróker, no aparece en `symbols`. `trade_problem` dice por qué la terminal no puede operar, también en la maestra; vacío si puede. Cada posición lleva su precio actual, `current`, y su resultado abierto, `profit` (`POSITION_PROFIT + POSITION_SWAP`). Cada símbolo lleva `digits`, `tick_size` y `tick_value`.
 
-**`closed`.** Solo posiciones cerradas enteras; `done` indica que no quedan más por mandar. `profit` suma `DEAL_PROFIT + DEAL_SWAP + DEAL_COMMISSION + DEAL_FEE` de todas sus operaciones, también las de entrada. `price` y `close_price` son medias por volumen. `opened_at` y `closed_at` son hora del bróker. `closed_by`: `user` (terminal, móvil o web), `sl`, `tp`, `expert`, `stop_out` u `other`.
+**`closed`.** Solo posiciones cerradas enteras; `done` indica que no quedan más por mandar. `profit` suma `DEAL_PROFIT + DEAL_SWAP + DEAL_COMMISSION + DEAL_FEE` de todas sus operaciones, también las de entrada. `price` y `close_price` son medias por volumen. `opened_at` y `closed_at` son hora del bróker. `closed_by`: `user` (terminal, móvil o web), `sl`, `tp`, `expert`, `stop_out` u `other`. No se contesta hasta llevar 5 segundos de conexión estable con el bróker: antes, MT5 puede dar por bueno un historial vacío. Si a una posición le falta parte del historial, se envían antes las demás; si en 10 segundos sigue incompleta, se omite, y puede faltar aunque `done` sea verdadero.
 
-**`candles`.** Cada vela es `[hora de apertura, apertura, máximo, mínimo, cierre]`, con la hora del bróker en milisegundos. Con `reset: true` van 120; después, las dos últimas.
+**`candles`.** Cada vela es `[hora de apertura, apertura, máximo, mínimo, cierre]`, con la hora del bróker en milisegundos. Con `reset: true` van 120; después, las dos últimas. Puede haber varios `reset`, y con menos de 120 velas: mientras MT5 las descarga, tras un corte o al repetirse `chart`. Cada uno sustituye a todas las anteriores. Si pedirlas a MT5 detiene el EA más de 200 ms, deja de enviar las de ese símbolo hasta que cambie la lista de `chart` o se reconecte.
 
 **`managed`.** Repite el `request` de `manage`. `sent`, `retcode` y `reason`, como en `result`.
 

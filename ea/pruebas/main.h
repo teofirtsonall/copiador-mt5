@@ -8,6 +8,7 @@ string status() {
           << ",\"sl\":" << p.sl << ",\"tp\":" << p.tp << "}";
     }
     o << "],\"opens\":" << broker.sent[0] << ",\"changes\":" << broker.sent[1] << ",\"closes\":" << broker.sent[2]
+      << ",\"copies\":" << broker.copies << ",\"reads\":" << broker.reads << ",\"tried\":" << broker.tried << ",\"handles\":" << broker.handles.size()
       << ",\"pending\":" << ArraySize(g_requests) << ",\"ready\":" << (g_ready ? "true" : "false")
       << ",\"settled\":" << (g_settled ? "true" : "false") << ",\"problem\":" << JsonText(g_problem) << ",\"alerts\":[";
     for (size_t i = 0; i < alerts.size(); i++) o << (i ? "," : "") << JsonText(alerts[i]);
