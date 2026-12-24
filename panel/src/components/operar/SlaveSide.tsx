@@ -1,4 +1,4 @@
-import { hour, lots, price } from "@/lib/format";
+import { lots, price, since } from "@/lib/format";
 import { copyOf, copyPosition, digitsOf, example, foreign, statusText } from "@/lib/operar";
 import type { Account, PanelState } from "@/lib/types";
 
@@ -23,7 +23,7 @@ export function SlaveSide({ state, account }: { state: PanelState; account: Acco
   return (
     <div className="tk">
       <h2>{account.name}</h2>
-      {!up && <p className="ban">Sin conexión{down_since !== null && ` desde las ${hour(down_since)}`}. Mientras tanto no recibe operaciones nuevas.</p>}
+      {!up && <p className="ban">Sin conexión{down_since !== null && ` ${since(down_since, state.at)}`}. Mientras tanto no recibe operaciones nuevas.</p>}
       {up && trade_problem && <p className="ban">No puede operar: {trade_problem}. Mientras tanto no recibe operaciones ni cambios.</p>}
       <p className="mu">
         {paused ? "En pausa: no copia operaciones nuevas." : !up ? "Volverá a copiar cuando se conecte." : trade_problem ? "Volverá a copiar cuando se arregle." : "Copia las operaciones nuevas."}
@@ -46,7 +46,7 @@ export function SlaveSide({ state, account }: { state: PanelState; account: Acco
           {others.map((p) => (
             <Row key={p.id} name={`${p.side === "buy" ? "Compra" : "Venta"} ${p.symbol}, ${lots(p.volume)}`}><Money value={up ? p.profit : null} /></Row>
           ))}
-          <p className="mu">No la abrió el copiador. El panel solo la muestra.</p>
+          <p className="mu">{others.length > 1 ? "No las abrió el copiador. El panel solo las muestra." : "No la abrió el copiador. El panel solo la muestra."}</p>
         </div>
       )}
     </div>

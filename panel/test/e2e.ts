@@ -3,17 +3,19 @@ import { test as base, expect, type Page } from "@playwright/test";
 
 import type { Candle, PanelState } from "@/lib/types";
 
-import { PORT } from "./e2e-config";
+import { CONTROL, PORT } from "./e2e-config";
 import { FakeCoordinator } from "./fake-coordinator";
 import { candles as usual, scene } from "./scenes";
 
 type Office = {
   fake: FakeCoordinator;
-  /** Lo que verá la página, ya abierta o por abrir. */
-  show: (state: PanelState, candles?: Candle[]) => void;
+  /** Lo que verá la página, ya abierta o por abrir. Las velas, iguales para todos o por símbolo. */
+  show: (state: PanelState, candles?: Candle[] | Record<string, Candle[]>) => void;
 };
+/** Errores de la consola que la prueba provoca. */
+type Local = { expected?: RegExp };
 
-export const test = base.extend<{ office: Office; local: void }, { fake: FakeCoordinator }>({
+export const test = base.extend<{ office: Office; local: Local }, { fake: FakeCoordinator }>({
   fake: [async ({}, use) => {
     const fake = new FakeCoordinator();
     fake.port = PORT;
@@ -23,9 +25,12 @@ export const test = base.extend<{ office: Office; local: void }, { fake: FakeCoo
   }, { scope: "worker" }],
 
   office: [async ({ fake }, use) => {
-    let candles: Candle[] = [];
+    let candles: Candle[] | Record<string, Candle[]> = [];
     const draw = (symbols: string[]) => {
-      for (const symbol of symbols) fake.panel()?.send({ type: "candles", symbol, reset: true, candles });
+      for (const symbol of symbols) {
+        const own = Array.isArray(candles) ? candles : candles[symbol];
+        if (own) fake.panel()?.send({ type: "candles", symbol, reset: true, candles: own });
+      }
     };
     fake.answer = ({ id, action, symbols }) => {
       if (action === "chart") draw(symbols);
@@ -49,16 +54,20 @@ export const test = base.extend<{ office: Office; local: void }, { fake: FakeCoo
   // Nada sale de este PC, y la página no da errores.
   local: [async ({ page }, use) => {
     const wrong: string[] = [];
+    const local: Local = {};
     page.on("request", (r) => {
       const { protocol, host } = new URL(r.url());
       if (protocol !== "data:" && host !== "127.0.0.1:7801") wrong.push(r.url());
     });
     page.on("pageerror", (e) => wrong.push(String(e)));
-    page.on("console", (m) => { if (m.type() === "error") wrong.push(m.text()); });
-    await use();
+    page.on("console", (m) => { if (m.type() === "error" && !local.expected?.test(m.text())) wrong.push(m.text()); });
+    await use(local);
     expect(wrong).toEqual([]);
   }, { auto: true }],
 });
+
+/** Para o arranca el panel de verdad, no el coordinador. */
+export const server = (what: "stop" | "start") => fetch(`http://127.0.0.1:${CONTROL}/${what}`);
 
 /** Con CAPTURAS, guarda ahí la pantalla para compararla con el boceto. */
 export async function photo(page: Page, name: string): Promise<void> {

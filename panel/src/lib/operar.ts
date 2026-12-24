@@ -1,6 +1,6 @@
 import type { Account, Copy, CopyStatus, PanelState, Position, SymbolInfo } from "@/lib/types";
 
-import { lots } from "./format";
+import { listed, lots } from "./format";
 
 const master = (state: PanelState) => state.accounts.find((a) => a.role === "master");
 
@@ -52,7 +52,7 @@ export function valueAt(state: PanelState, position: string, price: number): num
   const source = master(state);
   const own = source?.positions.find((p) => p.id === position);
   const { tick_size, tick_value } = (own && symbolInfo(state, own.symbol)) ?? {};
-  if (!source || !own || !tick_size || tick_value == null) return null;
+  if (!source || !own || !tick_size || !tick_value) return null;
   const up = (account: string) => state.accounts.some((a) => a.account === account && a.up);
   const copies = copiesOf(state, position).filter((c) => up(c.account)).map((c) => copyPosition(state, c));
   const counted = [source.up ? own : null, ...copies].filter((p) => p !== null);
@@ -118,13 +118,36 @@ export function example(state: PanelState, account: Account): number | null {
   return Math.floor(volume * 100 + 1e-6) / 100;
 }
 
-/** El de la operación o, sin ninguna, el primero configurado. */
-export const chartSymbol = (state: PanelState, position: Position | null): string | undefined =>
-  position?.symbol ?? state.symbols.find((s) => s.configured)?.name;
+/** El de la operación; sin ninguna, el último que se vio o, al abrir la página, el primero configurado. */
+export const chartSymbol = (state: PanelState, position: Position | null, last?: string): string | undefined =>
+  position?.symbol ?? last ?? state.symbols.find((s) => s.configured)?.name;
 
 /** Los decimales del símbolo; si no se saben, los que traigan sus precios. */
 export function digitsOf(state: PanelState, symbol: string | undefined, prices: number[]): number {
   const known = symbol === undefined ? null : symbolInfo(state, symbol)?.digits;
   const used = prices.map((p) => String(p).split(".")[1]?.length ?? 0);
   return known ?? Math.min(8, Math.max(2, ...used));
+}
+
+/** Qué protege a las copias abiertas, según lo que muestra cada cuenta. De lo que no se sabe no se dice nada. */
+export function protection(state: PanelState, position: string): { text: string; warn: boolean }[] {
+  const all = copiesOf(state, position);
+  const groups = new Map<string, { names: string[]; warn: boolean }>();
+  for (const copy of all) {
+    const account = state.accounts.find((a) => a.account === copy.account);
+    const own = copyPosition(state, copy);
+    if (!account?.up || !own || ["closing", "closes_on_return", "unconfirmed"].includes(copy.status)) continue;
+    const { sl, tp } = own;
+    const how = sl && tp ? ", con su SL y su TP puestos en el bróker"
+      : sl ? " con su SL puesto en el bróker, sin TP"
+      : tp ? " sin SL, con su TP puesto en el bróker" : " sin SL ni TP";
+    const group = groups.get(how) ?? { names: [], warn: !sl };
+    groups.set(how, group);
+    group.names.push(account.name);
+  }
+  return [...groups].map(([how, { names, warn }]) => {
+    const who = names.length === 1 ? `La copia de ${names[0]} sigue abierta`
+      : `Las copias${names.length === all.length ? "" : ` de ${listed(names)}`} siguen abiertas`;
+    return { text: `${who}${how}.`, warn };
+  });
 }

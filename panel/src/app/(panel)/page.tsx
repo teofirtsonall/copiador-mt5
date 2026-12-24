@@ -11,63 +11,54 @@ import { SlaveSide } from "@/components/operar/SlaveSide";
 import { Trades } from "@/components/operar/Trades";
 import { useLive } from "@/components/useLive";
 import { price } from "@/lib/format";
-import { chartSymbol, digitsOf, shown, valueAt } from "@/lib/operar";
+import { chartOf, NOTHING_CHOSEN, select, settle } from "@/lib/choice";
+import { stale } from "@/lib/live";
+import { digitsOf, valueAt } from "@/lib/operar";
 
 const NOTHING = { up: false, positions: [] };
 
 export default function Operar() {
-  const [selected, setSelected] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<string | null>(null);
-  const [symbol, setSymbol] = useState<string>();
-  const { state, chart, connection } = useLive(symbol);
+  const [choice, setChoice] = useState(NOTHING_CHOSEN);
+  const live = useLive(choice.symbol);
+  const { state, chart } = live;
 
   if (!state) return <main className="cols" aria-busy><div className="box" /><div className="ce"><div className="box" /><div className="two"><div className="box" /><div className="box" /></div></div><div className="box" /></main>;
 
   const master = state.accounts.find((a) => a.role === "master");
-  const account = state.accounts.find((a) => a.account === selected) ?? master;
-  const trade = shown(state, chosen, account?.account ?? "");
-  const wanted = chartSymbol(state, trade);
-  if (wanted !== symbol) setSymbol(wanted);
+  const settled = settle(state, choice);
+  if (settled.choice !== choice) setChoice(settled.choice);
+  const { account, trade, choice: { symbol } } = settled;
 
-  const candles = chart && chart.symbol === wanted ? chart.candles : [];
-  const problem = chart?.symbol === wanted ? chart?.problem : null;
+  const { candles, message } = chartOf(state, chart, symbol);
   const current = trade?.current ?? candles.at(-1)?.[4] ?? null;
-  const digits = digitsOf(state, wanted, [...(trade ? [trade.price, trade.current, trade.sl, trade.tp] : []), ...candles.slice(-20).map((c) => c[4])]);
-  const waiting = !wanted ? "No hay símbolos configurados." : master?.up ? "Esperando las velas…" : "Las velas llegarán cuando se conecte la maestra.";
+  const digits = digitsOf(state, symbol, [...(trade ? [trade.price, trade.current, trade.sl, trade.tp] : []), ...candles.slice(-20).map((c) => c[4])]);
 
-  const select = (next: string) => {
-    // Al volver a la maestra se conserva la operación que se estaba viendo.
-    setChosen(trade?.id ?? null);
-    setSelected(next);
-  };
   const result = (stop: number, none: string) =>
     !trade || !stop ? <b>{trade ? none : "–"}</b> : <Money value={valueAt(state, trade.id, stop)} unit=" USD" />;
 
   return (
-    <main className={`cols ${connection.status === "down" || connection.status === "refused" ? "stale" : ""}`}>
+    <main className={`cols ${stale(live) ? "stale" : ""}`}>
       <h1 className="sr">Operar</h1>
-      <Accounts state={state} selected={account?.account ?? ""} onSelect={select} />
+      <Accounts state={state} selected={account?.account ?? ""} onSelect={(next) => setChoice(select(state, choice, next))} />
       <div className="ce">
         <section className="box cb" aria-label="Operación mostrada">
           <div className="ch">
-            <h2>{wanted ?? "–"}</h2>
-            <div><span>Precio</span><b className={trade && !master?.up ? "old" : ""}>{price(current, digits)}</b></div>
+            <h2>{symbol ?? "–"}</h2>
+            <div><span>Precio</span><b className={!master?.up ? "old" : ""}>{price(current, digits)}</b></div>
             <div><span>Entrada</span><b>{price(trade?.price ?? null, digits)}</b></div>
             <div><span>Si salta el SL</span>{result(trade?.sl ?? 0, "Sin SL")}</div>
             <div><span>Si llega al TP</span>{result(trade?.tp ?? 0, "Sin TP")}</div>
           </div>
           <Chart
-            state={state} symbol={wanted} digits={digits} candles={candles} problem={problem ?? waiting} trade={trade} current={current}
-            positions={master?.positions.filter((p) => p.symbol === wanted) ?? []}
+            state={state} symbol={symbol} digits={digits} candles={candles} message={message} trade={trade} current={current} live={master?.up ?? false}
+            positions={master?.positions.filter((p) => p.symbol === symbol) ?? []}
           />
         </section>
         <div className="two">
           <Trades
             state={state} master={master ?? NOTHING} shown={trade?.id ?? null}
-            onChoose={(position) => {
-              setChosen(position);
-              setSelected(master?.account ?? null); // una seguidora solo enseña la que tiene copiada
-            }}
+            // Vuelve a la maestra: una seguidora solo enseña la que tiene copiada.
+            onChoose={(position) => setChoice({ ...choice, account: null, trade: position })}
           />
           <Feed state={state} />
         </div>

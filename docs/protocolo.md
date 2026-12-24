@@ -90,7 +90,7 @@ Con `read_only: true` solo se admite `history`. De momento funcionan `history` y
 
 - Todas las horas son del PC, en milisegundos desde 1970. Mientras no se conoce la hora del bróker, `opened_at` es `null` y las velas esperan.
 - **Cuentas.** `up` dice si responde. Si no, se ven su saldo y sus posiciones de la última foto válida, y `down_since` dice desde cuándo; es `null` si aún no se sabe si responde. `balance` es `null` hasta la primera foto. En las posiciones, un `sl` o `tp` igual a cero significa «sin valor», y `symbol` es el nombre en esa cuenta.
-- **Símbolos.** Los configurados y los de posiciones abiertas que no lo están (`configured: false`). `digits`, `tick_size` y `tick_value` son `null` si no se conocen o no son posibles. `missing_in` son las cuentas que han mandado sus símbolos y no lo tienen.
+- **Símbolos.** Los configurados y los de posiciones abiertas que no lo están (`configured: false`). `digits`, `tick_size` y `tick_value` son `null` si no se conocen o no son posibles; un `tick_value` de 0 tampoco lo es. `missing_in` son las cuentas que han mandado sus símbolos y no lo tienen.
 - **Avisos.** Los 20 últimos, el más reciente primero, con nombres y sin números de cuenta. La consola sigue usando números.
 
 **`copies`.** Una entrada por seguidora para cada posición abierta de la maestra, y una por cada copia sin terminar. `position` es la de la copia, si se conoce, y `reason`, el nombre del motivo; es `null` si no hay motivo.

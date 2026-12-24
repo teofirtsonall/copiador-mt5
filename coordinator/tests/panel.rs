@@ -387,6 +387,9 @@ fn an_open_trade_in_an_unlisted_symbol_is_still_described() {
     });
     assert!(panel.shows(|s| s.copies.len() == 2 && not_copied(s)));
 
+    // Con valor cero, saltar el SL parecería gratis: es que no se sabe.
+    send(&master, &[symbol("EURUSD", 5, 0.00001, 0.0)]);
+    eventually("el cero va vacío", || panel.shows(|s| euro(s) == Some((false, Some(5), Some(0.00001), None))));
     // Unos datos imposibles no llegan al panel.
     send(&master, &[symbol("EURUSD", 9, 0.0, -1.0)]);
     eventually("van vacíos", || panel.shows(|s| euro(s) == Some((false, None, None, None))));

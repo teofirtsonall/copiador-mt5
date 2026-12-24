@@ -1,6 +1,7 @@
+import { get } from "node:http";
 import type { Page } from "@playwright/test";
 
-import { expect, photo, test } from "./e2e";
+import { expect, photo, server, test } from "./e2e";
 import { BUY, candles, position, priced, scene, SELL } from "./scenes";
 
 const account = (page: Page, name: string) => page.getByRole("region", { name: "Cuentas" }).getByRole("button", { name });
@@ -249,4 +250,135 @@ test("un SL lejano se pega al borde con su precio, y todo cambia al llegar un es
   await expect(account(page, "Seguidora 1")).toContainText("Cambiando…");
   await expect(account(page, "Seguidora 2")).toContainText("SL distinto");
   await photo(page, "copias-distintas");
+});
+
+/** GOLD y EURUSD abiertos en la maestra, sin copias. */
+function twoSymbols() {
+  const state = scene();
+  const euro = position({ id: "500000003", symbol: "EURUSD", price: 1.1, current: 1.1012, sl: 0, tp: 0, opened_at: SELL.opened_at });
+  state.accounts.forEach((a, i) => (a.positions = i ? [] : [BUY, euro]));
+  state.copies = [];
+  state.symbols.push({ ...state.symbols[0], name: "EURUSD", digits: 5, tick_size: 0.00001 });
+  return state;
+}
+
+test("al cambiar de símbolo cambian las velas, con una sola conexión abierta por pestaña", async ({ page, office }) => {
+  await page.addInitScript(() => {
+    const Native = window.EventSource;
+    const sources: EventSource[] = [];
+    Object.assign(window, { sources });
+    window.EventSource = class extends Native {
+      constructor(url: string | URL) {
+        super(url);
+        sources.push(this);
+      }
+    };
+  });
+  const connections = () => page.evaluate(() => (window as unknown as { sources: EventSource[] }).sources
+    .filter((s) => s.readyState !== EventSource.CLOSED).map((s) => new URL(s.url).search));
+  const gold = candles(3649.5);
+  office.show(twoSymbols(), { GOLD: gold });
+  await open(page);
+  expect(await connections()).toEqual(["?symbol=GOLD"]);
+  await trade(page, "Compra EURUSD").click();
+  // Las de EURUSD aún no han llegado: no se dibujan las de GOLD en su lugar.
+  await expect(page.getByText("Esperando las velas…")).toBeVisible();
+  await expect(page.locator(".chart rect")).toHaveCount(0);
+  await photo(page, "esperando-velas");
+  expect(await connections()).toEqual(["?symbol=EURUSD"]);
+  await expect.poll(() => office.fake.panel().charts().at(-1)).toEqual(["EURUSD"]); // el servidor soltó la vieja
+  office.show(twoSymbols(), { GOLD: gold, EURUSD: gold.slice(0, 40).map(([at], i) => [at, 1.1, 1.101 + i / 1e5, 1.099, 1.1005]) });
+  await expect(page.locator(".chart rect")).toHaveCount(40);
+  await expect(shown(page).locator(".ch h2")).toHaveText("EURUSD");
+  // Al cerrarse todo, se queda el símbolo que se veía.
+  const empty = twoSymbols();
+  empty.accounts[0].positions = [];
+  office.show(empty, { GOLD: gold, EURUSD: gold.slice(0, 40) });
+  await expect(page.getByText("No hay ninguna abierta.")).toBeVisible();
+  await expect(shown(page).locator(".ch h2")).toHaveText("EURUSD");
+});
+
+test("si se para el propio panel se dice, y al arrancarlo la pestaña se recupera sola", async ({ page, local }) => {
+  test.setTimeout(60_000);
+  local.expected = /ERR_(CONNECTION_REFUSED|CONNECTION_RESET|INCOMPLETE_CHUNKED_ENCODING)/;
+  await open(page);
+  try {
+    await server("stop");
+    await expect(alert(page)).toHaveText("El panel no responde. Las cifras son las últimas que llegaron. Vuelve a abrir el panel.");
+    await expect(page.locator(".sum")).toHaveCSS("opacity", "0.45");
+    await photo(page, "panel-parado");
+  } finally {
+    await server("start");
+  }
+  await expect(alert(page)).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.locator(".sum")).toHaveCSS("opacity", "1");
+  await expect(page.locator(".chart rect")).toHaveCount(70);
+});
+
+test("maestra caída con una copia sin SL: no se dice que está protegida, y el precio no parece de ahora", async ({ page, office }) => {
+  const state = scene();
+  Object.assign(state.accounts[0], { up: false, down_since: state.at - 86_400_000 });
+  for (const a of state.accounts) a.positions[0].sl = 0;
+  office.show(state);
+  await open(page);
+  await expect(side(page)).toContainText("La maestra no está conectada desde el 23 dic a las 11:01.");
+  await expect(side(page)).toContainText("Las copias siguen abiertas sin SL, con su TP puesto en el bróker.");
+  await expect(shown(page).locator(".ch b").first()).toHaveCSS("opacity", "0.6");
+  await expect(page.locator(".pl.now")).toHaveCSS("opacity", "0.6");
+  await photo(page, "maestra-desconectada-sin-sl");
+  // Tampoco si no hay ninguna operación y el precio sale de la última vela.
+  state.accounts.forEach((a) => (a.positions = []));
+  state.copies = [];
+  office.show(state);
+  await expect(page.getByText("No hay ninguna abierta.")).toBeVisible();
+  await expect(shown(page).locator(".ch b").first()).toHaveCSS("opacity", "0.6");
+  await expect(page.locator(".pl.now")).toHaveCSS("opacity", "0.6");
+});
+
+test("en pausa, sin poder operar, cerrando y con varias ajenas", async ({ page, office }) => {
+  const state = scene();
+  state.paused = true;
+  state.accounts[1].trade_problem = "el trading algorítmico está desactivado";
+  state.accounts[2].positions.push(position({ id: "8" }), position({ id: "9" }));
+  state.copies[1].status = "closing";
+  office.show(state);
+  await open(page);
+  await expect(page.getByText("Copia en pausa")).toBeVisible();
+  await expect(account(page, "Seguidora 1")).toContainText("No puede operar");
+  await expect(account(page, "Seguidora 2")).toContainText("Cerrando…");
+  await account(page, "Seguidora 1").click();
+  await expect(side(page)).toContainText("No puede operar: el trading algorítmico está desactivado.");
+  await expect(side(page)).toContainText("En pausa: no copia operaciones nuevas.");
+  await photo(page, "pausa-y-sin-poder-operar");
+  await account(page, "Seguidora 2").click();
+  await expect(side(page)).toHaveText(/EstadoCerrando….*Posiciones ajenas.*No las abrió el copiador\. El panel solo las muestra\./);
+  await photo(page, "cerrando-y-ajenas");
+});
+
+test("sin sitio para otra gráfica se dice, y llega cuando lo hay", async ({ page }) => {
+  // Otras ocho pestañas, cada una con su símbolo.
+  const others = await Promise.all(Array.from({ length: 8 }, (_, i) => new Promise<ReturnType<typeof get>>((resolve, reject) => {
+    const tab = get(`http://127.0.0.1:7801/api/live?symbol=S${i}`, () => resolve(tab)).on("error", reject);
+  })));
+  others.forEach((tab) => tab.on("error", () => {}));
+  try {
+    await page.goto("/");
+    await expect(page.getByText("Ya hay 8 símbolos con la gráfica abierta. Cierra otra pestaña")).toBeVisible();
+    await photo(page, "sin-sitio-para-la-grafica");
+  } finally {
+    others.forEach((tab) => tab.destroy());
+  }
+  await expect(page.locator(".chart rect")).toHaveCount(70);
+});
+
+test("si se cierra la operación elegida, se pasa a la que toca", async ({ page, office }) => {
+  await open(page);
+  await trade(page, "Venta GOLD").click();
+  await expect(shown(page).locator(".ch")).toContainText("Entrada3.651,10");
+  const state = scene();
+  state.accounts[0].positions = [BUY];
+  state.copies = state.copies.slice(0, 2);
+  office.show(state);
+  await expect(shown(page).locator(".ch")).toContainText("Entrada3.644,02");
+  await expect(page.locator("tbody tr")).toHaveCount(1);
 });

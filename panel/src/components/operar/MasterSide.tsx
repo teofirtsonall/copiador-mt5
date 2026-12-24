@@ -1,5 +1,5 @@
-import { hour, listed, price } from "@/lib/format";
-import { copyPosition, valueAt } from "@/lib/operar";
+import { listed, price, since } from "@/lib/format";
+import { copyPosition, protection, valueAt } from "@/lib/operar";
 import type { Account, PanelState, Position } from "@/lib/types";
 
 import { Money, Row } from "./bits";
@@ -15,7 +15,7 @@ export function MasterSide({ state, account, trade, digits }: Props) {
       <h2>{account.name}</h2>
       {!account.up && (
         <p className="ban">
-          La maestra no está conectada{account.down_since !== null && ` desde las ${hour(account.down_since)}`}.
+          La maestra no está conectada{account.down_since !== null && ` ${since(account.down_since, state.at)}`}.
           {trade && " Lo que ves de ella es lo último que se supo."}
         </p>
       )}
@@ -29,7 +29,7 @@ export function MasterSide({ state, account, trade, digits }: Props) {
         </>
       ) : (
         <>
-          {!account.up && copies.length > 0 && <p>Las copias siguen abiertas, con su SL y su TP puestos en el bróker.</p>}
+          {!account.up && protection(state, trade.id).map(({ text, warn }) => <p key={text} className={warn ? "wa" : ""}>{text}</p>)}
           <div className="fld"><span>Take Profit</span>{stop(trade.tp, "Sin TP")}</div>
           <div className="fld"><span>Stop Loss</span>{stop(trade.sl, "Sin SL")}</div>
           <div className="rk">

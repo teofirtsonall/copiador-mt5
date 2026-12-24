@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import type { Candle, LiveMessage } from "@/lib/types";
 
 import { scene } from "../../test/scenes";
-import { banner, type Live, LOST, receive, START } from "./live";
+import { banner, type Live, LOST, receive, stale, START } from "./live";
 
 const at = (i: number, close = 1): Candle => [i * 60_000, 1, 2, 0, close];
 const candles = (reset: boolean, list: Candle[], symbol = "GOLD"): LiveMessage => ({ type: "candles", symbol, reset, candles: list });
@@ -41,11 +41,29 @@ test("el aviso fijo dice qué pasa, y mientras se conecta por primera vez no hay
   expect(refused).toContain("reinicia el coordinador y el panel");
 });
 
-test("al cortarse la pestaña se conserva lo último, con su motivo si ya lo había", () => {
+test("con cifras ya en pantalla, todo lo que no sea estar conectado las hace viejas y lleva aviso", () => {
+  expect(stale(START)).toBe(false);
+  for (const status of ["connecting", "down", "refused"] as const) {
+    const live = all(state(), { type: "connection", status, reason: status === "refused" ? "x" : null });
+    expect(stale(live), status).toBe(true);
+    expect(banner(live), status).toContain("Las cifras son las últimas que llegaron.");
+  }
+  expect(stale(all(state(), { type: "connection", status: "up", reason: null }))).toBe(false);
+});
+
+test("si cae el propio panel se dice que hay que abrirlo, también si antes fallaba el coordinador", () => {
   const up: Live = all({ type: "connection", status: "up", reason: null }, state());
   const cut = receive(up, LOST);
   expect(cut.state).toBe(up.state);
-  expect(banner(cut)).toContain("El panel no responde");
-  const refused = all({ type: "connection", status: "refused", reason: "x" });
-  expect(receive(refused, LOST)).toBe(refused);
+  expect(banner(cut)).toContain("Vuelve a abrir el panel");
+  for (const status of ["down", "refused"] as const) {
+    const before = all({ type: "connection", status, reason: "motivo" });
+    // El panel corta tras decir un fallo de configuración: un solo corte no prueba que haya caído.
+    const once = receive(before, LOST);
+    expect(banner(once), status).toContain("motivo");
+    expect(banner(receive(once, LOST)), status).toContain("Vuelve a abrir el panel");
+    // Si vuelve a decirlo en cada intento, sigue vivo.
+    const alive = receive(receive(once, { type: "connection", status, reason: "motivo" }), LOST);
+    expect(banner(alive), status).toContain("motivo");
+  }
 });

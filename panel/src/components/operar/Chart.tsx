@@ -10,15 +10,17 @@ type Props = {
   symbol: string | undefined;
   digits: number;
   candles: Candle[];
-  /** Por qué no hay velas. */
-  problem: string | null;
+  /** Lo que se dice si no hay velas. */
+  message: string;
   trade: Position | null;
   /** Las de la maestra en este símbolo. */
   positions: Position[];
   current: number | null;
+  /** Falso si la maestra no responde: el precio es el último que se supo. */
+  live: boolean;
 };
 
-export function Chart({ state, symbol, digits, candles, problem, trade, positions, current }: Props) {
+export function Chart({ state, symbol, digits, candles, message, trade, positions, current, live }: Props) {
   const slots = candles.length + Math.max(8, Math.round(candles.length * 0.1));
   const stops = trade ? [trade.sl, trade.tp].filter(Boolean) : [];
   const range = scale(candles, [...(current === null ? [] : [current]), ...(trade ? [trade.price] : []), ...stops]);
@@ -47,13 +49,13 @@ export function Chart({ state, symbol, digits, candles, problem, trade, position
         ))}
       </div>
       {range && <Candles candles={candles} slots={slots} lo={range.lo} hi={range.hi} />}
-      {!candles.length && <p className="wait">{problem}</p>}
+      {!candles.length && <p className="wait">{message}</p>}
       <div className="plot">
         {range && <Marks {...{ state, positions, candles, slots, y, left }} />}
         {trade && <div className="pl ent" style={edge(trade.price)}><b>{price(trade.price, digits)}</b></div>}
         {stop("tp")}
         {stop("sl")}
-        {current !== null && <div className="pl now" style={edge(current)}><b>{price(current, digits)}</b></div>}
+        {current !== null && <div className={`pl now ${live ? "" : "old"}`} style={edge(current)}><b>{price(current, digits)}</b></div>}
       </div>
       {timeLabels(candles, slots).map(({ index, at }) => <span key={at} className="tm" style={{ left: left(index) }}>{hour(at)}</span>)}
     </div>

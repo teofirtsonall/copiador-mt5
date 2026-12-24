@@ -31,4 +31,10 @@ export const hour = (at: number): string => HOUR.format(at);
 export const day = (at: number, now: number): string =>
   new Date(at).toDateString() === new Date(now).toDateString() ? hour(at) : DATE.format(at);
 
+/** Desde cuándo, con el día si no es hoy. */
+export const since = (at: number, now: number): string => {
+  const text = day(at, now);
+  return text === hour(at) ? `desde las ${text}` : `desde el ${text} a las ${hour(at)}`;
+};
+
 export const listed = (names: string[]): string => LIST.format(names);

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { day, listed, lots, money, price, readNumber } from "./format";
+import { day, listed, lots, money, price, readNumber, since } from "./format";
 
 test("formato y lectura de números", () => {
   expect([14.16, -3.2, 0, -0.004, 1234.5, null].map(money)).toEqual(["+14,16", "−3,20", "0,00", "0,00", "+1.234,50", "–"]);
@@ -14,6 +14,12 @@ test("un aviso de otro día lleva la fecha en lugar de la hora", () => {
   const now = new Date(2026, 11, 24, 0, 5).getTime();
   expect(day(new Date(2026, 11, 24, 0, 1).getTime(), now)).toBe("00:01");
   expect(day(new Date(2026, 11, 23, 23, 59).getTime(), now)).toBe("23 dic");
+});
+
+test("desde cuándo, con el día si no es hoy", () => {
+  const at = new Date(2026, 11, 23, 22, 58).getTime();
+  expect(since(at, at + 60_000)).toBe("desde las 22:58");
+  expect(since(at, at + 7_200_000)).toBe("desde el 23 dic a las 22:58");
 });
 
 test("nombres seguidos", () => {

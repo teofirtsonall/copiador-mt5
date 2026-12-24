@@ -189,7 +189,7 @@ fn symbols(settings: &Settings, accounts: &BTreeMap<AccountId, Account>) -> Vec<
         max_deviation: max_deviation.map(|p| p.0 as f64 / UNIT as f64),
         digits: spec.map(|s| s.digits).filter(|d| *d <= 8),
         tick_size: spec.map(|s| s.tick_size).filter(|v| v.is_finite() && *v > 0.0),
-        tick_value: spec.map(|s| s.tick_value).filter(|v| v.is_finite() && *v >= 0.0),
+        tick_value: spec.map(|s| s.tick_value).filter(|v| v.is_finite() && *v > 0.0),
         aliases: BTreeMap::new(),
         missing_in: Vec::new(),
     };

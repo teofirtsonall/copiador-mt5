@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import type { Copy, Position } from "@/lib/types";
 
 import { copyState, position, scene, SELL } from "../../test/scenes";
-import { accountNote, chartSymbol, copyOf, copySummary, digitsOf, example, foreign, shown, statusText, total, valueAt } from "./operar";
+import { accountNote, chartSymbol, copyOf, copySummary, digitsOf, example, foreign, protection, shown, statusText, total, valueAt } from "./operar";
 
 const MASTER = "1001";
 const [S1, S2] = ["2001", "2002"];
@@ -84,9 +84,11 @@ test("valueAt: compra 0,02 a 3644,02 con SL 3633,51 → −21,02 en la maestra",
 
 test("sin tick_value el resultado es null, no cero", () => {
   for (const field of ["tick_value", "tick_size"] as const) {
-    const state = scene();
-    state.symbols[0][field] = null;
-    expect(valueAt(state, "500000001", 3633.51)).toBeNull();
+    for (const unknown of [null, 0]) {
+      const state = scene();
+      state.symbols[0][field] = unknown;
+      expect(valueAt(state, "500000001", 3633.51), `${field} ${unknown}`).toBeNull();
+    }
   }
   expect(valueAt({ ...scene(), symbols: [] }, "500000001", 3633.51)).toBeNull();
 });
@@ -161,4 +163,27 @@ test("símbolo y decimales de la gráfica", () => {
   state.symbols[1].digits = null;
   expect(digitsOf(state, "GOLD", [1.1, 1.08534, 1])).toBe(5);
   expect(digitsOf(state, "GOLD", [3644])).toBe(2);
+});
+
+test("con la maestra caída se dice la protección que tiene de verdad cada copia", () => {
+  const state = scene();
+  const texts = () => protection(state, "500000001").map((p) => p.text);
+  const [first, second] = [state.accounts[1].positions[0], state.accounts[2].positions[0]];
+  expect(texts()).toEqual(["Las copias siguen abiertas, con su SL y su TP puestos en el bróker."]);
+  first.sl = 0;
+  expect(protection(state, "500000001")).toEqual([
+    { text: "La copia de Seguidora 1 sigue abierta sin SL, con su TP puesto en el bróker.", warn: true },
+    { text: "La copia de Seguidora 2 sigue abierta, con su SL y su TP puestos en el bróker.", warn: false },
+  ]);
+  first.tp = second.sl = second.tp = 0;
+  expect(texts()).toEqual(["Las copias siguen abiertas sin SL ni TP."]);
+  second.sl = 3633.51;
+  expect(texts()[1]).toBe("La copia de Seguidora 2 sigue abierta con su SL puesto en el bróker, sin TP.");
+  // De una cuenta caída, o de una copia que se cierra o sin confirmar, no se afirma nada.
+  state.accounts[2].up = false;
+  expect(texts()).toEqual(["La copia de Seguidora 1 sigue abierta sin SL ni TP."]);
+  for (const status of ["closing", "closes_on_return", "unconfirmed"] as const) {
+    state.copies[0].status = status;
+    expect(texts(), status).toEqual([]);
+  }
 });

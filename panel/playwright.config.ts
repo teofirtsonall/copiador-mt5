@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig } from "@playwright/test";
 
-import { KEY, PORT } from "./test/e2e-config";
+import { CONTROL, KEY, PORT } from "./test/e2e-config";
 
 // Nunca el `config.toml` del usuario: el panel se conectaría a su coordinador.
 const folder = join(tmpdir(), "copiador-panel-e2e");
@@ -18,7 +18,7 @@ export default defineConfig({
   workers: 1,
   use: { channel: "chrome", viewport: { width: 1280, height: 720 }, locale: "es-ES", baseURL: "http://127.0.0.1:7801" },
   webServer: {
-    command: "npm run build && npm run start",
+    command: `npm run build && node test/serve.mjs ${CONTROL}`,
     url: "http://127.0.0.1:7801",
     // Con el puerto ocupado falla y lo dice: podría ser el panel del usuario.
     reuseExistingServer: false,
