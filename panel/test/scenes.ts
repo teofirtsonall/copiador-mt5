@@ -16,10 +16,11 @@ export const copyState = (change: Partial<Copy>): Copy => ({
 });
 
 export function scene(): PanelState {
-  const slave = { role: "slave", up: true, down_since: null, trade_problem: "", paused: false } as const;
+  const slave = { role: "slave", up: true, down_since: null, recovered: true, trade_problem: "", paused: false } as const;
   return structuredClone<PanelState>({
     at: today(11, 1),
     paused: false,
+    results: 0,
     master_order: null,
     accounts: [
       { ...slave, account: "1001", name: "Maestra", role: "master", balance: 1022.1, lot: null, positions: [BUY, SELL] },

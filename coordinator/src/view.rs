@@ -32,12 +32,13 @@ impl Account {
     }
 }
 
-/// `offset` da la hora del bróker menos la del PC.
+/// `results` da la hora del bróker de cada cuenta y si se recuperó lo suyo, y `stored`, cuántas veces se han guardado.
 pub fn state<'a>(
     settings: &Settings,
     accounts: &BTreeMap<AccountId, Account>,
     trades: impl Iterator<Item = &'a Trade>,
-    offset: impl Fn(AccountId) -> Option<i64>,
+    results: impl Fn(AccountId) -> (Option<i64>, bool),
+    stored: u64,
     notices: impl Iterator<Item = (i64, String)>,
     at: i64,
 ) -> PanelState {
@@ -45,7 +46,7 @@ pub fn state<'a>(
     let rules = &settings.rules;
     let account = |account: AccountId, role: Role, lot: Option<Lot>| {
         let seen = accounts.get(&account).unwrap_or(&unknown);
-        let offset = offset(account);
+        let (offset, recovered) = results(account);
         let position = |p: &Position| PositionState {
             id: p.id,
             symbol: p.symbol.clone(),
@@ -64,6 +65,7 @@ pub fn state<'a>(
             role,
             up: seen.up,
             down_since: seen.down_since,
+            recovered,
             balance: seen.balance,
             trade_problem: seen.trade_problem.clone(),
             paused: false,
@@ -75,6 +77,7 @@ pub fn state<'a>(
     PanelState {
         at,
         paused: false,
+        results: stored,
         master_order: None,
         accounts: std::iter::once(account(rules.master, Role::Master, None)).chain(slaves).collect(),
         copies: copies(settings, accounts, trades),
@@ -383,7 +386,7 @@ mod tests {
     "#;
 
     fn view(accounts: BTreeMap<AccountId, Account>, trades: &[Trade]) -> PanelState {
-        state(&Settings::parse(CONFIG).unwrap(), &accounts, trades.iter(), |_| Some(0), std::iter::empty(), 0)
+        state(&Settings::parse(CONFIG).unwrap(), &accounts, trades.iter(), |_| (Some(0), true), 0, std::iter::empty(), 0)
     }
 
     #[test]

@@ -1,10 +1,10 @@
-import type { Account, Operation, OperationSide } from "@/lib/types";
+import type { Account, OperationSide } from "@/lib/types";
 
-import { dayName, dayOf, reasonText } from "./history";
+import { dayName, dayOf, type OperationView, reasonText, type SideView } from "./history";
 import { hour, listed } from "./format";
 
 /** La hora, con su día si no es el de la operación. */
-const moment = (at: number, op: Operation, now: Date): string =>
+const moment = (at: number, op: OperationView, now: Date): string =>
   dayOf(at) === dayOf(op.opened_at) ? hour(at) : `${dayName(dayOf(at), now)}, ${hour(at)}`;
 
 type Closer = NonNullable<OperationSide["closed_by"]>;
@@ -34,19 +34,19 @@ const COPY: Record<Closer, (name: string) => string> = {
 export type Step = { when: string; text: string };
 
 /** Qué pasó con una operación: cuándo se abrió en cada cuenta, y quién la cerró. */
-export function steps(op: Operation, name: (account: string) => string, now: Date): Step[] {
+export function steps(op: OperationView, name: (account: string) => string, now: Date): Step[] {
   const place = op.kind === "master" ? "la maestra" : name(op.account);
   const first = op.sides.find((s) => s.account === op.account);
   const copies = op.sides.filter((s) => s !== first && s.status !== "not_copied");
   const list: Step[] = [];
   if (copies.length || op.kind === "foreign") list.push({ when: hour(op.opened_at), text: `Se abre en ${place}` });
-  for (const { account, status, position, delay_ms } of copies) {
+  for (const { account, status, delay_ms, position } of copies) {
     const when = delay_ms === null ? "–" : `+${(delay_ms / 1000).toFixed(2).replace(".", ",")} s`;
-    list.push({ when, text: status === "open" && position === null ? `Sin confirmar en ${name(account)}` : `Abierta en ${name(account)}` });
+    list.push({ when, text: status === "unconfirmed" || (status === "open" && position === null) ? `Sin confirmar en ${name(account)}` : `Abierta en ${name(account)}` });
   }
   // Las que se cerraron detrás de la maestra, en el mismo minuto, van en su misma línea.
   const end = first?.closed_at ?? null;
-  const behind = (s: OperationSide) => end !== null && s.closed_by === "master" && s.closed_at !== null && Math.abs(s.closed_at - end) < 60_000;
+  const behind = (s: SideView) => end !== null && s.closed_by === "master" && s.closed_at !== null && Math.abs(s.closed_at - end) < 60_000;
   const together = copies.filter(behind);
   const own = [...(first ? [first] : []), ...copies.filter((s) => !behind(s))];
   for (const side of own.filter((s) => s.closed_at !== null).sort((a, b) => a.closed_at! - b.closed_at!)) {
@@ -64,7 +64,7 @@ function followers(names: string[], copies: number): string {
 }
 
 /** Por qué no se copió, con las cuentas de cada motivo. */
-export function reasons(op: Operation, name: (account: string) => string): { names: string; text: string }[] {
+export function reasons(op: OperationView, name: (account: string) => string): { names: string; text: string }[] {
   const groups = new Map<string, string[]>();
   for (const { account, status, reason } of op.sides) {
     if (status !== "not_copied") continue;
@@ -74,14 +74,14 @@ export function reasons(op: Operation, name: (account: string) => string): { nam
   return [...groups].map(([text, names]) => ({ names: listed(names), text }));
 }
 
-/** De cuándo a cuándo. */
-export function span(op: Operation, now: Date): string {
+/** De cuándo a cuándo, en la cuenta donde se abrió: las copias pueden cerrar en otro momento. */
+export function span(op: OperationView, now: Date): string {
   const day = dayName(dayOf(op.opened_at), now);
   const start = hour(op.opened_at);
-  if (op.sides.some((s) => s.account === op.account && s.status === "open")) return `${day}, abierta a las ${start}`;
-  const first = op.sides.find((s) => s.account === op.account)?.closed_at;
-  const end = first ?? Math.max(...op.sides.map((s) => s.closed_at ?? 0));
-  if (!end) return `${day}, ${start}`;
+  const first = op.sides.find((s) => s.account === op.account);
+  if (first?.status === "open") return `${day}, abierta a las ${start}`;
+  const end = first?.closed_at;
+  if (!end) return `${day}, ${start}, sin hora de cierre`;
   return dayOf(end) === dayOf(op.opened_at) ? `${day}, de ${start} a ${hour(end)}` : `${day}, ${start}, a ${dayName(dayOf(end), now)}, ${hour(end)}`;
 }
 

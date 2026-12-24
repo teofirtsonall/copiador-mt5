@@ -35,6 +35,8 @@ export type Account = {
   up: boolean;
   /** Vacío si responde o aún no se sabe. */
   down_since: number | null;
+  /** Falso: al historial puede faltarle lo que esta cuenta cerró sin verlo el coordinador. */
+  recovered: boolean;
   /** Vacío hasta la primera foto. */
   balance: number | null;
   trade_problem: string;
@@ -88,6 +90,8 @@ export type MasterOrder =
 export type PanelState = {
   at: number;
   paused: boolean;
+  /** Crece al guardarse resultados de cierres: el historial ha cambiado. */
+  results: number;
   master_order: MasterOrder | null;
   accounts: Account[];
   copies: Copy[];

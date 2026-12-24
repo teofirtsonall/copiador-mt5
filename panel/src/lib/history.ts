@@ -1,6 +1,14 @@
 import type { Operation, OperationSide, PanelState } from "@/lib/types";
 
+import { openIn } from "./live";
 import { copyPosition, foreign } from "./operar";
+
+/**
+ * Un lado con lo que añade el estado. `earlier`: cerró antes de los días que se han pedido.
+ * `unconfirmed`: no se sabe si se abrió, o si sigue abierta.
+ */
+export type SideView = Omit<OperationSide, "status"> & { status: OperationSide["status"] | "earlier" | "unconfirmed" };
+export type OperationView = Omit<Operation, "sides"> & { sides: SideView[] };
 
 export type Period = "today" | "5d" | "30d";
 
@@ -9,13 +17,13 @@ export type Cell =
   | { kind: "closed"; cents: number }
   /** Cerró, pero otro día: allí cuenta. */
   | { kind: "other_day"; day: string }
-  /** `unconfirmed`: el copiador aún no sabe si se abrió. */
-  | { kind: "open" | "unconfirmed" | "not_copied" | "no_data" };
+  | { kind: "open" | "unconfirmed" | "earlier" | "not_copied" | "no_data" };
 
 /** Una operación en un día. En `cells` faltan las cuentas que no participaron. */
-export type Row = { operation: Operation; cells: Record<string, Cell> };
-/** `totals`: céntimos por cuenta. */
-export type Day = { day: string; rows: Row[]; totals: Record<string, number> };
+export type Row = { operation: OperationView; cells: Record<string, Cell> };
+/** Céntimos por cuenta, y cuántos resultados le faltan. Una cuenta sin ninguno conocido no está en `totals`. */
+export type Sums = { totals: Record<string, number>; missing: Record<string, number> };
+export type Day = Sums & { day: string; rows: Row[] };
 
 // --- Días del PC ---
 
@@ -47,44 +55,55 @@ export function dayName(day: string, now: Date): string {
 
 // --- Reparto por días ---
 
-const closedOn = ({ status, closed_at, profit }: OperationSide): string | null =>
+const closedOn = ({ status, closed_at, profit }: SideView): string | null =>
   status === "closed" && closed_at !== null && profit !== null ? dayOf(closed_at) : null;
 
-function cell(side: OperationSide, day: string, own: boolean): Cell {
+function cell(side: SideView, day: string, own: boolean): Cell {
   const closed = closedOn(side);
   if (closed) return closed === day ? { kind: "closed", cents: Math.round(side.profit! * 100) } : { kind: "other_day", day: closed };
   if (side.status === "open") return { kind: side.position === null && !own ? "unconfirmed" : "open" };
-  return { kind: side.status === "not_copied" ? "not_copied" : "no_data" };
+  return { kind: side.status === "closed" ? "no_data" : side.status };
 }
 
 /**
  * Cada resultado, en el día en que se cerró. Lo abierto sale hoy y no suma; lo que no tiene ni una cosa
  * ni la otra, el día en que se abrió. Los días van del más antiguo al más reciente, y sus filas al revés.
  */
-export function byDay(ops: Operation[], now: Date = new Date()): Day[] {
+export function byDay(ops: OperationView[], now: Date = new Date()): Day[] {
   const days = new Map<string, Day>();
   for (const operation of [...ops].sort((a, b) => b.opened_at - a.opened_at)) {
     const { sides } = operation;
     const when = new Set(sides.map(closedOn).filter((day) => day !== null));
-    if (sides.some((s) => s.status === "open")) when.add(dayOf(now.getTime()));
+    if (sides.some((s) => s.status === "open" || s.status === "unconfirmed")) when.add(dayOf(now.getTime()));
     if (!when.size) when.add(dayOf(operation.opened_at));
     for (const day of when) {
-      const { rows, totals } = days.get(day) ?? days.set(day, { day, rows: [], totals: {} }).get(day)!;
+      const { rows, totals, missing } = days.get(day) ?? days.set(day, { day, rows: [], totals: {}, missing: {} }).get(day)!;
       const cells = Object.fromEntries(sides.map((s) => [s.account, cell(s, day, s.account === operation.account)]));
       rows.push({ operation, cells });
       for (const [account, c] of Object.entries(cells)) {
         if (c.kind === "closed") totals[account] = (totals[account] ?? 0) + c.cents;
+        if (c.kind === "no_data") missing[account] = (missing[account] ?? 0) + 1;
       }
     }
   }
   return [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
 }
 
-/** Céntimos por cuenta en esos días. */
-export function sum(days: Day[]): Record<string, number> {
-  const total: Record<string, number> = {};
-  for (const [account, cents] of days.flatMap((d) => Object.entries(d.totals))) total[account] = (total[account] ?? 0) + cents;
+/** Las de esos días, juntas. Una operación con filas en dos días no pierde el mismo resultado dos veces. */
+export function sum(days: Day[]): Sums {
+  const total: Sums = { totals: {}, missing: {} };
+  for (const [account, cents] of days.flatMap((d) => Object.entries(d.totals))) total.totals[account] = (total.totals[account] ?? 0) + cents;
+  const cells = new Map(days.flatMap((d) => d.rows).map((r) => [r.operation, r.cells]));
+  for (const [account, c] of [...cells.values()].flatMap((own) => Object.entries(own))) {
+    if (c.kind === "no_data") total.missing[account] = (total.missing[account] ?? 0) + 1;
+  }
   return total;
+}
+
+/** Lo que suman esas cuentas y los resultados que faltan. `cents` va vacío si no se conoce ninguno. */
+export function known({ totals, missing }: Sums, accounts: string[]): { cents: number | null; missing: number } {
+  const lost = totalOf(missing, accounts);
+  return { cents: lost && !accounts.some((a) => a in totals) ? null : totalOf(totals, accounts), missing: lost };
 }
 
 export const totalOf = (totals: Record<string, number>, accounts: string[]): number => accounts.reduce((n, a) => n + (totals[a] ?? 0), 0);
@@ -93,7 +112,8 @@ export const totalOf = (totals: Record<string, number>, accounts: string[]): num
 
 const ENOUGH = 5;
 /** Días que se piden, hasta reunir cinco con operaciones. Con 366, un cambio de hora pasaría del límite. */
-const SPANS = [30, 90, 365];
+export const YEAR = 365;
+const SPANS = [30, 90, YEAR];
 
 /** Los últimos `days` días naturales, con hoy. */
 export const lookBack = (days: number, now: Date): { from: number; to: number } => ({ from: startIn(now, 1 - days), to: startIn(now, 1) });
@@ -102,7 +122,7 @@ export const lookBack = (days: number, now: Date): { from: number; to: number } 
  * Hoy, los últimos 30 días naturales o los últimos 5 con operaciones. `since` es desde cuándo se pidieron
  * `ops`: de los días anteriores solo hay trozos, y no cuentan.
  */
-export function range(period: Period, now: Date, ops: Operation[], since = -Infinity): { from: number; to: number } {
+export function range(period: Period, now: Date, ops: OperationView[], since = -Infinity): { from: number; to: number } {
   if (period !== "5d") return lookBack(period === "today" ? 1 : 30, now);
   const { from, to } = lookBack(1, now);
   const starts = byDay(ops, now).map((d) => startOf(d.day)).filter((at) => at >= since && at < to);
@@ -110,7 +130,7 @@ export function range(period: Period, now: Date, ops: Operation[], since = -Infi
 }
 
 /** Cuántos días hay que pedir para enseñar ese periodo, con lo que ya se sabe. */
-export function wider(period: Period, now: Date, known: { operations: Operation[]; days: number } | null): number {
+export function wider(period: Period, now: Date, known: { operations: OperationView[]; days: number } | null): number {
   if (!known) return SPANS[0];
   if (period !== "5d") return known.days;
   const { from, to } = lookBack(known.days, now);
@@ -122,16 +142,32 @@ export function wider(period: Period, now: Date, known: { operations: Operation[
 
 const NOTHING = { volume: null, price: null, close_price: null, closed_at: null, profit: null, closed_by: null, delay_ms: null, reason: null };
 
-/** Corrige y completa el historial con lo que cada cuenta tiene abierto ahora. */
-export function withState(ops: Operation[], state: PanelState): Operation[] {
+/** Lo que cuesta a MT5 dar un resultado y al panel dejar de preguntar por él. */
+const SETTLE_MS = 65_000;
+
+/** Falta su resultado, pero acaba de cerrar y puede estar al llegar. Sin conexión, el tiempo no pasa. */
+export function awaited(op: OperationView, side: SideView, state: PanelState, gone: Record<string, number>): boolean {
+  if (side.status !== "no_data" && side.status !== "open") return false;
+  const key = `${side.account} ${side.position}`;
+  return !openIn(state).has(key) && Math.max(op.opened_at, gone[key] ?? 0, ...op.sides.map((s) => s.closed_at ?? 0)) > state.at - SETTLE_MS;
+}
+
+export const unsettled = (ops: OperationView[], state: PanelState, gone: Record<string, number>): boolean =>
+  ops.some((op) => op.sides.some((side) => awaited(op, side, state, gone)));
+
+/** Corrige y completa el historial, pedido desde `from`, con lo que cada cuenta tiene abierto ahora. */
+export function withState(ops: Operation[], state: PanelState, from: number, gone: Record<string, number>): OperationView[] {
   const find = (account: string, position: string | null) =>
     state.accounts.find((a) => a.account === account)?.positions.find((p) => p.id === position);
   const known = new Set<string>();
-  const list = ops.map((op): Operation => {
+  const doubt = (master: string, account: string) => state.copies.some((c) => c.master === master && c.account === account && c.status === "unconfirmed");
+  const list = ops.map((op): OperationView => {
     known.add(`${op.account} ${op.position}`);
-    const sides = op.sides.map((side) => {
+    const sides = op.sides.map((side): SideView => {
       known.add(`${side.account} ${side.position}`);
-      return side.status === "no_data" && find(side.account, side.position) ? { ...side, status: "open" as const } : side;
+      if (side.status !== "no_data" && side.status !== "open") return side;
+      if (op.kind === "master" && doubt(op.position, side.account)) return { ...side, status: "unconfirmed" };
+      return find(side.account, side.position) ? { ...side, status: "open" } : side;
     });
     return { ...op, sides };
   });
@@ -141,10 +177,12 @@ export function withState(ops: Operation[], state: PanelState): Operation[] {
     const own = account.role === "master" ? account.positions : doubtful ? [] : foreign(state, account);
     for (const { id, symbol, side, opened_at, volume, price } of own) {
       if (known.has(`${account.account} ${id}`)) continue;
-      const sides: OperationSide[] = [{ ...NOTHING, account: account.account, position: id, status: "open", volume, price }];
+      const sides: SideView[] = [{ ...NOTHING, account: account.account, position: id, status: "open", volume, price }];
       for (const copy of account.role === "master" ? state.copies.filter((c) => c.master === id) : []) {
         const position = copyPosition(state, copy);
-        const status = position ? "open" : copy.status !== "not_copied" ? "open" : copy.position === null ? "not_copied" : "no_data";
+        // Lo que cierra en esos días viene en el historial, salvo que acabe de cerrar.
+        const closed = opened_at !== null && opened_at < from && !(`${copy.account} ${copy.position}` in gone) ? "earlier" : "no_data";
+        const status = copy.status === "unconfirmed" ? "unconfirmed" : position || copy.status !== "not_copied" ? "open" : copy.position === null ? "not_copied" : closed;
         sides.push({
           ...NOTHING, account: copy.account, position: copy.position, status, volume: position?.volume ?? null, price: position?.price ?? null, reason: copy.reason,
         });
@@ -157,24 +195,18 @@ export function withState(ops: Operation[], state: PanelState): Operation[] {
   return list.sort((a, b) => b.opened_at - a.opened_at);
 }
 
-/** Falta un resultado que puede estar al llegar: MT5 tarda unos instantes en darlo tras cada cierre. */
-export function unsettled(ops: Operation[], state: PanelState): boolean {
-  const open = new Set(state.accounts.flatMap((a) => a.positions.map((p) => `${a.account} ${p.id}`)));
-  return ops.some((op) => op.sides.some((s) => (s.status === "no_data" || s.status === "open") && !open.has(`${s.account} ${s.position}`)));
-}
-
-/** Cambia cuando se abre o se cierra algo en una cuenta: hay que volver a preguntar. */
+/** Cambia cuando se abre o se cierra algo en una cuenta, o se guardan resultados: hay que volver a preguntar. */
 export const signature = (state: PanelState): string =>
-  JSON.stringify([state.accounts.map((a) => [a.account, a.positions.map((p) => p.id)]), state.copies.map((c) => [c.master, c.account, c.position])]);
+  JSON.stringify([state.results, state.accounts.map((a) => [a.account, a.positions.map((p) => p.id)]), state.copies.map((c) => [c.master, c.account, c.position])]);
 
 // --- Motivos ---
 
 export const NO_REASON = "No se sabe el motivo.";
 
 const REASONS = new Map([
-  ["Settling", "Ya estaba abierta cuando se conectó el copiador, y solo se copian las nuevas."],
+  ["Settling", "Ya estaba abierta al conectarse la maestra, o se abrió mientras se sincronizaba su lista. Solo se copian las que se abren después."],
   ["Gap", "Se abrió durante un corte de la maestra, y al volver ya era tarde para copiarla."],
-  ["Late", "La copia llegó tarde: habían pasado más de 3 segundos desde que se abrió en la maestra."],
+  ["Late", "El copiador la vio tarde: más de 3 segundos después de abrirse en la maestra, o tardó más de 2 en atenderla."],
   ["StaleClock", "Su hora no cuadraba con la del bróker, y no se podía saber si llegaba a tiempo."],
   ["SymbolNotConfigured", "Ese símbolo no está entre los que se copian."],
   ["MissingSpec", "Faltaban los datos de ese símbolo en alguna de las cuentas."],

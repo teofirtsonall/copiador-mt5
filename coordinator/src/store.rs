@@ -180,11 +180,12 @@ impl Store {
         Ok(())
     }
 
-    /// Guarda posiciones cerradas, con sus horas en la del bróker. Las repetidas se ignoran.
-    pub fn save_results(&mut self, account: AccountId, closed: &[ClosedPosition], offset_ms: i64) -> Result<()> {
+    /// Guarda posiciones cerradas, con sus horas en la del bróker. Las repetidas se ignoran. Devuelve cuántas son nuevas.
+    pub fn save_results(&mut self, account: AccountId, closed: &[ClosedPosition], offset_ms: i64) -> Result<usize> {
         let tx = self.panel.transaction()?;
+        let mut new = 0;
         for p in closed {
-            tx.execute(
+            new += tx.execute(
                 "INSERT OR IGNORE INTO result VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     account.0 as i64,
@@ -202,7 +203,8 @@ impl Store {
                 ],
             )?;
         }
-        Ok(tx.commit()?)
+        tx.commit()?;
+        Ok(new)
     }
 
     /// Cuándo se cerró la última posición conocida de esa cuenta, en hora del PC.

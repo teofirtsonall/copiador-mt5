@@ -455,6 +455,23 @@ fn a_recovery_that_could_not_be_saved_is_repeated() {
 }
 
 #[test]
+fn an_account_is_recovered_once_everything_from_its_first_connection_is_saved() {
+    let mut watched = Watched::new();
+    let done = |watched: &Watched| watched.0.recovered(ACCOUNT);
+    assert!(!done(&watched) && !Results::default().recovered(ACCOUNT));
+    watched.see(0, &[1]);
+    watched.answer(&[50], false);
+    assert!(!done(&watched)); // falta el resto
+    assert!(watched.0.received(ACCOUNT, vec![], true).is_some());
+    assert!(!done(&watched)); // llegó todo, pero no se pudo guardar
+    assert!(watched.see(3_000, &[1]).is_some());
+    watched.answer(&[50], true);
+    assert!(done(&watched));
+    watched.0.connected(ACCOUNT, None, None, START); // un corte después no lo cambia
+    assert!(done(&watched));
+}
+
+#[test]
 fn a_position_missing_for_a_moment_is_not_asked() {
     let mut watched = Watched::recovered(&[1]);
     assert!(watched.see(3_000, &[]).is_some());

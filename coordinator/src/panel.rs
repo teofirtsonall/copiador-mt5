@@ -126,6 +126,8 @@ pub enum ToPanel {
 pub struct PanelState {
     pub at: i64,
     pub paused: bool,
+    /// Crece cada vez que se guardan resultados de cierres: el historial ha cambiado.
+    pub results: u64,
     /// Lo que se está haciendo en la maestra.
     pub master_order: Option<ManageAction>,
     pub accounts: Vec<AccountState>,
@@ -143,6 +145,8 @@ pub struct AccountState {
     pub up: bool,
     /// Vacío si responde o aún no se sabe.
     pub down_since: Option<i64>,
+    /// Desde que arrancó el coordinador ya se guardó lo que cerró sin verlo. Hasta entonces puede faltar algo.
+    pub recovered: bool,
     pub balance: Option<f64>,
     pub trade_problem: String,
     pub paused: bool,

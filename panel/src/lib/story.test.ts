@@ -4,6 +4,7 @@ import type { OperationSide } from "@/lib/types";
 
 import { account, foreign, operation } from "../../test/history";
 import { scene } from "../../test/scenes";
+import type { OperationView } from "./history";
 import { groupsOf, reasons, span, steps } from "./story";
 
 const NOW = new Date(2026, 11, 24, 11, 1);
@@ -59,8 +60,32 @@ test("de cuándo a cuándo", () => {
   Object.assign(op.sides[0], { status: "open", closed_at: null });
   expect(span(op, NOW)).toBe("Lun 21, abierta a las 23:50");
   op.sides.forEach((s) => Object.assign(s, { status: "no_data", closed_at: null }));
-  expect(span(op, NOW)).toBe("Lun 21, 23:50");
+  expect(span(op, NOW)).toBe("Lun 21, 23:50, sin hora de cierre");
+  op.sides[1].closed_at = at(24, 10); // lo que cerró una copia no es el final de la operación
+  expect(span(op, NOW)).toBe("Lun 21, 23:50, sin hora de cierre");
   expect(span(foreign({ position: "9", opened_at: at(23, 8), closed_at: at(23, 9), profit: 1 }), NOW)).toBe("Mié 23, de 08:00 a 09:00");
+});
+
+test("cada línea dice solo lo que pasó en su cuenta", () => {
+  // En el mismo minuto que la maestra, pero la cerraste tú; y otra, al día siguiente.
+  expect(ends((s) => {
+    Object.assign(s[1], { closed_by: "user", closed_at: at(24, 10, 0, 10) });
+    s[2].closed_at = at(25, 8);
+  })).toEqual(["10:00 La cierras en la maestra", "10:00 Cierras la copia de Ana", "Vie 25, 08:00 Se cierra la copia de Luis, tras la maestra"]);
+  const op = closed();
+  op.sides[1].delay_ms = null;
+  Object.assign(op.sides[2], { status: "not_copied", reason: "Broker" });
+  expect(steps(op, name, NOW).map((s) => `${s.when} ${s.text}`)).toEqual([
+    "09:00 Se abre en la maestra", "– Abierta en Ana", "10:00 La cierras en la maestra y se cierra la copia",
+  ]);
+  expect(steps(foreign({ position: "9", opened_at: at(24, 8), closed_at: at(24, 9), profit: 1 }), name, NOW).map((s) => s.text)).toEqual(["Se abre en Ana", "La cierras en Ana"]);
+});
+
+test("lo que no se sabe de una copia no se da por hecho", () => {
+  const op: OperationView = closed();
+  op.sides[1].status = "unconfirmed";
+  op.sides[2].status = "earlier";
+  expect(steps(op, name, NOW).slice(1, 3).map((s) => s.text)).toEqual(["Sin confirmar en Ana", "Abierta en Luis"]);
 });
 
 test("hasta tres cuentas, un color para cada una; con más, las seguidoras juntas", () => {

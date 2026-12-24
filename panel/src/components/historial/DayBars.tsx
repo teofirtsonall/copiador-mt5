@@ -1,17 +1,25 @@
 import { useState } from "react";
 
 import { money } from "@/lib/format";
-import { type Day, dayName, type Period, scaleOf, totalOf } from "@/lib/history";
+import { type Day, dayName, known, type Period, scaleOf, totalOf } from "@/lib/history";
 import type { Group } from "@/lib/story";
 import type { Account } from "@/lib/types";
 
 const PERIODS: [Period, string][] = [["today", "Hoy"], ["5d", "5 días"], ["30d", "30 días"]];
 const LABEL = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2, useGrouping: "always" });
 
+/** Lo de una cuenta en un día, con lo que falta por saber. */
+function amount(day: Day, account: string): string {
+  const { cents, missing } = known(day, [account]);
+  if (cents === null) return "Sin dato";
+  return `${money(cents / 100)}${missing ? `, falta${missing > 1 ? "n" : ""} ${missing}` : ""}`;
+}
+
 type Props = {
   days: Day[] | null;
   now: Date;
-  searching: boolean;
+  /** Por qué puede faltar algo. */
+  note: string;
   period: Period;
   onPeriod: (period: Period) => void;
   /** El día elegido. */
@@ -22,14 +30,14 @@ type Props = {
   accounts: Account[];
 };
 
-export function DayBars({ days, now, searching, period, onPeriod, day, onDay, groups, accounts }: Props) {
+export function DayBars({ days, now, note, period, onPeriod, day, onDay, groups, accounts }: Props) {
   const [hovered, setHovered] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   return (
     <section className="box bx" aria-labelledby="bars">
       <div className="hh">
         <h2 id="bars" aria-label="Resultado por día">Resultado por día, en USD</h2>
-        {searching && <span className="mu">Buscando más días…</span>}
+        {note && <span className="mu">{note}</span>}
         <div className="seg">
           {PERIODS.map(([value, text]) => <button key={value} aria-pressed={period === value} onClick={() => onPeriod(value)}>{text}</button>)}
         </div>
@@ -65,7 +73,7 @@ function Bars({ days, now, day, onDay, groups, accounts, shown, setHovered, setF
         return (
           <button
             key={d.day} className="dy" aria-pressed={d.day === day} style={{ left: `${k * share}%`, width: `${share}%` }}
-            aria-label={`${name}: ${accounts.map((a) => `${a.name} ${money((d.totals[a.account] ?? 0) / 100)}`).join(", ")}`}
+            aria-label={`${name}: ${accounts.map((a) => `${a.name} ${amount(d, a.account)}`).join(", ")}`}
             onClick={() => onDay(d.day === day ? null : d.day)}
             onMouseEnter={() => setHovered(d.day)} onMouseLeave={() => setHovered(null)} onFocus={(e) => setFocused(e.currentTarget.matches(":focus-visible") ? d.day : null)} onBlur={() => setFocused(null)}
           >
@@ -86,7 +94,7 @@ function Bars({ days, now, day, onDay, groups, accounts, shown, setHovered, setF
             <div key={a.account}>
               <i style={{ background: groups.find((g) => g.accounts.includes(a.account))?.color }} />
               <span>{a.name}</span>
-              <span className="r">{money((tip.totals[a.account] ?? 0) / 100)}</span>
+              <span className="r">{amount(tip, a.account)}</span>
             </div>
           ))}
         </div>

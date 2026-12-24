@@ -1,7 +1,6 @@
 import { hour, money } from "@/lib/format";
-import { type Cell, dayName, dayOf, type Row } from "@/lib/history";
+import { type Cell, dayName, dayOf, type OperationView, type Row } from "@/lib/history";
 import type { Group } from "@/lib/story";
-import type { Operation } from "@/lib/types";
 
 type Props = {
   rows: Row[];
@@ -9,23 +8,26 @@ type Props = {
   groups: Group[];
   /** Lo que se dice si no hay ninguna. */
   message: string;
-  selected: Operation | null;
-  onSelect: (operation: Operation) => void;
+  selected: OperationView | null;
+  onSelect: (operation: OperationView) => void;
 };
 
-export const operationName = (op: Operation) => `${op.side === "buy" ? "Compra" : "Venta"} de ${op.symbol}`;
+export const operationName = (op: Pick<OperationView, "side" | "symbol">) => `${op.side === "buy" ? "Compra" : "Venta"} de ${op.symbol}`;
 
-const STATUS = { open: "Abierta", unconfirmed: "Sin confirmar", no_data: "Sin dato" };
-const counted = ({ kind, count }: { kind: keyof typeof STATUS; count: number }) => `${count} ${STATUS[kind].toLowerCase()}${kind === "open" && count > 1 ? "s" : ""}`;
+const STATUS = { open: "Abierta", unconfirmed: "Sin confirmar", no_data: "Sin dato", earlier: "Cerrada antes", other_day: "Otro día" };
+const MANY = { ...STATUS, open: "Abiertas", earlier: "Cerradas antes" };
+const KINDS = Object.keys(STATUS) as (keyof typeof STATUS)[];
+const counted = ({ kind, count }: { kind: keyof typeof STATUS; count: number }) => `${count} ${(count > 1 ? MANY : STATUS)[kind].toLowerCase()}`;
 
 /** Lo de una cuenta, o la suma de varias y cuántas faltan en ella. */
 export function Result({ cells, now }: { cells: Cell[]; now: Date }) {
   const closed = cells.filter((c) => c.kind === "closed");
-  const other = cells.filter((c) => c.kind === "other_day");
-  const missing = (["open", "unconfirmed", "no_data"] as const).map((kind) => ({ kind, count: cells.filter((c) => c.kind === kind).length })).filter((m) => m.count);
+  const missing = KINDS.map((kind) => ({ kind, count: cells.filter((c) => c.kind === kind).length })).filter((m) => m.count);
+  const days = new Set(cells.map((c) => (c.kind === "other_day" ? c.day : "")));
   if (!closed.length) {
-    if (missing.length) return <span className="mu">{missing.length === 1 ? STATUS[missing[0].kind] : missing.map(counted).join(", ")}</span>;
-    return <span className="mu">{other.length ? dayName(other[0].day, now) : "–"}</span>;
+    const [day] = days;
+    const text = !missing.length ? "–" : days.size === 1 && day ? dayName(day, now) : missing.length === 1 ? STATUS[missing[0].kind] : missing.map(counted).join(", ");
+    return <span className="mu">{text}</span>;
   }
   const text = money(closed.reduce((n, c) => n + c.cents, 0) / 100);
   return (
@@ -36,7 +38,7 @@ export function Result({ cells, now }: { cells: Cell[]; now: Date }) {
   );
 }
 
-function copied(op: Operation): { text: string; warn: boolean } {
+function copied(op: OperationView): { text: string; warn: boolean } {
   if (op.kind === "foreign") return { text: "Abierta a mano", warn: false };
   const copies = op.sides.filter((s) => s.account !== op.account);
   const done = copies.filter((s) => s.status !== "not_copied");

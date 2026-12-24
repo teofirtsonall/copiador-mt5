@@ -10,16 +10,27 @@ export type Live = {
   now: number;
   /** `problem`: por qué no hay velas de ese símbolo. `old`: son de antes de un corte, y puede faltar un trozo. */
   chart: { symbol: string; candles: Candle[]; problem: string | null; old: boolean } | null;
+  /** Cuenta y posición de lo que estaba abierto y ya no está -> cuándo se vio: su resultado puede tardar. */
+  gone: Record<string, number>;
   /** Se cortó el flujo y desde entonces no ha llegado nada. */
   cut: boolean;
 };
 
-export const START: Live = { connection: { status: "connecting", reason: null }, state: null, now: 0, chart: null, cut: false };
+export const START: Live = { connection: { status: "connecting", reason: null }, state: null, now: 0, chart: null, gone: {}, cut: false };
 
 /** Se cortó el flujo entre la pestaña y el panel. */
 export const LOST = { type: "lost" } as const;
 
 type Clock = { type: "clock"; now: number };
+
+/** Lo que hay abierto, como «cuenta posición». */
+export const openIn = (state: PanelState): Set<string> => new Set(state.accounts.flatMap((a) => a.positions.map((p) => `${a.account} ${p.id}`)));
+
+function goneIn({ state: before, gone }: Live, state: PanelState): Live["gone"] {
+  const open = openIn(state);
+  const closed = before ? [...openIn(before)].map((key) => [key, state.at] as const) : [];
+  return Object.fromEntries([...Object.entries(gone), ...closed].filter(([key]) => !open.has(key)));
+}
 
 const GONE = "El panel no responde";
 
@@ -31,7 +42,7 @@ export function receive(before: Live, message: LiveMessage | typeof LOST | Clock
     case "connection":
       return { ...live, connection: { status: message.status, reason: message.reason }, chart: message.status === "up" ? live.chart : oldChart };
     case "state":
-      return { ...live, state: message, now: message.at };
+      return { ...live, state: message, now: message.at, gone: goneIn(live, message) };
     case "candles": {
       const { symbol, reset, candles } = message;
       const kept = !reset && live.chart?.symbol === symbol ? live.chart : null;

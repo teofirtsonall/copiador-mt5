@@ -87,3 +87,12 @@ test("sin conexión la hora sigue, y el estado no cambia", () => {
   const later = receive(live, { type: "clock", now: live.now + 1000 });
   expect([later.now, later.state]).toEqual([live.now + 1000, live.state]);
 });
+
+test("lo que deja de estar abierto se recuerda, también si cerró durante un corte", () => {
+  const [open, shut] = [scene(), scene()];
+  shut.accounts[1].positions = [];
+  shut.at += 5000;
+  const live = all({ type: "state", ...open }, { type: "connection", status: "down", reason: null }, { type: "state", ...shut }, { type: "state", ...shut, at: shut.at + 2000 });
+  expect(live.gone).toEqual({ "2001 700000001": shut.at });
+  expect(receive(live, { type: "state", ...open }).gone).toEqual({}); // MT5 aún sincronizaba
+});

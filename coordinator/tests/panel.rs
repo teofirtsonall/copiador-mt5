@@ -187,6 +187,43 @@ fn the_state_arrives_on_connecting_on_changes_and_every_two_seconds() {
 }
 
 #[test]
+fn the_state_tells_when_results_are_saved_and_each_account_is_recovered() {
+    let office = Office::open();
+    let panel = Panel::open(&office, false);
+    let recovered = |s: &PanelState| s.accounts.iter().map(|a| a.recovered).collect::<Vec<_>>();
+    eventually("llega el primero", || panel.shows(|s| recovered(s) == [false; 3] && s.results == 0));
+    let now = unix() + OFFSET;
+    let master = office.terminal_with(MASTER, |t| t.closings.push((0, closing(7, now - 2_000, now - 1_000))));
+    eventually("está conectada", || panel.shows(|s| s.accounts[0].up));
+    // Nada dice que esté recuperada mientras no se conozca la hora de su bróker.
+    assert!(panel.shows(|s| !s.accounts[0].recovered));
+    eventually("lo recuperado cuenta", || panel.shows(|s| recovered(s) == [true, false, false] && s.results == 1));
+    assert!(panel.states().iter().all(|s| !s.accounts[0].recovered || s.results == 1)); // a la vez
+
+    let a = office.terminal(A);
+    eventually("sin nada que recuperar también termina", || panel.shows(|s| recovered(s) == [true, true, false]));
+    assert!(panel.shows(|s| s.results == 1));
+    // Una abierta a mano: su resultado llega después de que desaparezca.
+    a.with(|t| {
+        t.history_delay = 6_000;
+        t.open_by_hand(9);
+    });
+    eventually("se ve", || panel.shows(|s| s.accounts[1].positions.len() == 1));
+    a.close(9);
+    eventually("ya no está", || panel.shows(|s| s.accounts[1].positions.is_empty()));
+    assert!(panel.shows(|s| s.results == 1));
+    eventually("llega su resultado", || panel.shows(|s| s.results == 2));
+    // Ni un corte ni repetir lo ya guardado cambian nada.
+    let requests = |t: &Terminal| t.with(|t| t.requests.len());
+    let closings = master.with(|t| t.closings.clone());
+    master.disconnect();
+    let master = office.terminal_with(MASTER, |t| t.closings = closings);
+    eventually("pregunta otra vez", || requests(&master) == 1 && master.with(|t| t.asking.is_none()));
+    sleep(Duration::from_millis(400));
+    assert!(panel.shows(|s| recovered(s) == [true, true, false] && s.results == 2));
+}
+
+#[test]
 fn a_lost_account_keeps_its_last_photo() {
     let office = Office::open();
     let [master, a, b] = office.staffed();

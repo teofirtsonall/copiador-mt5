@@ -75,6 +75,12 @@ export class FakeCoordinator {
     await closed;
   }
 
+  /** Guarda resultados: `results` crece, y se avisa a los paneles. */
+  stored(change: Partial<PanelState> = {}): void {
+    this.state = { ...this.state, results: this.state.results + 1, ...change };
+    this.#admitted.forEach((p) => p.send({ ...this.state, type: "state" }));
+  }
+
   /** La última conexión de esa clase. */
   panel(readOnly = false): Panel {
     return this.panels.filter((p) => p.received[0]?.read_only === readOnly).at(-1)!;

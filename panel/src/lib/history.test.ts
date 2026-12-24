@@ -1,16 +1,19 @@
 import { readFileSync } from "node:fs";
 import { afterEach, expect, test } from "vitest";
 
-import type { Operation, OperationSide } from "@/lib/types";
+import type { Operation, OperationSide, PanelState } from "@/lib/types";
 
 import { account, foreign, HISTORY, operation, side } from "../../test/history";
 import { BUY, copyState, position, scene, SELL } from "../../test/scenes";
-import { byDay, dayName, dayOf, lookBack, NO_REASON, range, reasonText, scaleOf, startOf, sum, type Day, totalOf, unsettled, wider, withState } from "./history";
+import { byDay, dayName, dayOf, known, lookBack, NO_REASON, range, reasonText, scaleOf, signature, startOf, sum, type Day, totalOf, unsettled, wider, withState } from "./history";
 
 const NOW = new Date(2026, 11, 24, 11, 1);
 const [M, S1, S2] = ["1001", "2001", "2002"];
 const ALL = [M, S1, S2];
 const at = (day: number, hours = 10, minutes = 0, seconds = 0) => new Date(2026, 11, day, hours, minutes, seconds).getTime();
+/** Con todo pedido desde el día 1 y nada recién cerrado. */
+const merged = (ops: Operation[], state: PanelState) => withState(ops, state, at(1), {});
+const missing = (ops: Operation[], state: PanelState) => unsettled(ops, state, {});
 const days = (list: Day[]) => list.map((d) => d.day);
 const zone = process.env.TZ;
 afterEach(() => { process.env.TZ = zone; });
@@ -21,13 +24,13 @@ test("la suma de los días es la suma de las cuentas y la de la tabla", () => {
     operation({ position: `${i}`, opened_at: at(1 + (i % 24), 9), profits: [0.1, 0.2, -1.15], closed_at: at(1 + (i % 24)) }));
   for (const ops of [HISTORY, many]) {
     const list = byDay(ops, NOW);
-    const accounts = sum(list);
+    const accounts = sum(list).totals;
     const table = list.flatMap((d) => d.rows).flatMap((r) => Object.values(r.cells)).reduce((n, c) => n + (c.kind === "closed" ? c.cents : 0), 0);
     expect(totalOf(accounts, ALL)).toBe(table);
     expect(list.reduce((n, d) => n + totalOf(d.totals, ALL), 0)).toBe(table);
     expect(Object.values(accounts).every(Number.isInteger)).toBe(true);
   }
-  expect(sum(byDay(many, NOW))).toEqual({ [M]: 10_000, [S1]: 20_000, [S2]: -115_000 });
+  expect(sum(byDay(many, NOW)).totals).toEqual({ [M]: 10_000, [S1]: 20_000, [S2]: -115_000 });
 });
 
 test("una operación cerrada en dos días sale en los dos, cada uno con lo suyo", () => {
@@ -125,19 +128,19 @@ test("cada Reason de core y Off tienen su frase", () => {
 
 test("lo abierto en la maestra que el historial no trae se añade desde el estado", () => {
   const state = scene();
-  const ops = withState([], state);
+  const ops = merged([], state);
   expect(ops.map((o) => [o.position, o.kind, o.opened_at, o.sides.map((s) => [s.account, s.status, s.reason])])).toEqual([
     [SELL.id, "master", SELL.opened_at, [[M, "open", null], [S1, "not_copied", "SlaveNotFree"], [S2, "not_copied", "SlaveNotFree"]]],
     [BUY.id, "master", BUY.opened_at, [[M, "open", null], [S1, "open", null], [S2, "open", null]]],
   ]);
   expect(ops[1].sides[2]).toMatchObject({ position: "700000002", volume: 0.01, price: 3644.02 });
   // Lo que ya trae no se repite.
-  expect(withState(ops, state)).toEqual(ops);
+  expect(merged(ops as Operation[], state)).toEqual(ops);
   // Una copia ya terminada que tampoco viene: no se sabe cuánto dio. Una dudosa, ni si se abrió.
   state.accounts[1].positions = [];
   Object.assign(state.copies[0], { status: "not_copied", reason: "ClosedInSlave" });
   Object.assign(state.copies[1], { status: "unconfirmed", position: null });
-  expect(withState([], state)[1].sides.map((s) => [s.status, s.position])).toEqual([["open", BUY.id], ["no_data", "700000001"], ["open", null]]);
+  expect(merged([], state)[1].sides.map((s) => [s.status, s.position])).toEqual([["open", BUY.id], ["no_data", "700000001"], ["unconfirmed", null]]);
 });
 
 test("«no_data» con la posición en el estado es que sigue abierta", () => {
@@ -146,14 +149,14 @@ test("«no_data» con la posición en el estado es que sigue abierta", () => {
   op.sides[0].status = "no_data";
   const lone = operation({ position: "ya-cerrada", opened_at: at(23), closed_at: null, copied: "SlaveNotFree" });
   lone.sides[0].status = "no_data";
-  const ops = withState([op, lone], state);
+  const ops = merged([op, lone], state);
   const status = (id: string) => ops.find((o) => o.position === id)!.sides[0].status;
   expect([status(SELL.id), status("ya-cerrada")]).toEqual(["open", "no_data"]);
   expect(op.sides[0].status).toBe("no_data"); // no se toca lo recibido
   // Con las copias cerradas otro día, sale ese día con lo suyo y hoy como abierta.
   const old = operation({ position: SELL.id, opened_at: at(21), closed_at: at(22), profits: [0, 4, 2] });
   old.sides[0] = side({ account: M, position: SELL.id, status: "no_data" });
-  const list = byDay(withState([old], state), NOW);
+  const list = byDay(merged([old], state), NOW);
   expect(list.map((d) => d.day)).toEqual(["2026-12-22", "2026-12-24"]);
   expect(list[1].rows.find((r) => r.operation.position === SELL.id)!.cells).toEqual({
     [M]: { kind: "open" }, [S1]: { kind: "other_day", day: "2026-12-22" }, [S2]: { kind: "other_day", day: "2026-12-22" },
@@ -163,29 +166,80 @@ test("«no_data» con la posición en el estado es que sigue abierta", () => {
 test("una posición ajena abierta en una seguidora sale como abierta a mano, y una copia sin confirmar no", () => {
   const state = scene();
   state.accounts[1].positions.push(position({ id: "8", opened_at: null }));
-  const added = withState([], state).filter((o) => o.kind === "foreign");
+  const added = merged([], state).filter((o) => o.kind === "foreign");
   expect(added.map((o) => [o.account, o.position, o.opened_at, o.sides.map((s) => s.status)])).toEqual([[S1, "8", state.at, ["open"]]]);
   state.copies.push(copyState({ master: "9", status: "unconfirmed", position: null }));
-  expect(withState([], state).filter((o) => o.kind === "foreign")).toEqual([]);
+  expect(merged([], state).filter((o) => o.kind === "foreign")).toEqual([]);
   // La copia de una operación que ya cerró la maestra viene en el historial: no es ajena.
   state.copies.pop();
   const copied = operation({ position: "9", opened_at: at(24), closed_at: null });
   copied.sides[1].position = "8";
-  expect(withState([copied], state).filter((o) => o.kind === "foreign")).toEqual([]);
+  expect(merged([copied], state).filter((o) => o.kind === "foreign")).toEqual([]);
 });
 
-test("se vuelve a preguntar mientras falte un resultado que acaba de producirse", () => {
+test("se vuelve a preguntar solo por lo que acaba de cerrar", () => {
   const state = scene();
   const closed = operation({ position: "1", opened_at: at(24, 9), closed_at: at(24, 10), profits: [1, 1, 1] });
-  expect(unsettled([closed], state)).toBe(false);
+  expect(missing([closed], state)).toBe(false);
   const without = (status: OperationSide["status"], own: string | null) => {
     const op: Operation = structuredClone(closed);
     Object.assign(op.sides[1], { status, position: own });
-    return unsettled([op], state);
+    return missing([op], state);
   };
-  expect([without("no_data", "7"), without("open", "7")]).toEqual([true, true]); // su cuenta ya no la muestra
+  expect([without("no_data", "7"), without("open", "7")]).toEqual([false, false]); // cerró hace una hora: ya no llegará
+  // Las demás acaban de cerrar, o se vio desaparecer.
+  closed.sides[0].closed_at = state.at - 60_000;
+  expect([without("no_data", "7"), without("open", "7")]).toEqual([true, true]);
+  closed.sides[0].closed_at = state.at - 66_000;
+  expect(without("no_data", "7")).toBe(false);
+  closed.sides[1] = { ...closed.sides[1], status: "no_data", closed_at: null, position: "7" };
+  expect([60_000, 66_000].map((ago) => unsettled([closed], state, { [`${S1} 7`]: state.at - ago }))).toEqual([true, false]);
   expect(without("open", "700000001")).toBe(false);
   expect(without("not_copied", null)).toBe(false);
+});
+
+test("una copia que ya no está: cerró antes de lo pedido, acaba de cerrar o no se sabe", () => {
+  const state = scene();
+  const [from, id] = [at(20), "700000001"];
+  state.accounts[1].positions = [];
+  Object.assign(state.copies[0], { status: "not_copied", reason: "ClosedInSlave" });
+  const copy = (gone = {}) => withState([], state, from, gone).find((o) => o.position === BUY.id)!.sides[1].status;
+  expect(copy()).toBe("no_data"); // se abrió hoy: vendría en el historial
+  state.accounts[0].positions[0].opened_at = at(19);
+  expect(copy()).toBe("earlier");
+  expect(copy({ [`${S1} ${id}`]: state.at })).toBe("no_data");
+  // Sin confirmar, aunque el historial la dé por abierta y se conozca su posición.
+  Object.assign(state.copies[0], { status: "unconfirmed" });
+  expect(copy()).toBe("unconfirmed");
+  const op = operation({ position: BUY.id, opened_at: at(19), closed_at: null });
+  expect(byDay(withState([op], state, from, {}), NOW).at(-1)!.rows.find((r) => r.operation.position === BUY.id)!.cells[S1]).toEqual({ kind: "unconfirmed" });
+  // Con resultado, manda el resultado.
+  const done = operation({ position: BUY.id, opened_at: at(19), closed_at: at(23), profits: [1, 1, 1] });
+  expect(withState([done], state, from, {}).find((o) => o.position === BUY.id)!.sides[1].status).toBe("closed");
+});
+
+test("lo que no se sabe se cuenta aparte, y una sola vez por operación", () => {
+  const op = operation({ position: "1", opened_at: at(21), closed_at: at(22), profits: [1, 2, 3] });
+  Object.assign(op.sides[1], { status: "no_data", closed_at: null, profit: null });
+  op.sides[2].closed_at = at(23);
+  const days = byDay([op], NOW);
+  expect(days.map((d) => [d.totals, d.missing])).toEqual([[{ [M]: 100 }, { [S1]: 1 }], [{ [S2]: 300 }, { [S1]: 1 }]]);
+  const sums = sum(days);
+  expect(sums).toEqual({ totals: { [M]: 100, [S2]: 300 }, missing: { [S1]: 1 } });
+  expect([[S1], [M], [M, S1, S2], ["otra"]].map((accounts) => known(sums, accounts))).toEqual([
+    { cents: null, missing: 1 }, { cents: 100, missing: 0 }, { cents: 400, missing: 1 }, { cents: 0, missing: 0 },
+  ]);
+});
+
+test("al guardarse resultados se vuelve a preguntar", () => {
+  const state = scene();
+  expect(signature({ ...state, results: 1 })).not.toBe(signature(state));
+  expect(signature({ ...state, at: 0, notices: [] })).toBe(signature(state));
+});
+
+test("Late y Settling dicen todo lo que abarcan en core/src/opening.rs", () => {
+  expect(reasonText("Late")).toMatch(/más de 3 segundos.*más de 2/);
+  expect(reasonText("Settling")).toMatch(/al conectarse la maestra.*sincronizaba/);
 });
 
 test("a las cuentas que faltan no se les inventa nada", () => {

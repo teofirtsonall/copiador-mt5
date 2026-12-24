@@ -8,17 +8,28 @@ import { Summary } from "@/components/historial/Summary";
 import { Table } from "@/components/historial/Table";
 import { useHistory } from "@/components/useHistory";
 import { useLive } from "@/components/useLive";
-import { byDay, dayName, lookBack, type Period, range, startOf } from "@/lib/history";
+import { YEAR, byDay, dayName, dayOf, lookBack, type OperationView, type Period, range, startOf } from "@/lib/history";
+import { listed } from "@/lib/format";
 import { stale } from "@/lib/live";
 import { groupsOf } from "@/lib/story";
-import type { Operation } from "@/lib/types";
+import type { PanelState } from "@/lib/types";
 
 const LABEL: Record<Period, string> = { today: "Hoy", "5d": "Últimos 5 días", "30d": "Últimos 30 días" };
-const EMPTY: Record<Period, string> = {
-  today: "Hoy no hay operaciones.", "5d": "No hay operaciones en el último año.", "30d": "No hay operaciones en los últimos 30 días.",
-};
 
-const key = (op: Operation) => `${op.account} ${op.position}`;
+/** Que no hay ninguna, hasta donde se ha mirado. */
+function none(period: Period, covered: number): string {
+  if (period === "today") return "Hoy no hay operaciones.";
+  if (period === "30d") return "No hay operaciones en los últimos 30 días.";
+  return covered >= YEAR ? "No hay operaciones en el último año." : `No hay operaciones en los últimos ${covered} días. Más atrás no se ha podido mirar.`;
+}
+
+/** Lo que aún puede faltar por no haberse recuperado. */
+function lacking({ accounts }: PanelState): string {
+  const [here, away] = [true, false].map((up) => accounts.filter((a) => !a.recovered && a.up === up).map((a) => a.name));
+  return [here.length ? "Recuperando el historial de MT5…" : "", away.length ? `Falta conectar ${listed(away)}: puede haber operaciones suyas.` : ""].filter(Boolean).join(" ");
+}
+
+const key = (op: OperationView) => `${op.account} ${op.position}`;
 
 export default function Historial() {
   const [period, setPeriod] = useState<Period>("5d");
@@ -31,12 +42,15 @@ export default function Historial() {
 
   if (!state) return <main className="cols" aria-busy><div className="box" /><div className="hc"><div className="box" /><div className="box" /></div><div className="box" /></main>;
 
-  const now = new Date(state.at);
+  // Sin conexión puede cambiar el día: lo abierto se queda en el último en que se supo de ello.
+  const [now, seen] = [new Date(live.now), new Date(state.at)];
+  const lack = lacking(state);
   let days = null;
-  if (operations) {
-    const since = lookBack(covered, now).from;
-    const { from, to } = range(period, now, operations, since);
-    days = byDay(operations, now).filter((d) => startOf(d.day) >= Math.max(from, since) && startOf(d.day) < to);
+  if (operations && !(period === "today" && dayOf(live.now) !== dayOf(state.at))) {
+    const since = lookBack(covered, seen).from;
+    const { from, to } = range(period, seen, operations, since);
+    days = byDay(operations, seen).filter((d) => startOf(d.day) >= Math.max(from, since) && startOf(d.day) < to);
+    if (!days.length && lack) days = null; // no se sabe si no hay
   }
   const picked = days?.find((d) => d.day === day);
   const shown = picked ? [picked] : days;
@@ -50,8 +64,9 @@ export default function Historial() {
   // Con las seguidoras sumadas, la tabla enseña la elegida en su lugar.
   const columns = own && one.role === "slave" && groups.some((g) => g.accounts.length > 1) ? [groups[0], own] : groups;
 
-  const message = days ? (searching ? "Buscando más atrás…" : EMPTY[period]) : problem ? "Sin datos del historial."
-    : connection.status === "up" ? "Consultando el historial…" : "El historial se verá cuando vuelva la conexión.";
+  const up = connection.status === "up";
+  const message = days ? (searching ? "Buscando más atrás…" : none(period, covered)) : problem ? "Sin datos del historial."
+    : !up ? "El historial se verá cuando vuelva la conexión." : operations ? lack : "Consultando el historial…";
 
   return (
     <main className={`cols ${stale(live) || old ? "stale" : ""}`}>
@@ -60,14 +75,14 @@ export default function Historial() {
       <div className={`hc ${problem ? "warn" : ""}`}>
         {problem && <p className="ban" role="alert">{problem}{operations && " Lo que ves es lo último que llegó."}</p>}
         <DayBars
-          days={days} now={now} searching={searching} period={period} day={picked?.day ?? null} onDay={setDay}
+          days={days} now={now} note={!days || !up ? "" : searching ? "Buscando más días…" : lack} period={period} day={picked?.day ?? null} onDay={setDay}
           onPeriod={(next) => { setPeriod(next); setDay(null); }}
           groups={own ? [own] : groups} accounts={one ? [one] : state.accounts}
         />
         <Table rows={rows} now={now} groups={columns} message={message} selected={operation} onSelect={(op) => setChosen(key(op))} />
       </div>
       <section className="box rt" aria-label="Operación elegida">
-        {operation ? <Detail state={state} operation={operation} now={now} /> : <p className="mu">Aquí verás qué pasó en cada cuenta.</p>}
+        {operation ? <Detail state={state} gone={live.gone} operation={operation} now={now} /> : <p className="mu">Aquí verás qué pasó en cada cuenta.</p>}
       </section>
     </main>
   );

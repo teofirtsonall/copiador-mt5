@@ -50,6 +50,8 @@ struct Watch {
     /// la última conocida del registro y, si se corta, el resto no se volvería a pedir.
     recovering: Option<i64>,
     recovered: Vec<ClosedPosition>,
+    /// Ya se guardó una entera: la primera cubre todo lo anterior a este arranque.
+    complete: bool,
     /// Recuperaciones seguidas que no se han podido guardar.
     failures: u32,
     /// La última petición, y si aún no ha llegado `done`. Otra haría empezar de nuevo al EA.
@@ -112,6 +114,11 @@ impl Results {
 
     pub fn offset(&self, account: AccountId) -> Option<i64> {
         self.accounts.get(&account)?.offset
+    }
+
+    /// Ya se guardó lo que esa cuenta cerró sin verlo antes de su primera conexión.
+    pub fn recovered(&self, account: AccountId) -> bool {
+        self.accounts.get(&account).is_some_and(|w| w.complete)
     }
 
     /// Lo que hay que pedir tras esta foto. `now` es el contador de Windows y `unix`, la hora del PC.
@@ -177,6 +184,7 @@ impl Results {
     /// Lo que devolvió `received` ya está guardado. Sin esto, se vuelve a pedir.
     pub fn closed(&mut self, account: AccountId, positions: &[ClosedPosition]) {
         let watch = self.accounts.entry(account).or_default();
+        watch.complete |= watch.recovering.is_some();
         (watch.recovering, watch.failures) = (None, 0);
         for position in positions {
             watch.pending.remove(&PositionId(position.id.0));

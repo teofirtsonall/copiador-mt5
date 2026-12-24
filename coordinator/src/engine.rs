@@ -51,6 +51,8 @@ pub struct Engine {
     down: BTreeSet<AccountId>,
     inputs: VecDeque<Input>,
     results: Results,
+    /// Las veces que se han guardado resultados nuevos.
+    stored: u64,
     /// Avisos sin guardar: esperan a que las reglas terminen.
     notices: Vec<(i64, String)>,
     /// Ya se dijo que no se puede guardar lo del panel.
@@ -88,6 +90,7 @@ impl Engine {
             down: BTreeSet::new(),
             inputs: VecDeque::new(),
             results: Results::default(),
+            stored: 0,
             notices: Vec::new(),
             unsaved: false,
             panels: Panels::default(),
@@ -389,10 +392,11 @@ impl Engine {
     fn save_results(&mut self, account: AccountId, positions: Vec<ClosedPosition>, done: bool) -> Result<()> {
         let Some((offset, positions)) = self.results.received(account, positions, done) else { return Ok(()) };
         let saved = self.store.save_results(account, &positions, offset);
-        if saved.is_ok() {
+        if let Ok(new) = saved {
             self.results.closed(account, &positions);
+            self.stored += u64::from(new > 0);
         }
-        self.saved("el resultado de las operaciones", saved)
+        self.saved("el resultado de las operaciones", saved.map(drop))
     }
 
     fn save_notices(&mut self) -> Result<()> {
@@ -426,9 +430,9 @@ impl Engine {
         self.panels.send_candles(self.results.offset(master));
         if self.panels.state_due() {
             let trades = self.state.iter().flat_map(State::trades);
-            let offset = |account| self.results.offset(account);
+            let results = |account| (self.results.offset(account), self.results.recovered(account));
             let notices = self.recent.iter().cloned();
-            let state = view::state(&self.settings, &self.accounts, trades, offset, notices, unix_ms()?);
+            let state = view::state(&self.settings, &self.accounts, trades, results, self.stored, notices, unix_ms()?);
             self.panels.send_state(state);
         }
         Ok(())
