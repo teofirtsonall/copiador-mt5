@@ -4,13 +4,20 @@ import type { PromptOptions } from "@openuidev/lang-core";
 import { createLibrary, defineComponent } from "@openuidev/react-lang";
 import { z } from "zod";
 
-import { ASKED, Bars, DayChart, Prose, ReadOnly, Table } from "./pieces";
+import type { Kind } from "@/lib/answer";
+
+import { ASKED, Bars, DayChart, listOf, Prose, ReadOnly, Table } from "./pieces";
 
 // Las piezas con las que el modelo compone su respuesta: las del boceto y ninguna más. No hay enlaces, botones ni
 // formularios, así que nada de lo que escriba puede parecer que actúa. Al cambiarlas, `npm run generate`.
 
-const amount = z.enum(["money", "price", "count", "seconds"]);
+const amount = z.enum(["money", "balance", "price", "count", "seconds"]);
 const values = z.array(z.number().nullable());
+
+type ColumnProps = { title: string; kind?: Kind };
+type SeriesProps = { name?: string; values?: unknown };
+/** Mientras llega, o si está mal, una pieza puede faltar: deja su hueco, para que las demás no cambien de sitio. */
+const propsOf = <T,>(piece: unknown): T => ((piece as { props?: T } | null)?.props ?? {}) as T;
 
 const text = defineComponent({
   name: "Text",
@@ -21,27 +28,27 @@ const text = defineComponent({
 
 const column = defineComponent({
   name: "Column",
-  description: "Una columna de Table. kind dice cómo se escriben sus números: money, un resultado en USD, con signo y color; price, un precio; count, una cantidad o unos lotes; seconds, segundos. Sin kind es texto.",
+  description: "Una columna de Table. kind dice cómo se escriben sus números: money, un resultado en USD, con signo y color; balance, un saldo en USD, que no es ganancia; price, un precio; count, una cantidad o unos lotes; seconds, segundos. Sin kind es texto.",
   props: z.object({ title: z.string(), kind: z.enum(["text", ...amount.options]).optional() }),
   component: () => null,
 });
 
 const table = defineComponent({
   name: "Table",
-  description: "Una tabla. Una lista por fila, con una celda por columna: los números sin formato (-6.4, no \"-6,40\"), los días y las horas como los da la consulta (\"2026-12-22 15:20\") y null si no hay dato. Si las filas son operaciones, refs lleva la ref de cada una, en el mismo orden: con ella la pantalla pone el enlace a Historial.",
+  description: "Una tabla. Una lista por fila, con una celda por columna: los números sin formato (-6.4, no \"-6,40\"), los días y las horas como los da la consulta (\"2026-12-22 15:20\") true o false para sí o no, y null si no hay dato. Ninguna fila puede tener más ni menos celdas que columnas. Si las filas son operaciones, refs lleva la ref de cada una, en el mismo orden: con ella la pantalla pone el enlace a Historial.",
   props: z.object({
     columns: z.array(column.ref),
-    rows: z.array(z.array(z.union([z.string(), z.number(), z.null()]))),
+    rows: z.array(z.array(z.union([z.string(), z.number(), z.boolean(), z.null()]))),
     refs: z.array(z.string().nullable()).optional(),
   }),
-  component: ({ props }) => <Table columns={props.columns.filter(Boolean).map((c) => c.props)} rows={props.rows} refs={props.refs} />,
+  component: ({ props }) => <Table columns={listOf(props.columns).map(propsOf<ColumnProps>)} rows={listOf(props.rows)} refs={props.refs} />,
 });
 
 const bars = defineComponent({
   name: "Bars",
   description: "Barras horizontales para comparar unas pocas cosas, como lo que lleva cada cuenta. labels, los nombres tal como los da la consulta; values, un número sin formato por nombre, o null si no hay dato. kind, money si no se dice otra cosa.",
   props: z.object({ labels: z.array(z.string()), values, kind: amount.optional() }),
-  component: ({ props }) => <Bars labels={props.labels} values={props.values} kind={props.kind} />,
+  component: ({ props }) => <Bars labels={listOf(props.labels)} values={listOf(props.values)} kind={props.kind} />,
 });
 
 const series = defineComponent({
@@ -55,7 +62,7 @@ const dayChart = defineComponent({
   name: "DayChart",
   description: "Resultados día a día, en USD. days, los días como los da la consulta (\"2026-12-22\"). Como mucho tres series.",
   props: z.object({ days: z.array(z.string()), series: z.array(series.ref) }),
-  component: ({ props }) => (props.days.length ? <DayChart days={props.days} series={props.series.filter(Boolean).map((s) => s.props)} /> : null),
+  component: ({ props }) => (listOf(props.days).length ? <DayChart days={props.days} series={listOf(props.series).map(propsOf<SeriesProps>).map((s) => ({ name: s.name ?? "", values: listOf(s.values) }))} /> : null),
 });
 
 const readOnly = defineComponent({

@@ -1,6 +1,7 @@
 import type { Message } from "@openuidev/react-headless";
 
-import { exact, money } from "./format";
+import { read } from "./draft";
+import { exact, lots, money } from "./format";
 import { dayName, dayOf, startOf } from "./history";
 
 // Lo que la pantalla del asistente saca de una conversación. Las cifras vienen del modelo: aquí solo se escriben
@@ -8,36 +9,40 @@ import { dayName, dayOf, startOf } from "./history";
 
 // --- Escribir ---
 
-/** Un importe con decimales, o una cantidad con su unidad. */
-const NUMBER = String.raw`\d[\d.]*(?:,\d{1,2}(?![\d-])|(?:,\d+)?\s?(?:USD|%)(?![\p{L}]))`;
-/** Ni entre dos palabras o cifras, ni en un intervalo como «3.640,00 -3.650,00». */
-const DASH = new RegExp(String.raw`(?<![\p{L}\p{N}.,)/–−-])(?<!,\d+\s)-(?=${NUMBER})`, "gu");
+/** Un importe con decimales. */
+const AMOUNT = String.raw`(?:\d[\d.]*,\d{1,2}(?![\d-])|\d+\.\d{1,2}(?!\.?\d|-))`;
+/** Una cantidad con su unidad, que no sea la segunda fecha de «3 de enero -5 de enero». */
+const COUNTED = String.raw`(?:\d{1,3}(?:\.\d{3})+|\d+)(?:[.,]\d+)?(?:\s?(?:USD|%)(?!\p{L})|\s(?!de\s)\p{L})`;
+/** Ni entre dos palabras o cifras, ni en un intervalo como «3.640,00 -3.650,00» o «entre 10 -20 USD». */
+const DASH = new RegExp(String.raw`(?<![\p{L}\p{N}.,)/–−-])(?:(?<!\d[.,]\d+\s)-(?=${AMOUNT})|(?<!\d\s)-(?=${COUNTED}))`, "gu");
 
 /** El modelo no siempre escribe el signo menos. Solo se cambia donde no puede ser otra cosa: las fechas y los textos se quedan igual. */
 export const minus = (text: string): string => text.replace(DASH, "−");
 
-export type Kind = "text" | "money" | "price" | "count" | "seconds";
-export type Value = string | number | null;
+export type Kind = "text" | "money" | "balance" | "price" | "count" | "seconds";
 
 const COUNT = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2, useGrouping: "always" });
 const FORMAT = {
-  money, price: exact, count: (n: number) => COUNT.format(n).replace("-", "−"), seconds: (n: number) => `${n.toFixed(2).replace(".", ",")} s`,
+  money, balance: (n: number) => lots(n).replace("-", "−"), price: exact, count: (n: number) => COUNT.format(n).replace("-", "−"), seconds: (n: number) => `${n.toFixed(2).replace(".", ",")} s`,
 };
 
-/** Un número, también si llega escrito: «-6.40» o «+1.234,50». */
-function numberIn(value: string | number): number | null {
-  if (typeof value === "number") return value;
-  const text = value.trim().replace("−", "-");
-  if (/^[+-]?\d+(\.\d+)?$/.test(text)) return Number(text);
-  return /^[+-]?\d{1,3}(\.\d{3})*,\d+$/.test(text) ? Number(text.replaceAll(".", "").replace(",", ".")) : null;
+/** Un número, también si llega escrito: «-6.40», «+1.234,50» o «3.644», que son miles. */
+export function numberOf(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  const [, sign, digits] = (typeof value === "string" && /^([+−-]?)(\d.*)$/.exec(value.trim())) || [];
+  const number = digits ? read(digits, 2) : NaN;
+  return Number.isNaN(number) ? null : sign && sign !== "+" ? -number : number;
 }
 
 const UNKNOWN = "Sin dato";
 
-export function amountText(value: Value, kind: Exclude<Kind, "text">): string {
+/** Lo que no es ni texto ni número se queda vacío: el modelo puede mandar cualquier cosa. */
+export function amountText(value: unknown, kind: Exclude<Kind, "text">): string {
   if (value === null) return UNKNOWN;
-  const number = numberIn(value);
-  return number === null ? minus(String(value)) : FORMAT[kind](number);
+  if (typeof value === "boolean") return value ? "Sí" : "No";
+  const number = numberOf(value);
+  if (number !== null) return (FORMAT[kind] ?? FORMAT.count)(number);
+  return typeof value === "string" ? minus(value) : "";
 }
 
 /** Un día, con hora o sin ella, como lo escribe Historial. Lo que no sea una fecha se queda como está. */
@@ -47,9 +52,9 @@ export function whenText(text: string, now: Date): string {
   return dayName(day, now) + (time ? `, ${time}` : "");
 }
 
-export function cellText(value: Value, kind: Kind, now: Date): string {
-  if (kind !== "text") return amountText(value, kind);
-  return value === null ? "–" : whenText(typeof value === "number" ? FORMAT.count(value) : value, now);
+export function cellText(value: unknown, kind: Kind, now: Date): string {
+  if (kind === "text" && typeof value === "string") return whenText(value, now);
+  return kind === "text" ? (value === null ? "–" : amountText(value, "count")) : amountText(value, kind);
 }
 
 /** El color de un importe, por su signo. */
@@ -61,7 +66,7 @@ type Query = { name: string; output: unknown };
 export type Turn = {
   id: string;
   question: string;
-  /** Lo que ha contestado, en OpenUI Lang. Vacío mientras consulta, o si no llegó a contestar. */
+  /** Lo que ha contestado, tal cual. Vacío mientras consulta, o si no llegó a contestar. */
   content: string;
   queries: Query[];
 };
@@ -76,9 +81,6 @@ function parsed(text: string): unknown {
 
 const textOf = (content: unknown): string => (typeof content === "string" ? content : "");
 
-/** Sin las líneas con que el Gateway envuelve cada respuesta: «]]>openui:content?…» y «]]>openui:end». */
-export const unwrapped = (text: string): string => text.replace(/^\]\]>.*$/gm, "").trim();
-
 /** Una por pregunta. Lo que el modelo diga antes de consultar algo no es la respuesta. */
 export function turnsOf(messages: Message[]): Turn[] {
   const turns: Turn[] = [];
@@ -89,7 +91,7 @@ export function turnsOf(messages: Message[]): Turn[] {
     if (!turn) continue;
     if (message.role === "assistant") {
       message.toolCalls?.forEach((c) => names.set(c.id, c.function.name));
-      turn.content = message.toolCalls?.length ? "" : unwrapped(textOf(message.content));
+      turn.content = message.toolCalls?.length ? "" : textOf(message.content).trim();
     }
     if (message.role === "tool") turn.queries.push({ name: names.get(message.toolCallId) ?? "", output: parsed(textOf(message.content)) });
   }

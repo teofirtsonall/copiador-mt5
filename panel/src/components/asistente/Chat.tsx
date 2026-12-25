@@ -11,6 +11,7 @@ import type { Account } from "@/lib/types";
 
 import { library } from "./library";
 import { AnswerContext, Go, Prose } from "./pieces";
+import { read } from "./reading";
 import { Setup } from "./Setup";
 
 const QUESTIONS = ["¿Qué operaciones no se copiaron esta semana y por qué?", "¿Cómo va cada cuenta esta semana?", "¿Cuánto tardan en abrirse las copias?", "Mueve el SL a la entrada"];
@@ -100,17 +101,23 @@ export function Chat() {
             aria-label="Pregunta" placeholder="Pregunta sobre tus cuentas o tu historial" autoComplete="off" disabled={locked} ref={input}
             value={draft} onChange={(e) => setDraft(e.target.value)}
           />
-          {isRunning
-            ? <button key="stop" type="button" className="go stop" onClick={() => { cancelMessage(); input.current?.focus(); }}>Parar</button>
-            : <button key="ask" className="go" disabled={locked}>Preguntar</button>}
+          {/* Es el mismo botón, para que no pierda el foco. Al parar cambia de tipo a medio clic: sin preventDefault mandaría lo escrito mientras. */}
+          <button
+            type={isRunning ? "button" : "submit"} className={`go ${isRunning ? "stop" : ""}`} disabled={locked}
+            onClick={(e) => {
+              if (!isRunning) return;
+              e.preventDefault();
+              cancelMessage();
+              input.current?.focus();
+            }}
+          >
+            {isRunning ? "Parar" : "Preguntar"}
+          </button>
         </form>
       </section>
     </main>
   );
 }
-
-/** `x = Algo(…)`: OpenUI Lang. El modelo no siempre contesta en su formato. */
-const PROGRAM = /^\s*(?:```[\w-]*\s*)?[$\w]+\s*=/;
 
 type AnswerProps = {
   turn: Turn;
@@ -121,20 +128,21 @@ type AnswerProps = {
 };
 
 function Answer({ turn: { content, queries }, running, links, children }: AnswerProps) {
-  /** Hay algo dibujado. */
-  const [drawn, setDrawn] = useState(false);
-  const program = PROGRAM.test(content);
+  const { before, program, after, drawn, whole } = useMemo(() => read(content), [content]);
+  /** Una pieza ha fallado al dibujarse, y no está. */
+  const [failed, setFailed] = useState(false);
   const down = queries.some((q) => (q.output as { error?: string } | null)?.error === COORDINATOR_DOWN);
-  // Lo que no lleva su formato no se enseña a medias: podría ser el principio de algo que sí.
-  const empty = program ? !drawn : running || !content;
+  // Una frase no se enseña hasta que empieza el programa o acaba la respuesta: podría ser el principio de otra cosa.
+  const empty = !drawn && (running ? !(program && before) : !before && !after);
   return (
     <div className="an">
       {down && <p className="ban" role="alert">No hay conexión con el coordinador del copiador, y sin él no se puede consultar nada. Cuando vuelva, pregunta otra vez.</p>}
-      {program
-        ? <Renderer response={content} library={library} isStreaming={running} onParseResult={(result) => setDrawn(Boolean((result?.root?.props.children as unknown[] | undefined)?.length))} />
-        : !running && <Prose text={content} />}
+      {(program || !running) && <Prose text={before} />}
+      {program && <Renderer response={program} library={library} isStreaming={running} onError={(errors) => { if (errors.some((e) => e.code === "render-error")) setFailed(true); }} />}
+      {!running && <Prose text={after} />}
       {empty && running && <p className="mu">Consultando tu historial…</p>}
       {empty && !running && !children && <p className="mu">{content ? "La respuesta ha llegado mal y no se puede enseñar. Prueba otra vez." : "Se ha quedado sin respuesta."}</p>}
+      {!empty && !running && (!whole || failed) && <p className="ban" role="alert">Esta respuesta está incompleta: puede faltar algo. Pregunta otra vez para verla entera.</p>}
       {children}
       {!running && links.length > 0 && <div className="links">{links.map((to) => <Go key={to.href} to={to} />)}</div>}
     </div>

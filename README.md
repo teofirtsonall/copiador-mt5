@@ -59,7 +59,7 @@ Quitar un símbolo, o añadir y quitar cuentas, se hace en `config.toml` y reini
 
 Git ignora ese archivo, y la clave no sale del servidor del panel salvo hacia Thesys.
 
-**Qué se envía a Thesys.** La conversación, con lo que escribas tal cual, y lo que contesten las consultas: nombres de las cuentas, símbolos, precios, lotes, saldos, resultados y horas. De las consultas nunca salen números de cuenta, identificadores de posición, servidores ni claves. No los escribas tú: Thesys puede registrar lo que se pregunta, y no hemos encontrado cómo evitarlo. En este PC no se guarda la conversación: se borra al recargar la página.
+**Qué se envía a Thesys.** La conversación, con lo que escribas tal cual, y lo que contesten las consultas: nombres de las cuentas, si están conectadas, saldos, símbolos, precios, SL, TP, lotes, resultados y horas; por qué no se copió o quién cerró una operación; las pausas y los lotajes; y, por cada operación, una referencia al azar que solo entiende este panel. De las consultas nunca salen números de cuenta, identificadores de posición, servidores ni claves. No los escribas tú: Thesys puede registrar lo que se pregunta, y no hemos encontrado cómo evitarlo. En este PC no se guarda la conversación: se borra al recargar la página.
 
 **El modelo.** Va fijo en el panel y es uno gratuito, con un cupo limitado: al agotarse, el asistente lo dice. Thesys ofrece los [modelos gratuitos](https://www.openui.com/docs/gateway/models) solo para probar OpenUI, no para un uso continuado, y puede retirarlos.
 

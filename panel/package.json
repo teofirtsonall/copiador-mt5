@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "generate:apiKey": "openui generate-api-key",
-    "generate": "openui generate src/lib/library.ts --spec --out src/generated/spec.json",
+    "generate:apiKey": "openui --no-telemetry generate-api-key",
+    "generate": "openui --no-telemetry generate src/lib/library.ts --spec --out src/generated/spec.json",
     "predev": "npm run generate",
     "prebuild": "npm run generate",
     "dev": "next dev -H 127.0.0.1 -p 7801",

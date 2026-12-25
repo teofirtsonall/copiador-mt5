@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { createContext, use, useState } from "react";
 
-import { amountText, cellText, colorOf, type Kind, type Known, linkTo, minus, type To, type Value, whenText } from "@/lib/answer";
+import { amountText, cellText, colorOf, type Kind, type Known, linkTo, minus, numberOf, type To } from "@/lib/answer";
 import { scaleOf } from "@/lib/history";
 import { COLORS, groupsOf, publicNames } from "@/lib/story";
 import type { Account } from "@/lib/types";
@@ -21,10 +21,13 @@ export function Prose({ text }: { text: string }) {
 }
 
 type Column = { title: string; kind?: Kind };
+/** Lo que va en una lista. El intérprete no mira qué hay dentro: puede llegar cualquier cosa, y nada debe romper la respuesta. */
+type Loose = unknown[];
+export const listOf = (value: unknown): Loose => (Array.isArray(value) ? value : []);
 
-export function Table({ columns, rows, refs }: { columns: Column[]; rows: Value[][]; refs?: (string | null)[] | null }) {
+export function Table({ columns, rows, refs }: { columns: Column[]; rows: Loose; refs?: unknown }) {
   const { now, known, inRows } = use(AnswerContext);
-  const ops = rows.map((_, i) => (inRows && known.get(refs?.[i] ?? "")) || null);
+  const ops = rows.map((_, i) => (inRows && known.get(String(listOf(refs)[i]))) || null);
   const links = ops.some(Boolean);
   const side = (c: Column) => (c.kind && c.kind !== "text" ? "r" : "");
   return (
@@ -35,7 +38,7 @@ export function Table({ columns, rows, refs }: { columns: Column[]; rows: Value[
           {rows.map((row, i) => (
             <tr key={i}>
               {columns.map((c, j) => {
-                const text = cellText(row[j] ?? null, c.kind ?? "text", now);
+                const text = cellText(listOf(row)[j], c.kind ?? "text", now);
                 return <td key={j} className={side(c)}>{c.kind === "money" ? <span className={colorOf(text)}>{text}</span> : text}</td>;
               })}
               {links && <td className="r">{ops[i] && <Link className="see" href={linkTo(ops[i], now).href} aria-label={linkTo(ops[i], now).text}>Ver</Link>}</td>}
@@ -57,20 +60,21 @@ function useColors(names: string[]): (string | undefined)[] {
 
 type Amount = Exclude<Kind, "text">;
 
-export function Bars({ labels, values, kind = "money" }: { labels: string[]; values: (number | null)[]; kind?: Amount }) {
+export function Bars({ labels, values, kind = "money" }: { labels: Loose; values: Loose; kind?: Amount }) {
   const { now } = use(AnswerContext);
-  const colors = useColors(labels);
-  const known = values.filter((v) => v !== null);
+  const names = labels.map((label) => cellText(label, "text", now));
+  const colors = useColors(labels.map(String));
+  const known = values.map(numberOf).filter((v) => v !== null);
   const [lo, hi] = [Math.min(0, ...known), Math.max(0, ...known)];
   const share = (v: number) => (v / (hi - lo || 1)) * 100;
   return (
     <div className="hb" role="group" aria-label="Gráfica de barras">
-      {labels.map((label, i) => {
-        const value = values[i] ?? null;
-        const text = amountText(value, kind);
+      {names.map((name, i) => {
+        const value = numberOf(values[i]);
+        const text = amountText(values[i], kind);
         return (
           <div key={i}>
-            <span>{whenText(label, now)}</span>
+            <span>{name}</span>
             <div className={lo < 0 ? "axis" : ""} style={{ "--zero": `${share(-lo)}%` } as React.CSSProperties}>
               <i style={{ background: colors[i] ?? "var(--ac)", width: `${share(Math.abs(value ?? 0))}%`, left: `${share(Math.min(value ?? 0, 0) - lo)}%` }} className={(value ?? 0) < 0 ? "neg" : ""} />
             </div>
@@ -82,20 +86,20 @@ export function Bars({ labels, values, kind = "money" }: { labels: string[]; val
   );
 }
 
-type Line = { name: string; values: (number | null)[] };
+type Line = { name: string; values: Loose };
 const LABEL = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2, useGrouping: "always" });
 
 /** Como la de Historial: una columna por serie en cada día. Con más series que colores, una tabla. */
-export function DayChart({ days, series }: { days: string[]; series: Line[] }) {
+export function DayChart({ days, series }: { days: Loose; series: Line[] }) {
   const { now } = use(AnswerContext);
   const [shown, setShown] = useState<number | null>(null);
   const own = useColors(series.map((s) => s.name));
   if (series.length > COLORS.length) {
-    return <Table columns={[{ title: "Día" }, ...series.map((s) => ({ title: s.name, kind: "money" as const }))]} rows={days.map((day, i) => [day, ...series.map((s) => s.values[i] ?? null)])} />;
+    return <Table columns={[{ title: "Día" }, ...series.map((s) => ({ title: s.name, kind: "money" as const }))]} rows={days.map((day, i) => [day, ...series.map((s) => s.values[i])])} />;
   }
   const distinct = own.every(Boolean) && new Set(own).size === own.length;
   const colors = distinct ? own : COLORS;
-  const { lo, hi, step } = scaleOf(series.flatMap((s) => s.values.map((v) => Math.round((v ?? 0) * 100))));
+  const { lo, hi, step } = scaleOf(series.flatMap((s) => s.values.map((v) => Math.round((numberOf(v) ?? 0) * 100))));
   const y = (v: number) => ((hi - v) / (hi - lo)) * 100;
   const lines = Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, i) => lo + i * step);
   const text = (v: number) => LABEL.format(v / 100).replace("-", "−");
@@ -109,15 +113,15 @@ export function DayChart({ days, series }: { days: string[]; series: Line[] }) {
       <div className="bars" style={{ marginLeft: Math.max(38, 16 + 7 * Math.max(...lines.map((v) => text(v).length))) }}>
         {lines.map((v) => <div key={v} className={`g ${v ? "" : "z"}`} style={{ top: `${y(v)}%` }}><span>{text(v)}</span></div>)}
         {days.map((day, k) => {
-          const name = whenText(day, now);
+          const name = cellText(day, "text", now);
           return (
             <div
               key={k} className="dy" role="img" tabIndex={0} style={{ left: `${k * share}%`, width: `${share}%` }}
-              aria-label={`${name}: ${series.map((s) => `${s.name} ${amountText(s.values[k] ?? null, "money")}`).join(", ")}`}
+              aria-label={`${name}: ${series.map((s) => `${s.name} ${amountText(s.values[k], "money")}`).join(", ")}`}
               onMouseEnter={() => setShown(k)} onMouseLeave={() => setShown(null)} onFocus={() => setShown(k)} onBlur={() => setShown(null)}
             >
               {series.map((s, j) => {
-                const v = Math.round((s.values[k] ?? 0) * 100);
+                const v = Math.round((numberOf(s.values[k]) ?? 0) * 100);
                 const left = `calc(50% + ${(j - series.length / 2) * (wide + 2) + 1}px)`;
                 return <i key={j} style={{ background: colors[j], width: wide, left, top: `${y(Math.max(v, 0))}%`, height: `${(Math.abs(v) / (hi - lo)) * 100}%`, minHeight: v ? 2 : 0 }} />;
               })}
@@ -127,8 +131,8 @@ export function DayChart({ days, series }: { days: string[]; series: Line[] }) {
         })}
         {shown !== null && days[shown] !== undefined && (
           <div className="tip" aria-hidden style={days.length === 1 ? { right: 0 } : shown >= days.length / 2 ? { right: `${(days.length - shown) * share}%` } : { left: `${(shown + 1) * share}%` }}>
-            <b>{whenText(days[shown], now)}</b>
-            {series.map((s, j) => <div key={j}><i style={{ background: colors[j] }} /><span>{s.name}</span><span className="r">{amountText(s.values[shown] ?? null, "money")}</span></div>)}
+            <b>{cellText(days[shown], "text", now)}</b>
+            {series.map((s, j) => <div key={j}><i style={{ background: colors[j] }} /><span>{s.name}</span><span className="r">{amountText(s.values[shown], "money")}</span></div>)}
           </div>
         )}
       </div>

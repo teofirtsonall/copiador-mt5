@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { amountText, cellText, knownOps, linksOf, minus, turnsOf } from "./answer";
+import { amountText, cellText, knownOps, linksOf, minus, numberOf, turnsOf } from "./answer";
 
 const NOW = new Date(2026, 11, 24, 11, 1);
 
@@ -8,10 +8,12 @@ test("el guion de un importe pasa a signo menos, y el de fechas, periodos y text
   const changed = [
     ["Perdió -6,40 USD", "Perdió −6,40 USD"], ["-6,40", "−6,40"], ["(-1.234,50)", "(−1.234,50)"], ["Seguidora 1: -3,20 y -0,5", "Seguidora 1: −3,20 y −0,5"],
     ["Seguidora 1 -6,40", "Seguidora 1 −6,40"], ["un -12 %", "un −12 %"], ["-20 USD", "−20 USD"], ["**-6,40**", "**−6,40**"],
+    ["Perdió -6.40.", "Perdió −6.40."], ["unas -3 operaciones", "unas −3 operaciones"], ["-6 pips", "−6 pips"], ["GOLD: -1.234 USD", "GOLD: −1.234 USD"], ["entre -3 y 5 USD", "entre −3 y 5 USD"],
   ];
   for (const [before, after] of changed) expect(minus(before)).toBe(after);
   const kept = [
     "2026-12-24", "24-12-2026", "del 21-12 al 24-12", "2026-12-22 15:20", "SL-TP", "GOLD-5,00", "3.640,00-3.650,00", "3.640,00 -3.650,00", "- 5 operaciones", "Seguidora-1", "−6,40", "–", "10:00-11:30", "la 3 -la última-",
+    "entre 10 -20 USD", "del 21 -24 de diciembre", "10.50 -20.50", "el 22.12.2026 -24.12.2026", "lunes -24.12.2026 fue", "10:00 -11:30 horas", "Cuenta-3 operaciones", "MT5-6 pips",
   ];
   for (const text of kept) expect(minus(text), text).toBe(text);
 });
@@ -20,6 +22,8 @@ test("cada celda, con el formato del panel", () => {
   expect([-6.4, 14.16, 0, "-6.40", "+1.234,50", "-6,40 USD", "Abierta", null].map((v) => cellText(v, "money", NOW))).toEqual(
     ["−6,40", "+14,16", "0,00", "−6,40", "+1.234,50", "−6,40 USD", "Abierta", "Sin dato"]);
   expect(cellText(3644.02, "price", NOW)).toBe("3.644,02");
+  // Un saldo no es una ganancia: va sin signo.
+  expect([1022.1, 0, -12.5, null].map((v) => cellText(v, "balance", NOW))).toEqual(["1.022,10", "0,00", "−12,50", "Sin dato"]);
   expect(cellText(1.08512, "price", NOW)).toBe("1,08512");
   expect(cellText(0.01, "price", NOW)).toBe("0,01");
   expect([8, "8", null].map((v) => cellText(v, "count", NOW))).toEqual(["8", "8", "Sin dato"]);
@@ -27,6 +31,11 @@ test("cada celda, con el formato del panel", () => {
   expect(["Compra de GOLD", null, 3, "2026-12-22 15:20", "2026-12-24", "2026-12-24 09:05", "2026-13-40", "Seguidora-1", "-6,40"].map((v) => cellText(v, "text", NOW))).toEqual(
     ["Compra de GOLD", "–", "3", "Mar 22, 15:20", "Hoy", "Hoy, 09:05", "2026-13-40", "Seguidora-1", "−6,40"]);
   expect(amountText(null, "money")).toBe("Sin dato");
+  // Escritos en español, con la misma regla que el SL y el TP: «3.644» son miles.
+  expect(["-1.234", "3.644", "20,5", "0.250", "-1.234.567", ""].map((v) => cellText(v, "money", NOW))).toEqual(["−1.234,00", "+3.644,00", "+20,50", "+0,25", "−1.234.567,00", ""]);
+  // Lo que no es ni texto ni número no rompe nada. Una celda que falta queda vacía: «Sin dato» es otra cosa.
+  for (const kind of ["text", "money", "count"] as const) expect([true, false, undefined, { a: 1 }, [1], NaN].map((v) => cellText(v, kind, NOW))).toEqual(["Sí", "No", "", "", "", ""]);
+  expect(cellText(3, "otra" as "count", NOW)).toBe("3");
 });
 
 const op = (ref: string | undefined, abierta: string) => ({ ...(ref ? { ref } : {}), abierta, simbolo: "GOLD", sentido: "compra", cuentas: [] });
@@ -46,12 +55,8 @@ test("cada pregunta, con sus consultas y su respuesta: lo dicho antes de consult
   expect([...knownOps(turns).keys()]).toEqual(["bcdfgh"]);
 });
 
-test("las líneas con que el Gateway envuelve cada respuesta no son parte de ella", () => {
-  const content = (text: string) => turnsOf([user("u", "Hola"), said("a", text)])[0].content;
-  expect(content(']]>openui:content?thesys=true\nroot = Text("a ]]> b")\n]]>openui:end\n')).toBe('root = Text("a ]]> b")');
-  // También mientras llegan.
-  for (const text of ["]]>openui:con", "]]>openui:content?thesys=true\n", ""]) expect(content(text)).toBe("");
-  expect(content("Vas bien.")).toBe("Vas bien.");
+test("los números de una gráfica, aunque lleguen escritos", () => {
+  expect([20.5, "20,5", "-1.234", "−3", null, undefined, true, "Abierta", {}, Infinity].map(numberOf)).toEqual([20.5, 20.5, -1234, -3, null, null, null, null, null, null]);
 });
 
 test("los enlaces salen de lo consultado, no de lo que escriba el modelo", () => {

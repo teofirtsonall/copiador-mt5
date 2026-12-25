@@ -7,7 +7,7 @@ import { z } from "zod";
 import { CHAT_ERRORS, type ChatError, chatError } from "@/assistant/errors";
 import { systemPrompt } from "@/assistant/prompt";
 import { tools } from "@/assistant/queries";
-import { unwrapped } from "@/lib/answer";
+import { unwrapped } from "@/lib/program";
 import { readJson } from "@/server/body";
 import { PanelError } from "@/server/error";
 

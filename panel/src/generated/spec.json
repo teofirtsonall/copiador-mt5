@@ -10,15 +10,15 @@
       "description": "Un párrafo corto. Admite **negrita**, y nada más de Markdown. Los días, escritos como «el martes 22»; nunca una ref."
     },
     "Table": {
-      "signature": "Table(columns: Column[], rows: (string | number | null)[][], refs?: (string | null)[])",
-      "description": "Una tabla. Una lista por fila, con una celda por columna: los números sin formato (-6.4, no \"-6,40\"), los días y las horas como los da la consulta (\"2026-12-22 15:20\") y null si no hay dato. Si las filas son operaciones, refs lleva la ref de cada una, en el mismo orden: con ella la pantalla pone el enlace a Historial."
+      "signature": "Table(columns: Column[], rows: (string | number | boolean | null)[][], refs?: (string | null)[])",
+      "description": "Una tabla. Una lista por fila, con una celda por columna: los números sin formato (-6.4, no \"-6,40\"), los días y las horas como los da la consulta (\"2026-12-22 15:20\") true o false para sí o no, y null si no hay dato. Ninguna fila puede tener más ni menos celdas que columnas. Si las filas son operaciones, refs lleva la ref de cada una, en el mismo orden: con ella la pantalla pone el enlace a Historial."
     },
     "Column": {
-      "signature": "Column(title: string, kind?: \"text\" | \"money\" | \"price\" | \"count\" | \"seconds\")",
-      "description": "Una columna de Table. kind dice cómo se escriben sus números: money, un resultado en USD, con signo y color; price, un precio; count, una cantidad o unos lotes; seconds, segundos. Sin kind es texto."
+      "signature": "Column(title: string, kind?: \"text\" | \"money\" | \"balance\" | \"price\" | \"count\" | \"seconds\")",
+      "description": "Una columna de Table. kind dice cómo se escriben sus números: money, un resultado en USD, con signo y color; balance, un saldo en USD, que no es ganancia; price, un precio; count, una cantidad o unos lotes; seconds, segundos. Sin kind es texto."
     },
     "Bars": {
-      "signature": "Bars(labels: string[], values: (number | null)[], kind?: \"money\" | \"price\" | \"count\" | \"seconds\")",
+      "signature": "Bars(labels: string[], values: (number | null)[], kind?: \"money\" | \"balance\" | \"price\" | \"count\" | \"seconds\")",
       "description": "Barras horizontales para comparar unas pocas cosas, como lo que lleva cada cuenta. labels, los nombres tal como los da la consulta; values, un número sin formato por nombre, o null si no hay dato. kind, money si no se dice otra cosa."
     },
     "DayChart": {
@@ -137,6 +137,7 @@
                 "type": [
                   "string",
                   "number",
+                  "boolean",
                   "null"
                 ]
               }
@@ -157,7 +158,7 @@
           "rows"
         ],
         "additionalProperties": false,
-        "description": "Una tabla. Una lista por fila, con una celda por columna: los números sin formato (-6.4, no \"-6,40\"), los días y las horas como los da la consulta (\"2026-12-22 15:20\") y null si no hay dato. Si las filas son operaciones, refs lleva la ref de cada una, en el mismo orden: con ella la pantalla pone el enlace a Historial."
+        "description": "Una tabla. Una lista por fila, con una celda por columna: los números sin formato (-6.4, no \"-6,40\"), los días y las horas como los da la consulta (\"2026-12-22 15:20\") true o false para sí o no, y null si no hay dato. Ninguna fila puede tener más ni menos celdas que columnas. Si las filas son operaciones, refs lleva la ref de cada una, en el mismo orden: con ella la pantalla pone el enlace a Historial."
       },
       "Column": {
         "type": "object",
@@ -170,6 +171,7 @@
             "enum": [
               "text",
               "money",
+              "balance",
               "price",
               "count",
               "seconds"
@@ -180,7 +182,7 @@
           "title"
         ],
         "additionalProperties": false,
-        "description": "Una columna de Table. kind dice cómo se escriben sus números: money, un resultado en USD, con signo y color; price, un precio; count, una cantidad o unos lotes; seconds, segundos. Sin kind es texto."
+        "description": "Una columna de Table. kind dice cómo se escriben sus números: money, un resultado en USD, con signo y color; balance, un saldo en USD, que no es ganancia; price, un precio; count, una cantidad o unos lotes; seconds, segundos. Sin kind es texto."
       },
       "Bars": {
         "type": "object",
@@ -204,6 +206,7 @@
             "type": "string",
             "enum": [
               "money",
+              "balance",
               "price",
               "count",
               "seconds"

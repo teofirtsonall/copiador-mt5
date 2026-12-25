@@ -164,8 +164,7 @@ b = DayChart(["2026-12-21", "2026-12-22"], [Series("A", [1, -2]), Series("B", [1
   await expect(last(page).getByRole("table").getByRole("row")).toHaveText(["DíaABCD", "Lun 21+1,00+1,00+1,00+1,00", "Mar 22−2,00+2,00+2,00+2,00"]);
 });
 
-test("texto libre", async ({ page, local }) => {
-  local.expected = /unknown-component/;
+test("texto libre", async ({ page }) => {
   const { sent } = await record(page, [reply("Vas bien: -3,20 USD el 2026-12-22.\n\nNada más."), reply("root = Nada(")]);
   await page.goto("/asistente");
   await ask(page, "   ");
@@ -176,6 +175,103 @@ test("texto libre", async ({ page, local }) => {
   await expect(last(page).locator("p")).toHaveText(["Vas bien: −3,20 USD el 2026-12-22.", "Nada más."]);
   await ask(page, "Otra");
   await expect(last(page)).toHaveText("La respuesta ha llegado mal y no se puede enseñar. Prueba otra vez.");
+});
+
+const PARTIAL = "Esta respuesta está incompleta: puede faltar algo. Pregunta otra vez para verla entera.";
+const BROKEN = "La respuesta ha llegado mal y no se puede enseñar. Prueba otra vez.";
+const STATES = `root = Answer([a, b])
+a = Text("La copia está en marcha.")
+b = Table([Column("Cuenta"), Column("Conectada")], [["Maestra", true], ["Seguidora 1", false]])`;
+
+test("lo que rodea al programa se lee, y el código no se ve", async ({ page }) => {
+  const around = [
+    `Aquí tienes:\n\`\`\`openui-lang\n${STATES}\n\`\`\`\nEspero que te sirva.`, `Aquí tienes los datos.\n]]>openui:content?thesys=true\n${STATES}\n]]>openui:end\n`, "Resultado = +20,50 USD esta semana.",
+    'root = Text("Hola")',
+  ];
+  await record(page, around.map((text) => reply(text)));
+  await page.goto("/asistente");
+  await ask(page, "Una");
+  await expect(last(page).getByRole("row")).toHaveText(["CuentaConectada", "MaestraSí", "Seguidora 1No"]);
+  await expect(last(page).locator("p")).toHaveText(["Aquí tienes:", "La copia está en marcha.", "Espero que te sirva."]);
+  await ask(page, "Dos");
+  await expect(last(page).locator("p")).toHaveText(["Aquí tienes los datos.", "La copia está en marcha."]);
+  await ask(page, "Tres");
+  await expect(last(page)).toHaveText("Resultado = +20,50 USD esta semana.");
+  await ask(page, "Cuatro");
+  await expect(last(page)).toHaveText("Hola");
+  await expect(log(page)).not.toContainText(/root|openui|```|incompleta/);
+});
+
+test("una respuesta a la que le falta algo lo dice, y no se cae", async ({ page }) => {
+  const table = (rows: string) => `root = Answer([Text("Mira"), Table([Column("A"), Column("B", "money")], ${rows})])`;
+  await record(page, [table('[["x", 1], null, [{a: 1}, "y"], ["z"]]'), STATES.slice(0, -20), 'root = Answer([Text("Mira"), b])', 'root = Answer([Bars(["x", "y"], ["20,5", {a: 1}])])'].map((text) => reply(text)));
+  await page.goto("/asistente");
+  await ask(page, "Una");
+  await expect(last(page).getByRole("row")).toHaveText(["AB", "x+1,00", "", "y", "z"]);
+  await expect(last(page).getByRole("alert")).toHaveText(PARTIAL);
+  await photo(page, "asistente-incompleta");
+  for (const text of ["Dos", "Tres", "Cuatro"]) {
+    await ask(page, text);
+    await expect(page.locator(".me").last()).toHaveText(text);
+    await expect(last(page).getByRole("alert")).toHaveText(PARTIAL);
+    await expect(last(page)).not.toContainText(BROKEN);
+  }
+  await expect(last(page).locator("b")).toHaveText(["+20,50", ""]);
+  expect((await last(page).locator("i").first().boundingBox())!.width).toBeGreaterThan(100);
+});
+
+test("mientras llega nunca se ve código", async ({ page }) => {
+  await record(page, []);
+  // La página recibe la respuesta a trozos de verdad, no de una vez. Antes de cargar: OpenUI se guarda `fetch` al empezar.
+  await page.addInitScript((text) => {
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+      if (init?.method !== "POST" || !String(input).endsWith("/api/chat")) return real(input, init);
+      const events = [{ type: "start" }, { type: "start-step" }, { type: "text-start", id: "0" }, ...text.match(/[^]{1,2}/g)!.map((delta) => ({ type: "text-delta", id: "0", delta })), { type: "text-end", id: "0" }, { type: "finish-step" }, { type: "finish" }];
+      const encoder = new TextEncoder();
+      return Promise.resolve(new Response(new ReadableStream({
+        async start(to) {
+          for (const e of events) {
+            to.enqueue(encoder.encode(`data: ${JSON.stringify(e)}\n\n`));
+            await new Promise((resolve) => setTimeout(resolve, 4));
+          }
+          to.enqueue(encoder.encode("data: [DONE]\n\n"));
+          to.close();
+        },
+      }), { headers: { "content-type": "text/event-stream" } }));
+    };
+  }, `Aquí tienes:\n\`\`\`openui-lang\n${STATES}\n\`\`\`\n`);
+  await page.goto("/asistente");
+  await page.evaluate(() => {
+    const seen = new Set<string>();
+    Object.assign(window, { seen });
+    new MutationObserver(() => seen.add(document.querySelector(".an")?.textContent ?? "")).observe(document.querySelector(".log")!, { childList: true, subtree: true, characterData: true });
+  });
+  await ask(page, "¿Cómo están?");
+  await expect(page.getByRole("button", { name: "Preguntar" })).toBeVisible({ timeout: 15000 });
+  await expect(last(page).getByRole("row")).toHaveCount(3);
+  const seen = await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen]);
+  expect(seen.length).toBeGreaterThan(5);
+  for (const text of seen) expect(text).not.toMatch(/root|Answer|Table|Column|openui|```|incompleta|llegado mal/);
+});
+
+test("el foco no se pierde al pasar de «Preguntar» a «Parar» y al volver", async ({ page }) => {
+  const { held } = await record(page, [null, null]);
+  await page.goto("/asistente");
+  await box(page).fill("Primera");
+  await page.getByRole("button", { name: "Preguntar" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Parar" })).toBeFocused();
+  await expect.poll(() => held.length).toBe(1);
+  await send(held[0], WEEK);
+  await expect(page.getByRole("button", { name: "Preguntar" })).toBeFocused();
+  // Parar no manda lo que se haya escrito mientras.
+  await ask(page, "Segunda");
+  await box(page).fill("Tercera");
+  await page.getByRole("button", { name: "Parar" }).click();
+  await expect(last(page)).toHaveText("Se ha quedado sin respuesta.");
+  await expect(box(page)).toHaveValue("Tercera");
+  await expect(page.locator(".me")).toHaveText(["Primera", "Segunda"]);
 });
 
 test("un botón lleva a la operación en Historial", async ({ page }) => {
@@ -233,6 +329,25 @@ test("elegir una cuenta mientras se busca la operación no estropea Historial", 
   await page.getByRole("region", { name: "Cuentas" }).getByRole("button", { name: "Seguidora 1" }).click();
   found();
   await expect(page.locator(".hc .ban")).toHaveText("No se ha encontrado la operación que buscabas. Mira si está en la tabla.");
+});
+
+test("con la lista anticuada no se da por perdida la operación", async ({ page, office }) => {
+  const recent = office.history.at(-1)!;
+  office.history = office.history.slice(0, -1);
+  let found = () => {};
+  const waiting = new Promise<void>((resolve) => { found = resolve; });
+  await page.route("**/api/operation?*", async (route) => {
+    await waiting;
+    await route.fulfill({ json: { ok: true, error: null, data: { account: recent.account, position: recent.position } } });
+  });
+  await page.goto("/historial?ver=bbbbbb");
+  await expect(page.locator("tbody tr").nth(3)).toBeVisible();
+  await office.fake.stop();
+  await expect(page.locator(".notes")).toContainText("Sin conexión con el coordinador");
+  found();
+  await expect(page.getByRole("button", { name: "30 días", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.waitForTimeout(500);
+  await expect(page.locator(".hc .ban")).toHaveCount(0);
 });
 
 test("con muchas, cada fila lleva a la suya", async ({ page }) => {

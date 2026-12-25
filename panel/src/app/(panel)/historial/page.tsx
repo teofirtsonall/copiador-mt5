@@ -83,10 +83,10 @@ function Historial() {
       setDay(null);
       setAccount(null);
       setPeriod("30d");
-    } else {
+    } else if (!old && covered >= 30) {
       setSought(null);
       setLost(true);
-    }
+    } // si la lista puede no ser la última, se espera a la siguiente
   }
   // De entrada, la última que ya se cerró.
   const operation = (rows.find((r) => key(r.operation) === chosen) ?? rows.find((r) => r.operation.sides.every((s) => s.status !== "open")) ?? rows[0])?.operation ?? null;
@@ -104,13 +104,13 @@ function Historial() {
   return (
     <main className={`cols ${stale(live) || old ? "stale" : ""}`}>
       <h1 className="sr">Historial</h1>
-      <Summary days={shown} label={picked ? dayName(picked.day, now) : LABEL[period]} accounts={state.accounts} groups={groups} selected={account} onSelect={setAccount} />
+      <Summary days={shown} label={picked ? dayName(picked.day, now) : LABEL[period]} accounts={state.accounts} groups={groups} selected={account} onSelect={(next) => { setAccount(next); setSought(null); }} />
       <div className={`hc ${problem || lost ? "warn" : ""}`}>
         {problem && <p className="ban" role="alert">{problem}{operations && " Lo que ves es lo último que llegó."}</p>}
         {lost && !problem && <p className="ban" role="alert">{LOST}</p>}
         <DayBars
-          days={days} now={now} note={!days || !up ? "" : searching ? "Buscando más días…" : lack} period={period} day={picked?.day ?? null} onDay={setDay}
-          onPeriod={(next) => { setPeriod(next); setDay(null); }}
+          days={days} now={now} note={!days || !up ? "" : searching ? "Buscando más días…" : lack} period={period} day={picked?.day ?? null} onDay={(next) => { setDay(next); setSought(null); }}
+          onPeriod={(next) => { setPeriod(next); setDay(null); setSought(null); }}
           groups={own ? [own] : groups} accounts={one ? [one] : state.accounts}
         />
         <Table rows={rows} now={now} groups={columns} message={message} selected={operation} onSelect={(op) => { setChosen(key(op)); setSought(null); setLost(false); }} />

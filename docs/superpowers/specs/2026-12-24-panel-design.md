@@ -203,11 +203,11 @@ Enviar velas y resultados no puede retrasar la detección de una operación.
 
 ## El asistente
 
-- Hecho con OpenUI a través de su Gateway, con el modelo gratuito por defecto (`google/gemini-4-hydrogen-free`). Tiene un cupo limitado; al agotarse, se explica en el chat y el resto del panel sigue.
+- Hecho con OpenUI a través de su Gateway, con piezas propias que siguen el boceto, con el modelo gratuito por defecto (`google/gemini-4-hydrogen-free`). Tiene un cupo limitado; al agotarse, se explica en el chat y el resto del panel sigue. Thesys ofrece los modelos gratuitos solo para probar OpenUI: para el uso diario habrá que decidir otro.
 - Solo dispone de consultas: estado actual, operaciones de un periodo, resultados por cuenta y tiempos de copia. **Su código no puede importar el que envía órdenes o cambia ajustes**, y una prueba lo comprueba.
 - Las cifras salen de esas consultas, no del modelo: los totales llegan ya calculados.
 - A Thesys va la pregunta y lo que devuelvan esas consultas, con los nombres de las cuentas. **Nunca** números de cuenta, servidores ni claves. La pantalla lo avisa.
-- Las conversaciones no se guardan, ni aquí ni en Thesys; se borran al recargar **(propuesta)**. La plantilla de OpenUI las guarda en su nube por defecto: hay que quitarlo.
+- Las conversaciones no se guardan aquí: se borran al recargar. La plantilla de OpenUI las guarda en su nube por defecto, y eso se quita. Thesys puede registrar lo que se pregunta, y no se ha encontrado cómo evitarlo: la pantalla lo dice y pide no escribir números de cuenta ni claves.
 - Sin clave, la pantalla explica cómo ponerla y lo demás funciona.
 
 ## Arranque
