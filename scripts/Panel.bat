@@ -67,6 +67,7 @@ echo   1. Pulsa Inicio, escribe cmd y abre "Símbolo del sistema".
 echo   2. Copia estas líneas, una a una, y pulsa Intro en cada una:
 echo.
 echo        cd /d "%CARPETA%"
+echo        set DO_NOT_TRACK=1
 echo        npm install
 echo        npm run build
 echo.

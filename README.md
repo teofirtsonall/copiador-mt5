@@ -23,8 +23,11 @@ Una página web, solo en este PC, para ver las cuentas mientras operas. Necesita
 
 La primera vez y después de cada actualización, con el panel cerrado y en la carpeta `panel`:
 
+    set DO_NOT_TRACK=1
     npm install
     npm run build
+
+La primera línea, para el Símbolo del sistema (en PowerShell es `$env:DO_NOT_TRACK=1`), evita que una pieza del asistente envíe datos de la instalación a sus autores.
 
 **Abrirlo:** doble clic en `scripts/Panel.bat`. Se puede copiar a cualquier carpeta, por ejemplo junto al arranque del coordinador; si mueves el proyecto, cambia la ruta que lleva escrita. Abre el navegador en `http://127.0.0.1:7801` y, si el panel ya estaba abierto, solo hace eso. Da igual abrir antes el panel o el coordinador.
 
