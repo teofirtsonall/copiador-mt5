@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use copier_core::{
     AccountId, Action, Event, Input, Notice, Order, Outcome, PositionId, Snapshot, State, Track, Trade, TradeId,
@@ -12,7 +12,7 @@ use copier_core::{
 
 use crate::Result;
 use crate::config::Settings;
-use crate::file::Change;
+use crate::file::{self, Change};
 use crate::notice::{self, Names};
 use crate::panel::{PanelHello, PanelLink, Panels, Request};
 use crate::protocol::{self, ClosedPosition, FromTerminal, Hello, Role, ToTerminal};
@@ -22,6 +22,8 @@ use crate::store::{Moment, Store, unix_ms};
 use crate::view::{self, Account};
 
 const TICK: Duration = Duration::from_millis(100);
+/// Pasado este tiempo se contesta que no se sabe si el cambio se guardó. El panel espera 5 s.
+pub const SAVE_LIMIT: Duration = Duration::from_secs(3);
 /// Sin fotos válidas en este tiempo, otra terminal puede ocupar su sitio.
 const REPLACEABLE_MS: u64 = 3_000;
 /// Los avisos que ve el panel.
@@ -29,7 +31,8 @@ const NOTICES_SHOWN: usize = 20;
 
 pub const HELP: &str = "Comandos: estado | terminar <operación> <seguidora> | salir";
 
-/// Recibe si un cambio de ajustes se guardó y se aplicó, o por qué no.
+/// Recibe si un cambio de ajustes se guardó y se aplicó, o por qué no. Se ejecuta en el hilo del motor: no puede
+/// esperar a nada ni fallar. Si el motor se detiene antes, no se llama nunca.
 pub type Answer = Box<dyn FnOnce(std::result::Result<(), String>) + Send>;
 
 pub enum Message {
@@ -43,16 +46,19 @@ pub enum Message {
     Log(String),
     Command(String, Sender<String>),
     Change(Change, Answer),
-    /// Cómo acabó de guardarse el cambio en curso.
-    Saved(std::result::Result<Settings, String>),
+    /// Cómo acabó de guardarse el cambio en curso. Vacío si un fallo interno lo interrumpió.
+    Saved(Option<std::result::Result<Settings, String>>),
 }
 
 pub struct Engine {
     /// Sus reglas son siempre las mismas que las de `state`: cambian a la vez, en `configure`.
     settings: Settings,
-    /// Los cambios de ajustes, en orden. El primero se está guardando, en otro hilo: el disco no frena la copia.
+    /// Los cambios de ajustes que esperan a que se guarde el anterior.
     changes: VecDeque<(Change, Answer)>,
+    /// El que se está guardando, en otro hilo: el disco no frena la copia.
+    saving: Option<Saving>,
     save: Sender<Change>,
+    save_limit: Duration,
     /// Solo está vacío mientras `step` lo usa.
     state: Option<State>,
     store: Store,
@@ -78,6 +84,13 @@ pub struct Engine {
     recent: VecDeque<(i64, String)>,
 }
 
+struct Saving {
+    change: Change,
+    /// Vacío si ya se contestó que no se sabe: aún puede guardarse, y entonces se aplica.
+    answer: Option<Answer>,
+    since: Instant,
+}
+
 struct Connection {
     id: u64,
     link: Link,
@@ -97,7 +110,9 @@ impl Engine {
         Ok(Engine {
             settings,
             changes: VecDeque::new(),
+            saving: None,
             save,
+            save_limit: SAVE_LIMIT,
             state: Some(state),
             store,
             clock,
@@ -126,7 +141,7 @@ impl Engine {
     }
 
     fn serve(&mut self, messages: Receiver<Message>) -> Result<()> {
-        let mut last_tick = std::time::Instant::now();
+        let mut last_tick = Instant::now();
         loop {
             match messages.recv_timeout(TICK.saturating_sub(last_tick.elapsed())) {
                 Ok(Message::Hello(id, hello, link)) => self.hello(id, hello, link)?,
@@ -153,14 +168,15 @@ impl Engine {
                         return Ok(());
                     }
                 }
-                Ok(Message::Change(change, answer)) => self.change(change, answer),
+                Ok(Message::Change(change, answer)) => self.change(change, answer)?,
                 Ok(Message::Saved(result)) => self.settings_saved(result)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
             if last_tick.elapsed() >= TICK {
-                last_tick = std::time::Instant::now();
+                last_tick = Instant::now();
                 self.input(Input::Tick)?;
+                self.check_saving()?;
             }
             self.save_notices()?;
             self.update_panels()?;
@@ -327,32 +343,65 @@ impl Engine {
 
     // --- Ajustes ---
 
-    /// Se contesta cuando esté guardado y aplicado, o al fallar. Cada uno espera a que termine el anterior.
-    fn change(&mut self, change: Change, answer: Answer) {
+    /// Se contesta cuando esté guardado y aplicado, al fallar o si tarda demasiado. Cada uno espera al anterior.
+    fn change(&mut self, change: Change, answer: Answer) -> Result<()> {
         self.changes.push_back((change, answer));
-        if self.changes.len() == 1 {
-            self.save_next();
-        }
+        self.save_next()
     }
 
-    fn save_next(&self) {
-        if let Some((change, _)) = self.changes.front() {
-            let _ = self.save.send(change.clone());
+    fn save_next(&mut self) -> Result<()> {
+        while self.saving.as_ref().is_none_or(|s| s.answer.is_none())
+            && let Some((change, answer)) = self.changes.pop_front()
+        {
+            let refused = if self.saving.is_some() {
+                "Otro cambio no termina de guardarse en config.toml."
+            } else if self.save.send(change.clone()).is_err() {
+                "No se puede guardar config.toml hasta reiniciar el coordinador."
+            } else {
+                self.saving = Some(Saving { change, answer: Some(answer), since: Instant::now() });
+                return Ok(());
+            };
+            self.answer(&change, answer, &format!("{refused} No se ha cambiado nada."))?;
         }
-    }
-
-    fn settings_saved(&mut self, result: std::result::Result<Settings, String>) -> Result<()> {
-        let Some((change, answer)) = self.changes.pop_front() else { return Ok(()) };
-        let result = match result {
-            Ok(settings) => {
-                self.configure(&change, settings)?;
-                Ok(())
-            }
-            Err(error) => Err(error),
-        };
-        answer(result);
-        self.save_next();
         Ok(())
+    }
+
+    /// Contesta que no, y si se sigue copiando.
+    fn answer(&self, change: &Change, answer: Answer, error: &str) -> Result<()> {
+        self.log(error)?;
+        answer(Err(format!("{error}{}", file::still(&self.settings, change))));
+        Ok(())
+    }
+
+    fn check_saving(&mut self) -> Result<()> {
+        let Some(saving) = self.saving.as_mut().filter(|s| s.since.elapsed() >= self.save_limit) else { return Ok(()) };
+        let Some(answer) = saving.answer.take() else { return Ok(()) };
+        let change = saving.change.clone();
+        let error = "config.toml tarda demasiado en guardarse: no se sabe si se ha guardado. Si termina, se aplicará y habrá un aviso.";
+        self.answer(&change, answer, error)?;
+        self.save_next()
+    }
+
+    fn settings_saved(&mut self, result: Option<std::result::Result<Settings, String>>) -> Result<()> {
+        let Some(Saving { change, answer, .. }) = self.saving.take() else { return Ok(()) };
+        match (result, answer) {
+            (Some(Ok(settings)), answer) => {
+                self.configure(&change, settings)?;
+                answer.into_iter().for_each(|answer| answer(Ok(())));
+            }
+            (Some(Err(error)), Some(answer)) => answer(Err(error)),
+            (None, Some(answer)) => {
+                self.answer(&change, answer, "Fallo interno al guardar config.toml: no se sabe si se ha guardado.")?;
+            }
+            // Ya se había dicho que no se sabía.
+            (result, None) => {
+                let error = result.and_then(|r| r.err()).unwrap_or_else(|| "Fallo interno al guardar config.toml.".into());
+                let text = format!("El cambio que tardaba en guardarse no se ha aplicado. {error}");
+                self.log(&text)?;
+                self.remember(unix_ms()?, text);
+            }
+        }
+        self.save_next()
     }
 
     fn configure(&mut self, change: &Change, settings: Settings) -> Result<()> {
@@ -637,43 +686,136 @@ impl Engine {
 mod tests {
     use std::sync::Arc;
     use std::sync::mpsc::channel;
-    use std::thread;
+    use std::thread::{self, JoinHandle};
 
     use super::*;
 
     const CONFIG: &str = "clave_local = 'k'\ndivisa = 'USD'\nmaestra = { cuenta = 1001, servidor = 'D' }\nsimbolo = {}\n\
                           [[seguidora]]\ncuenta = 2001\nservidor = 'D'\nlotaje = { modo = 'mismo' }\n";
+    const NOT_PAUSED: &str = "NO está en pausa";
+
+    type Answered = (&'static str, std::result::Result<(), String>);
+
+    /// Un motor sin terminales, y en el sitio de quien guarda, la prueba.
+    struct Desk {
+        engine: JoinHandle<Result<()>>,
+        tx: Sender<Message>,
+        saving: Receiver<Change>,
+        lines: Receiver<String>,
+        answers: (Sender<Answered>, Receiver<Answered>),
+        _dir: tempfile::TempDir,
+    }
+
+    impl Desk {
+        fn new(limit: Duration) -> Desk {
+            let dir = tempfile::tempdir().unwrap();
+            let ((print, lines), (save, saving), (tx, rx)) = (channel(), channel(), channel());
+            let db = dir.path().join("r.sqlite");
+            let mut engine = Engine::new(settings(false), &db, Arc::new(|| 1), print, save).unwrap();
+            engine.save_limit = limit;
+            Desk { engine: thread::spawn(move || engine.run(rx)), tx, saving, lines, answers: channel(), _dir: dir }
+        }
+
+        fn pause(&self, name: &'static str, paused: bool) {
+            let answer = self.answers.0.clone();
+            let change = Change::Pause { account: None, paused };
+            self.tx.send(Message::Change(change, Box::new(move |result| answer.send((name, result)).unwrap()))).unwrap();
+        }
+
+        /// Al volver, el motor ya ha atendido todo lo anterior.
+        fn command(&self, text: &str) {
+            let (reply, answer) = channel();
+            self.tx.send(Message::Command(text.into(), reply)).unwrap();
+            answer.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+
+        fn saved(&self, result: Option<std::result::Result<Settings, String>>) {
+            self.tx.send(Message::Saved(result)).unwrap();
+            self.command("estado");
+        }
+
+        fn answer(&self) -> Answered {
+            self.answers.1.recv_timeout(Duration::from_secs(5)).expect("no se contesta")
+        }
+
+        fn logged(&self, text: &str) -> bool {
+            self.lines.try_iter().any(|line| line.contains(text))
+        }
+
+        fn quiet(&self) -> bool {
+            self.saving.try_recv().is_err() && self.answers.1.try_recv().is_err()
+        }
+    }
+
+    fn settings(paused: bool) -> Settings {
+        Settings::parse(&format!("pausada = {paused}\n{CONFIG}")).unwrap()
+    }
+
+    const LONG: Duration = Duration::from_secs(60);
 
     #[test]
     fn changes_are_saved_one_at_a_time_and_the_engine_goes_on() {
-        let dir = tempfile::tempdir().unwrap();
-        let ((print, _lines), (save, saving), (tx, rx)) = (channel(), channel(), channel());
-        let settings = Settings::parse(CONFIG).unwrap();
-        let engine = Engine::new(settings.clone(), &dir.path().join("r.sqlite"), Arc::new(|| 1), print, save).unwrap();
-        let engine = thread::spawn(move || engine.run(rx));
-        let (answer, answers) = channel();
-        for (name, paused) in [("uno", true), ("dos", false)] {
-            let answer = answer.clone();
-            let change = Change::Pause { account: None, paused };
-            tx.send(Message::Change(change, Box::new(move |result| answer.send((name, result)).unwrap()))).unwrap();
-        }
-        let command = |text: &str| {
-            let (reply, answer) = channel();
-            tx.send(Message::Command(text.into(), reply)).unwrap();
-            answer.recv_timeout(Duration::from_secs(5)).unwrap()
-        };
+        let desk = Desk::new(LONG);
+        desk.pause("uno", true);
+        desk.pause("dos", false);
         // Nadie termina de guardar el primero: el motor sigue, y el segundo espera su turno.
-        command("estado");
-        assert!(matches!(saving.try_recv(), Ok(Change::Pause { paused: true, .. })));
-        assert!(saving.try_recv().is_err() && answers.try_recv().is_err());
-        tx.send(Message::Saved(Err("disco lleno".into()))).unwrap();
-        command("estado");
-        assert_eq!(answers.try_recv(), Ok(("uno", Err("disco lleno".into()))));
-        assert!(matches!(saving.try_recv(), Ok(Change::Pause { paused: false, .. })) && answers.try_recv().is_err());
-        tx.send(Message::Saved(Ok(settings))).unwrap();
-        command("estado");
-        assert_eq!(answers.try_recv(), Ok(("dos", Ok(()))));
-        command("salir");
-        engine.join().unwrap().unwrap();
+        desk.command("estado");
+        assert!(matches!(desk.saving.try_recv(), Ok(Change::Pause { paused: true, .. })) && desk.quiet());
+        desk.saved(Some(Err("disco lleno".into())));
+        assert_eq!(desk.answer(), ("uno", Err("disco lleno".into())));
+        assert!(matches!(desk.saving.try_recv(), Ok(Change::Pause { paused: false, .. })) && desk.quiet());
+        desk.saved(Some(Ok(settings(false))));
+        assert_eq!(desk.answer(), ("dos", Ok(())));
+        desk.command("salir");
+        desk.engine.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn if_nobody_can_save_every_change_is_answered() {
+        let mut desk = Desk::new(LONG);
+        desk.pause("en curso", true);
+        desk.pause("en espera", true);
+        desk.command("estado");
+        desk.saving = channel().1; // muere quien guarda
+        desk.saved(None); // con el primero a medias
+        let (name, error) = desk.answer();
+        let error = error.unwrap_err();
+        assert!(name == "en curso" && error.contains("no se sabe si se ha guardado") && error.contains(NOT_PAUSED), "{error}");
+        desk.pause("después", true);
+        for expected in ["en espera", "después"] {
+            let (name, error) = desk.answer();
+            let error = error.unwrap_err();
+            assert!(name == expected && error.contains("No se ha cambiado nada") && error.contains(NOT_PAUSED), "{error}");
+        }
+        assert!(desk.logged("guardar"));
+    }
+
+    #[test]
+    fn a_save_that_takes_too_long_is_answered_and_may_still_arrive() {
+        let desk = Desk::new(Duration::from_millis(300));
+        desk.pause("en curso", true);
+        desk.pause("en espera", false);
+        let (name, error) = desk.answer();
+        let error = error.unwrap_err();
+        let unknown = error.contains("no se sabe si se ha guardado") && !error.contains("No se ha cambiado nada");
+        assert!(name == "en curso" && unknown && error.contains(NOT_PAUSED), "{error}");
+        // Los demás no han empezado: de esos sí se sabe, y no se quedan esperando.
+        desk.pause("después", true);
+        for expected in ["en espera", "después"] {
+            let (name, error) = desk.answer();
+            assert!(name == expected && error.unwrap_err().contains("No se ha cambiado nada"));
+        }
+        assert!(desk.saving.try_recv().is_ok() && desk.quiet());
+        // Se guardó tarde: se aplica, y se dice. Nadie recibe otra respuesta.
+        desk.saved(Some(Ok(settings(true))));
+        assert!(desk.logged("Copiado en pausa") && desk.quiet());
+        // Y ya se puede volver a cambiar, desde lo que hay de verdad.
+        desk.pause("reanudar", false);
+        desk.command("estado");
+        assert!(desk.saving.try_recv().is_ok());
+        let (_, error) = desk.answer();
+        assert!(error.unwrap_err().contains("sigue en pausa"));
+        desk.saved(Some(Err("disco lleno".into())));
+        assert!(desk.logged("disco lleno") && desk.quiet());
     }
 }

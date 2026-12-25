@@ -29,7 +29,7 @@ pub struct Office {
     pub clock: Clock,
     /// Hora del bróker cuando `clock` vale cero.
     broker: i64,
-    port: u16,
+    pub port: u16,
     pub dir: tempfile::TempDir,
 }
 

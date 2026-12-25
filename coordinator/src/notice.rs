@@ -122,11 +122,15 @@ pub fn changed(change: &Change, old: &Config, who: &dyn Fn(AccountId) -> String)
     }
 }
 
-/// Con coma y al menos dos decimales.
+/// Con puntos en los miles, coma y al menos dos decimales.
 fn decimal(units: u64) -> String {
     let decimals = format!("{:08}", units % UNIT);
     let (first, rest) = decimals.split_at(2);
-    format!("{},{first}{}", units / UNIT, rest.trim_end_matches('0'))
+    let mut whole = (units / UNIT).to_string();
+    for point in (1..whole.len()).rev().filter(|from_end| from_end % 3 == 0).map(|n| whole.len() - n).collect::<Vec<_>>() {
+        whole.insert(point + whole.matches('.').count(), '.');
+    }
+    format!("{whole},{first}{}", rest.trim_end_matches('0'))
 }
 
 /// Para la consola.

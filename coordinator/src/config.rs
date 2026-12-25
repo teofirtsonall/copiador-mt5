@@ -83,15 +83,35 @@ pub fn multiplier(factor: f64) -> LotMode {
     LotMode::Multiplier((factor * UNIT as f64).round() as u64)
 }
 
-/// Los errores de `toml` citan la línea o el valor, y pueden ser los de la clave.
+/// Los errores de `toml` citan la línea, el nombre o el valor, y pueden ser la clave escrita donde no va.
 fn explain(text: &str, error: &toml::de::Error) -> String {
-    let mut message = error.message().replace('\n', ", ");
-    if message.starts_with("invalid type") || message.starts_with("invalid value") {
-        message = match message.rsplit_once("expected ") {
-            Some((_, expected)) => format!("valor no válido, se espera {expected}"),
-            None => "valor no válido".into(),
+    let error_text = error.message();
+    let expected = error_text.rsplit_once("expected ").map_or("", |(_, expected)| expected);
+    let accepted = || match expected.trim_start_matches("one of ").replace('`', "") {
+        names if names.is_empty() => String::new(),
+        names => format!("; se admiten: {names}"),
+    };
+    let message = if let Some(name) = error_text.strip_prefix("missing field ") {
+        format!("falta {}", name.replace('`', "")) // lo dice el programa, no el archivo
+    } else if error_text.starts_with("unknown field") && error_text.ends_with("there are no fields") {
+        "sobra un nombre".into()
+    } else if error_text.starts_with("unknown field") {
+        format!("nombre desconocido{}", accepted())
+    } else if error_text.starts_with("unknown variant") {
+        format!("valor desconocido{}", accepted())
+    } else if error_text.starts_with("invalid type") || error_text.starts_with("invalid value") {
+        let kind = match expected {
+            "a string" => "; se espera un texto entre comillas",
+            "a boolean" => "; se espera true o false",
+            "u16" | "u64" | "f64" => "; se espera un número",
+            _ => "",
         };
-    }
+        format!("valor no válido{kind}")
+    } else if error_text.starts_with("duplicate") {
+        "ese nombre está repetido".into()
+    } else {
+        "no está bien escrito: revisa las comillas, los corchetes y los signos".into()
+    };
     // Lo que falta en el archivo señala su principio, o la tabla entera: ahí la línea no ayuda.
     let line = error.span().filter(|span| span.end > 0).and_then(|span| Some((text.get(..span.start)?, text.get(span)?)));
     match line.filter(|(_, wrong)| !wrong.trim_end().contains('\n')) {

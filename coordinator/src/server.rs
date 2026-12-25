@@ -5,6 +5,7 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -14,7 +15,7 @@ use serde_json::Value;
 
 use crate::Result;
 use crate::config::Settings;
-use crate::engine::{Engine, Message};
+use crate::engine::{Engine, Message, SAVE_LIMIT};
 use crate::file::{Change, SettingsFile};
 use crate::history::{Archive, Queries};
 use crate::panel::{self, FromPanel, PanelAction, PanelHello, PanelLink, Request, reply};
@@ -43,7 +44,6 @@ pub fn system_clock() -> Clock {
 pub struct Coordinator {
     console: Console,
     engine: JoinHandle<Result<()>>,
-    writer: JoinHandle<()>,
     printer: JoinHandle<()>,
 }
 
@@ -81,12 +81,13 @@ impl Coordinator {
         let (accept_tx, accept_stopped) = (tx.clone(), stopped.clone());
         thread::spawn(move || accept(listener, accept_tx, &accept_stopped, Arc::new(visitors)));
         let saved = tx.clone();
-        let writer = thread::spawn(move || {
-            let results = changes.into_iter().map(|change| Message::Saved(file.apply(&change)));
-            results.for_each(|result| _ = saved.send(result));
+        let (writing, written) = channel();
+        thread::spawn(move || {
+            let _writing = writing; // se suelta al terminar
+            write(changes, &saved, |change| file.apply(change));
         });
-        let engine = thread::spawn(move || run(engine, rx, &stopped, address));
-        Ok(Coordinator { console: Console(tx), engine, writer, printer })
+        let engine = thread::spawn(move || run(engine, rx, &written, &stopped, address));
+        Ok(Coordinator { console: Console(tx), engine, printer })
     }
 
     pub fn console(&self) -> Console {
@@ -112,14 +113,36 @@ impl Coordinator {
     /// Espera a que termine, por el comando `salir` o por un error.
     pub fn wait(self) -> Result<()> {
         let result = self.engine.join().unwrap_or_else(|_| Err("fallo interno del coordinador".into()));
-        let _ = self.writer.join(); // que no se quede a medias lo que esté guardando
         let _ = self.printer.join(); // que no se pierdan las últimas líneas
         result
     }
 }
 
-fn run(engine: Engine, rx: Receiver<Message>, stopped: &AtomicBool, address: SocketAddr) -> Result<()> {
+/// Guarda los cambios de ajustes, de uno en uno. Un fallo interno no deja al motor esperando.
+fn write(
+    changes: Receiver<Change>,
+    saved: &Sender<Message>,
+    mut apply: impl FnMut(&Change) -> std::result::Result<Settings, String>,
+) {
+    for change in changes {
+        let result = catch_unwind(AssertUnwindSafe(|| apply(&change))).ok();
+        if saved.send(Message::Saved(result)).is_err() {
+            return;
+        }
+    }
+}
+
+/// `written` se corta cuando ya no se está guardando nada.
+fn run(
+    engine: Engine,
+    rx: Receiver<Message>,
+    written: &Receiver<()>,
+    stopped: &AtomicBool,
+    address: SocketAddr,
+) -> Result<()> {
     let result = engine.run(rx);
+    // El puerto se libera después: quien arranque ahora debe leer lo que se está guardando.
+    let _ = written.recv_timeout(SAVE_LIMIT);
     stopped.store(true, Ordering::SeqCst);
     let _ = TcpStream::connect(address); // despierta a `accept` para que libere el puerto
     result
@@ -274,5 +297,44 @@ impl Link {
 
     fn is_closing(&self) -> bool {
         self.closing.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_while_saving_is_answered_and_the_next_change_is_saved() {
+        let (tx, changes) = channel();
+        let (saved, results) = channel();
+        [true, false].into_iter().for_each(|paused| tx.send(Change::Pause { account: None, paused }).unwrap());
+        drop(tx);
+        write(changes, &saved, |change| match change {
+            Change::Pause { paused: true, .. } => panic!("fallo de la prueba"),
+            _ => Err("el segundo".into()),
+        });
+        let next = || match results.try_recv() {
+            Ok(Message::Saved(result)) => result.map(|r| r.unwrap_err()),
+            _ => panic!("falta una respuesta"),
+        };
+        assert_eq!((next(), next()), (None, Some("el segundo".to_string())));
+    }
+
+    #[test]
+    fn stopping_does_not_wait_forever_for_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "clave_local = 'k'\ndivisa = 'USD'\nmaestra = { cuenta = 1, servidor = 'D' }\nsimbolo = {}\n\
+                    [[seguidora]]\ncuenta = 2\nservidor = 'D'\nlotaje = { modo = 'mismo' }\n";
+        let (print, _lines) = channel();
+        let (save, _changes) = channel();
+        let settings = Settings::parse(text).unwrap();
+        let engine = Engine::new(settings, &dir.path().join("r.sqlite"), system_clock(), print, save).unwrap();
+        let (_, messages) = channel();
+        let (_never, written) = channel(); // quien guarda no termina nunca
+        let address = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let (done, finished) = channel();
+        thread::spawn(move || done.send(run(engine, messages, &written, &AtomicBool::default(), address).is_ok()));
+        assert_eq!(finished.recv_timeout(SAVE_LIMIT + Duration::from_secs(3)), Ok(true));
     }
 }

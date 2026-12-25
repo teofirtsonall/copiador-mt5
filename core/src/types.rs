@@ -94,7 +94,8 @@ impl Config {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LotMode {
     Same,
-    /// Factor en partes de [`UNIT`].
+    /// Factor en partes de [`UNIT`]: × 0,50 es `UNIT / 2`, y `Multiplier(2)`, × 0,00000002. Desde un número con
+    /// decimales, siempre con `coordinator::config::multiplier`.
     Multiplier(u64),
     /// Según el saldo de la seguidora respecto al de la maestra.
     Proportional,

@@ -4,10 +4,11 @@
 mod common;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
+use std::net::TcpListener;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::thread::{self, sleep};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::*;
 use coordinator::config::{Settings, multiplier};
@@ -63,6 +64,11 @@ fn lot(account: u64, lot: LotMode) -> Change {
 fn symbol(name: &str, max_deviation: f64, aliases: &[(u64, &str)]) -> Change {
     let aliases = aliases.iter().map(|(a, name)| (AccountId(*a), name.to_string())).collect();
     Change::Symbol { name: name.into(), max_deviation, aliases }
+}
+
+/// Los comentarios del archivo, en orden.
+fn comments(text: &str) -> Vec<&str> {
+    text.lines().filter_map(|l| Some(l.split_once('#')?.1.trim())).collect()
 }
 
 /// Impide sustituir ese archivo mientras exista lo que devuelve, como un antivirus o un disco lento.
@@ -202,6 +208,85 @@ fn the_same_settings_written_in_another_way_can_be_changed() {
 }
 
 #[test]
+fn removing_a_value_keeps_the_comments_around_it() {
+    let file = |slave: &str| {
+        format!(
+            "clave_local = 'k'\ndivisa = 'USD'\nmaestra = {{ cuenta = 1001, servidor = 'D' }}\n\
+             [[seguidora]]\ncuenta = 2001\nservidor = 'D'\n{slave}\n# fin\n[simbolo.GOLD]\ndesviacion_maxima = 1\n"
+        )
+    };
+    let (same, no_alias) = (lot(A, LotMode::Same), symbol("GOLD", 1.0, &[]));
+    let lots = "lotaje = { modo = 'mismo' }\n";
+    // Cómo está escrita la seguidora y, si se puede, cómo queda.
+    let cases = [
+        (
+            &same,
+            "[seguidora.lotaje]\n# modo\nmodo = 'multiplicador' # m\n\n# sobre el factor\nfactor = 0.5 # la mitad\n".to_string(),
+            "[seguidora.lotaje]\n# modo\nmodo = \"mismo\" # m\n\n# sobre el factor\n# la mitad\n".to_string(),
+        ),
+        (
+            &same,
+            "[seguidora.lotaje] # lote\n# sobre el factor\nfactor = 0.5 # la mitad\n# modo\nmodo = 'multiplicador' # m\n".into(),
+            "[seguidora.lotaje] # lote\n# sobre el factor\n# la mitad\n# modo\nmodo = \"mismo\" # m\n".into(),
+        ),
+        (
+            &same,
+            "lotaje.modo = 'multiplicador'\n# sobre el factor\nlotaje.factor = 0.5 # la mitad\n".into(),
+            "lotaje.modo = \"mismo\"\n# sobre el factor\n# la mitad\n".into(),
+        ),
+        (
+            &same,
+            "lotaje = {\n  modo = 'multiplicador', # m\n  # sobre el factor\n  factor = 0.5 # la mitad\n}\n".into(),
+            "lotaje = {\n  modo = \"mismo\" # m\n  # sobre el factor\n   # la mitad\n}\n".into(),
+        ),
+        (
+            &same,
+            "lotaje = {\n  modo = 'multiplicador', # m\n  # sobre el factor\n  factor = 0.5, # la mitad\n}\n".into(),
+            "lotaje = {\n  modo = \"mismo\", # m\n  # sobre el factor\n   # la mitad\n}\n".into(),
+        ),
+        (
+            &same,
+            "lotaje = { # abre\n  factor = 0.5, # la mitad\n  modo = 'multiplicador' }\n".into(),
+            "lotaje = { # abre\n   # la mitad\n  modo = \"mismo\" }\n".into(),
+        ),
+        (
+            &no_alias,
+            format!("{lots}[seguidora.simbolos] # otros nombres\n# el oro\nGOLD = 'XAU' # raro\n"),
+            format!("{lots}[seguidora.simbolos] # otros nombres\n# el oro\n# raro\n"),
+        ),
+        (
+            &no_alias,
+            format!("{lots}simbolos = {{\n  # el oro\n  GOLD = 'XAU', # raro\n}}\n"),
+            format!("{lots}simbolos = {{\n  # el oro\n   # raro\n}}\n"),
+        ),
+        // No queda dónde ponerlos: no se toca.
+        (&no_alias, format!("{lots}# el oro\nsimbolos.GOLD = 'XAU' # raro\n"), String::new()),
+        (&no_alias, format!("{lots}simbolos.GOLD = 'XAU'\n"), lots.into()),
+    ];
+    for (change, before, after) in cases {
+        let mut lone = Lone::new(&file(&before));
+        if after.is_empty() {
+            let error = lone.file.apply(change).unwrap_err();
+            assert!(error.contains("no sabe cambiar"), "{error}");
+            assert_eq!(lone.text(), file(&before));
+            continue;
+        }
+        let changed = lone.apply(change.clone());
+        assert_eq!(comments(&changed), comments(&file(&before)), "{changed}");
+        assert_eq!(changed, file(&after));
+    }
+}
+
+#[test]
+fn a_long_file_is_changed_at_once() {
+    let long = example() + &(0..20_000).map(|n| format!("# nota {n}\n")).collect::<String>();
+    let mut lone = Lone::new(&long);
+    let started = Instant::now();
+    assert_eq!(lone.apply(lot(B, multiplier(0.25))), long.replace("factor = 0.5 }", "factor = 0.25 }"));
+    assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+}
+
+#[test]
 fn a_file_edited_by_hand_is_not_overwritten() {
     let mut lone = Lone::new(&example());
     let edited = example().replace("7800", "7801");
@@ -241,6 +326,10 @@ fn a_leftover_from_a_crash_does_no_harm() {
     let mut lone = Lone::new(&example());
     fs::write(lone.dir.path().join("config.toml.nuevo"), "x".repeat(100_000)).unwrap();
     assert_eq!(lone.apply(lot(B, multiplier(0.25))), example().replace("factor = 0.5 }", "factor = 0.25 }"));
+    // Si no se puede escribir en él, se dice cuál es: no es config.toml.
+    fs::create_dir(lone.dir.path().join("config.toml.nuevo")).unwrap();
+    let error = lone.file.apply(&pause(None, true)).unwrap_err();
+    assert!(error.contains("config.toml.nuevo") && error.contains("NO está en pausa"), "{error}");
 }
 
 #[test]
@@ -289,6 +378,10 @@ fn no_error_shows_the_key_or_the_lines_of_the_file() {
         ("puerto = 7800\nclave_local = \"clave-secreta\"", "clave_local = \"clave-secreta\"\nclave_local = \"clave-secreta\"", "línea 6"),
         ("puerto = 7800", "puerto = \"clave-secreta\"", "línea 5"),
         ("puerto = 7800", "puerto 7800 # clave-secreta", "línea 5"),
+        ("puerto = 7800", "clave-secreta = 7800", "línea 5"),
+        ("puerto = 7800", "\"clave-secreta expected one of x\" = 7800", "línea 5"),
+        ("\"mismo\"", "\"clave-secreta\"", "desconocido"),
+        ("modo = \"mismo\"", "modo = \"mismo\", clave-secreta = 1", "sobra"),
         ("divisa = \"USD\"", "", "divisa"),
         ("servidor = \"Otro-Demo\"", "", "servidor"),
     ];
@@ -328,6 +421,10 @@ fn a_lot_change_applies_without_restarting_and_survives_one() {
     sleep(Duration::from_millis(200));
     master.open(2, 0.4);
     eventually("solo cambia la primera", || (volume(&a), volume(&b)) == (Some(0.2), Some(0.4)));
+    office.change(symbol("NAS100", 1_234_567.0 / 1_000.0, &[])).unwrap();
+    office.change(symbol("NAS100", 1_000_000.0, &[])).unwrap();
+    let expected = ["NAS100 añadido: diferencia máxima 1.234,567.", "NAS100: diferencia máxima 1.000.000,00."];
+    assert_eq!(notices(&office, "NAS100"), expected);
     // Repetirlo no hace nada.
     office.change(lot(A, multiplier(0.5))).unwrap();
     assert_eq!(notices(&office, "lote").len(), 1);
@@ -466,6 +563,26 @@ fn if_the_file_cannot_be_written_nothing_changes() {
     office.change(pause(A, false)).unwrap(); // ya estaba así: no hay nada que guardar
     read_only(false);
     assert!(failures.iter().all(|e| e.contains("sigue en pausa") && !e.contains("NO está")), "{failures:?}");
+}
+
+#[test]
+fn the_port_is_not_free_until_the_change_in_flight_is_saved() {
+    let mut office = Office::open();
+    let held = hold(office.config());
+    thread::scope(|scope| {
+        let office = &office;
+        scope.spawn(move || office.change(lot(A, multiplier(0.5))));
+        sleep(Duration::from_millis(50));
+        office.coordinator.as_ref().unwrap().command("salir");
+        scope.spawn(move || {
+            sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        // Quien arranque ahora ya lee lo guardado.
+        eventually("se libera", || TcpListener::bind(("127.0.0.1", office.port)).is_ok());
+        assert!(fs::read_to_string(office.config()).unwrap().contains("factor = 0.5"));
+    });
+    office.coordinator.take().unwrap().wait().unwrap();
 }
 
 #[test]
