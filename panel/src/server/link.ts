@@ -22,6 +22,8 @@ const CANDLES_KEPT = 120;
 
 const SILENT = "El coordinador no responde";
 const CUT = "Se ha cortado la conexión con el coordinador y no se ha podido confirmar. Mira la cuenta antes de repetir.";
+/** El protocolo no marca lo que no se sabe: solo se distingue por cómo empieza el texto. Aquí, y en ningún otro sitio. */
+const UNCONFIRMED = "No se ha podido confirmar";
 const NO_ROOM = `Ya hay ${MAX_SYMBOLS} símbolos con la gráfica abierta. Cierra otra pestaña`;
 
 type Listener = { send: (m: LiveMessage) => void; symbol?: string };
@@ -231,9 +233,11 @@ export class Link {
         if (ok && ["move", "close"].includes(pending.action)) this.#unfinished.add(id);
         return pending.resolve({ id, ok, error, data });
       }
-      case "outcome":
+      case "outcome": {
         this.#unfinished.delete(message.id);
-        return this.#tell(message);
+        const unknown = !message.ok && (message.error === null || message.error.startsWith(UNCONFIRMED));
+        return this.#tell(unknown ? { ...message, unknown } : message);
+      }
     }
   }
 
@@ -264,7 +268,7 @@ export class Link {
     // Su respuesta ya no llegará: el coordinador solo la da por la conexión que lo pidió.
     const unfinished = [...this.#unfinished];
     this.#unfinished.clear();
-    unfinished.forEach((id) => this.#tell({ type: "outcome", id, ok: false, error: CUT }));
+    unfinished.forEach((id) => this.#tell({ type: "outcome", id, ok: false, error: CUT, unknown: true }));
   }
 
   #become(connection: Connection): void {

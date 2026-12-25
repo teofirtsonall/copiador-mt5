@@ -140,6 +140,9 @@ export type Action =
   | ({ action: "lot"; account: string } & Lot)
   | { action: "symbol"; name: string; max_deviation: number; aliases: Record<string, string> };
 
+/** Cómo acabó algo. `unknown`: no se sabe; puede haberse hecho. */
+export type Answer = { ok: boolean; error: string | null; unknown?: boolean };
+
 /** Si se acepta una petición. */
 export type Reply = { id: string; ok: boolean; error: string | null; data: unknown };
 
@@ -158,4 +161,4 @@ export type LiveMessage =
   /** No hay sitio para la gráfica de esta pestaña. Si se libera, llegan sus velas. */
   | { type: "no_chart"; symbol: string; reason: string }
   /** Lo que respondió la maestra a una petición aceptada. */
-  | { type: "outcome"; id: string; ok: boolean; error: string | null };
+  | ({ type: "outcome"; id: string } & Answer);

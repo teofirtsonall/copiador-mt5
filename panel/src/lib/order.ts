@@ -1,4 +1,4 @@
-import type { Action, Copy, PanelState, Position } from "@/lib/types";
+import type { Action, Answer, Copy, PanelState, Position } from "@/lib/types";
 
 import { listed } from "./format";
 import { copyPosition } from "./operar";
@@ -6,9 +6,8 @@ import { copyPosition } from "./operar";
 /** Seguir lo que se ha pedido hasta que lo enseñan las cuentas. Lo que se conteste no basta para darlo por hecho. */
 
 export type Asked = Extract<Action, { action: "move" | "close" | "close_copy" }>;
-export type Answer = { ok: boolean; error: string | null };
-/** `unknown`: puede haberse hecho. Su `id`, si lo trae, sirve para reconocer lo que llegue después. */
-export type Reply = Answer & { id: string | null; unknown?: boolean };
+/** Su `id`, si lo trae, sirve para reconocer lo que llegue después. */
+export type Reply = Answer & { id: string | null };
 
 export type Order = {
   asked: Asked;
@@ -30,6 +29,8 @@ export type Order = {
   over: boolean;
   bad: boolean;
   text: string;
+  /** La foto que había al rechazarlo porque había otro en marcha. */
+  waitedAt?: number;
 };
 
 /** El coordinador contesta en 5 s, y otros 5 s después dice lo que respondió la maestra. */
@@ -39,8 +40,8 @@ const SEEN_MS = 5000;
 /** Lo que se espera a las copias antes de dejar mover otra vez la misma. Se siguen contando. */
 const COPIES_MS = 10_000;
 
-/** Como empieza el coordinador cuando no sabe si se hizo. */
-const UNCONFIRMED = "No se ha podido confirmar";
+/** Lo que contesta el coordinador mientras hay otro cambio en marcha. */
+const WAIT = "Espera a que termine el cambio anterior.";
 const SILENT = "No se ha podido confirmar. Mira la cuenta antes de repetir.";
 const NOT_SEEN = "La maestra contestó que sí, pero su cuenta aún no lo muestra. Míralo antes de repetir.";
 
@@ -100,7 +101,7 @@ export function place(state: PanelState, asked: Asked, now: number): Order {
 /** Un texto del coordinador puede venir sin punto. */
 const sentence = (text: string | null) => (!text ? SILENT : /[.…]$/.test(text) ? text : `${text}.`);
 const failed = (order: Order, error: string | null, over: boolean): Order =>
-  ({ ...order, busy: false, over, bad: !error?.startsWith("Espera a"), text: sentence(error) });
+  ({ ...order, busy: false, over, bad: error !== WAIT, text: sentence(error) });
 
 /** Lo que contestó el coordinador al pedirlo. */
 export function answered(order: Order, { id, ok, error, unknown = false }: Reply, now: number): Order {
@@ -121,10 +122,16 @@ function counting({ asked, copies, name }: Order, state: PanelState, end = "…"
 
 /** Al llegar algo o pasar el tiempo. Es la misma si no cambia nada. */
 export function follow(order: Order, state: PanelState, outcomes: Record<string, Answer>, now: number): Order {
-  if (order.over) return order;
+  if (order.over) return order.text === WAIT ? waited(order, state) : order;
   const next = order.asked.action === "close_copy" ? followCopy(order, state) : followMaster(order, state, outcomes, now);
   const late = expire(next, now);
   return (Object.keys(late) as (keyof Order)[]).every((key) => late[key] === order[key]) ? order : late;
+}
+
+/** «Espera a…» deja de ser verdad cuando ya no hay nada en marcha, y eso solo lo dice una foto posterior. */
+function waited(order: Order, state: PanelState): Order {
+  if (order.waitedAt === undefined) return { ...order, waitedAt: state.at };
+  return state.at > order.waitedAt && !state.master_order ? { ...order, text: "" } : order;
 }
 
 function followMaster(before: Order, state: PanelState, outcomes: Record<string, Answer>, now: number): Order {
@@ -139,7 +146,7 @@ function followMaster(before: Order, state: PanelState, outcomes: Record<string,
   if (order.seen) return master?.up ? { ...order, busy: false, over: true, bad: false, text: "" } : order;
   const outcome = order.id !== null && !order.done ? outcomes[order.id] : undefined;
   // Si es que no se sabe, aún puede verse en la cuenta. Lo rechazado se acabó.
-  if (outcome && !outcome.ok) return failed(order, outcome.error, outcome.error !== null && !outcome.error.startsWith(UNCONFIRMED));
+  if (outcome && !outcome.ok) return failed(order, outcome.error, !outcome.unknown);
   if (master?.up && !own) return { ...order, busy: false, over: true, bad: true, text: `${order.name}: se cerró antes de moverla.` };
   if (outcome) return { ...order, done: true, bad: false, since: Math.max(order.since, now), text: counting(order, state) };
   return order;

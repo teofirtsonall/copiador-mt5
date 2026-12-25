@@ -336,13 +336,23 @@ describe("peticiones", () => {
     await ask({ action: "close", position: "1" });
     await fake.stop();
     const error = "Se ha cortado la conexión con el coordinador y no se ha podido confirmar. Mira la cuenta antes de repetir.";
-    await until(() => expect(outcomes().slice(1)).toEqual([{ type: "outcome", id: "a2", ok: false, error }]));
+    await until(() => expect(outcomes().slice(1)).toEqual([{ type: "outcome", id: "a2", ok: false, error, unknown: true }]));
     await fake.listen();
     await until(() => expect(link.connected()).toBe(true));
     await fake.stop();
     await until(() => expect(link.connected()).toBe(false));
     expect(outcomes()).toHaveLength(2);
     expect(fake.panels[1].received).toHaveLength(1); // y no se repite sola
+  });
+
+  test("si el coordinador no sabe cómo acabó, la pestaña lo recibe marcado; un rechazo, no", async () => {
+    const link = await ready();
+    const { got } = tab(link);
+    const send = (id: string, ok: boolean, error: string | null) => fake.panel().send({ type: "outcome", id, ok, error });
+    send("1", false, "No se ha podido confirmar. Mira el SL que muestra la cuenta antes de repetir.");
+    send("2", false, "El bróker lo rechazó.");
+    send("3", true, null);
+    await until(() => expect(got.filter((m) => m.type === "outcome").map((m) => [m.id, m.unknown])).toEqual([["1", true], ["2", undefined], ["3", undefined]]));
   });
 
   test("una petición sin respuesta en 5 s falla y no se repite", async () => {

@@ -1,9 +1,9 @@
 import { expect, test } from "vitest";
 
-import type { PanelState } from "@/lib/types";
+import type { Answer, PanelState } from "@/lib/types";
 
 import { BUY, copyState, scene, SELL } from "../../test/scenes";
-import { admits, answered, type Answer, closeText, follow, moveText, type Order, pending, place, progress } from "./order";
+import { admits, answered, closeText, follow, moveText, type Order, pending, place, progress } from "./order";
 
 const move = { action: "move", position: BUY.id, sl: 3640 } as const;
 const close = { action: "close", position: BUY.id } as const;
@@ -84,9 +84,28 @@ test("lo que se rechaza se explica y libera el botón", () => {
   // Se sabe que no se hizo: no hay nada más que esperar.
   expect(order).toMatchObject({ busy: false, over: true, bad: true, text: rejected });
   // Si no se sabe, aún puede verse.
-  const unknown = after(accepted(move), moved(0), { a: { ok: false, error: "No se ha podido confirmar. Mira el SL que muestra la cuenta antes de repetir." } });
+  // Lo dice la marca, no cómo empiece el texto: el de un corte es otro.
+  const unknown = after(accepted(move), moved(0), { a: { ok: false, error: "Se ha cortado la conexión.", unknown: true } });
   expect(unknown).toMatchObject({ busy: false, over: false, bad: true });
   expect(after(unknown, moved(1)).text).toBe("Aplicado en 1 de 3 cuentas…");
+  expect(after(accepted(move), moved(0), { a: { ok: false, error: "No se ha podido confirmar." } }).over).toBe(true);
+});
+
+test("«Espera a que termine…» se quita cuando ya se admite otra y llega una foto más nueva", () => {
+  const at = (seconds: number, busy: boolean) => moved(0, (s) => {
+    s.at += seconds * 1000;
+    if (busy) s.master_order = { action: "change", position: BUY.id, sl: 3640 };
+  });
+  let order = after(answered(sent(move), { id: "a", ok: false, error: BUSY }, 10), at(0, true));
+  expect(order.text).toBe(BUSY);
+  order = after(order, at(0, false)); // el mismo momento: aún no se sabe nada nuevo
+  expect(order.text).toBe(BUSY);
+  order = after(order, at(2, true));
+  expect(order.text).toBe(BUSY);
+  expect(after(order, at(4, false)).text).toBe("");
+  // Un rechazo de verdad se queda.
+  const no = after(answered(sent(move), { id: "a", ok: false, error: "No." }, 10), at(0, false));
+  expect(after(no, at(4, false)).text).toBe("No.");
 });
 
 test("el outcome puede llegar antes que la respuesta, sin ella o tras un 504 con el mismo id", () => {

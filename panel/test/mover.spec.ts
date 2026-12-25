@@ -331,8 +331,8 @@ test("doble clic en Mover envía una sola petición", async ({ page, office: { o
   orders.refusal = BUSY;
   await go(page).click();
   await expect(message(page)).toHaveText(`${BUSY} Descartar`);
-  await go(page).click();
   await expect(message(page)).not.toHaveClass(/bad/);
+  await go(page).click();
   await expect(field(page, "Stop Loss")).toHaveValue("3.640,00");
   await pause(page);
   expect(orders.asked).toHaveLength(2);
@@ -429,12 +429,25 @@ test("sin coordinador: todo bloqueado", async ({ page, office }) => {
 test("si se corta a medias, dice que no se sabe y libera el botón", async ({ page, office: { orders, fake } }) => {
   await open(page);
   await field(page, "Stop Loss").fill("3640");
-  await go(page).click();
-  await expect(message(page)).toHaveText("Aplicado en 0 de 3 cuentas…");
+  await Promise.all([page.waitForResponse(/api.action/), go(page).click()]); // aceptado: el corte llega después
   await fake.stop();
   fake.state = { ...fake.state, master_order: null };
   await fake.listen();
   await expect(message(page)).toContainText("Se ha cortado la conexión con el coordinador y no se ha podido confirmar. Mira la cuenta antes de repetir.");
+  await expect(go(page)).toBeEnabled();
+  // Sí se hizo: al verse en la cuenta, se cuenta.
+  orders.master();
+  await expect(message(page)).toHaveText("Aplicado en 1 de 3 cuentas…");
+  expect(orders.asked).toHaveLength(1);
+});
+
+test("«Espera a que termine…» desaparece solo cuando ya se puede", async ({ page, office: { orders } }) => {
+  await open(page);
+  orders.refusal = BUSY;
+  await field(page, "Stop Loss").fill("3640");
+  await go(page).click();
+  await expect(message(page)).toHaveText(`${BUSY} Descartar`);
+  await expect(message(page)).toHaveText("Sin aplicar todavía. Descartar", { timeout: 6000 });
   await expect(go(page)).toBeEnabled();
   expect(orders.asked).toHaveLength(1);
 });

@@ -1,4 +1,4 @@
-import type { Candle, Connection, LiveMessage, PanelState } from "@/lib/types";
+import type { Answer, Candle, Connection, LiveMessage, PanelState } from "@/lib/types";
 
 const CANDLES_KEPT = 120;
 const OUTCOMES_KEPT = 20;
@@ -14,7 +14,7 @@ export type Live = {
   /** Cuenta y posición de lo que estaba abierto y ya no está -> cuándo se vio: su resultado puede tardar. */
   gone: Record<string, number>;
   /** Cómo acabaron las últimas peticiones a la maestra, de cualquier pestaña. Puede llegar antes que su respuesta. */
-  outcomes: Record<string, { ok: boolean; error: string | null }>;
+  outcomes: Record<string, Answer>;
   /** Se cortó el flujo y desde entonces no ha llegado nada. */
   cut: boolean;
 };
@@ -56,8 +56,8 @@ export function receive(before: Live, message: LiveMessage | typeof LOST | Clock
     case "no_chart":
       return { ...live, chart: { symbol: message.symbol, candles: [], problem: message.reason, old: false } };
     case "outcome": {
-      const { id, ok, error } = message;
-      return { ...live, outcomes: Object.fromEntries([...Object.entries(live.outcomes), [id, { ok, error }]].slice(-OUTCOMES_KEPT)) };
+      const { id, ok, error, unknown } = message;
+      return { ...live, outcomes: Object.fromEntries([...Object.entries(live.outcomes), [id, { ok, error, unknown }]].slice(-OUTCOMES_KEPT)) };
     }
     case "lost":
       // El panel corta tras decir un fallo de configuración, y lo repite en cada intento: ese motivo vale
