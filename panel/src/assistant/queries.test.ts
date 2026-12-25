@@ -197,6 +197,37 @@ describe("un resultado que está por llegar se distingue del que falta", () => {
   });
 });
 
+test("la maestra abierta desde hace días y sus copias cerradas otro día: no falta ningún resultado", async () => {
+  const state = scene();
+  state.at = at(22, 11);
+  state.accounts[0].positions = [{ ...state.accounts[0].positions[0], opened_at: at(20) }];
+  state.copies = state.copies.slice(0, 2);
+  fake.state = state;
+  // Lo que contesta el registro el 24: nada, porque las copias cerraron antes y tienen su resultado.
+  history = [];
+  await ok(current());
+  const shut = { accounts: state.accounts.map((a, i) => (i ? { ...a, positions: [] } : a)), copies: state.copies.map((c) => ({ ...c, status: "not_copied" as const, reason: "ClosedInSlave" })) };
+  fake.push(shut);
+  const today = { desde: "2026-12-24", hasta: "2026-12-24" };
+  await vi.waitFor(async () => expect((await ok(current())).cuentas[1].posiciones).toBe(0));
+  fake.push({ at: at(24, 11) });
+  await vi.waitFor(async () => expect((await ok(current())).hora).toBe("2026-12-24 11:00"));
+  const got = await ok(results(today));
+  expect(got.total).toEqual({ resultado: 0 });
+  expect(got).not.toHaveProperty("avisos");
+  expect((await ok(operations(today))).operaciones[0].cuentas.map((s) => s.estado)).toEqual(["abierta", "cerrada antes del periodo", "cerrada antes del periodo"]);
+});
+
+test("una copia recién abierta que aún no se ve en su cuenta no espera ningún resultado", async () => {
+  const state = scene();
+  state.accounts[1].positions = [];
+  history = [{ ...OPEN[1], opened_at: state.at - 1000 }];
+  fake.state = state;
+  const got = await ok(operations({ desde: "2026-12-24", hasta: "2026-12-24" }));
+  expect(got.operaciones.find((o) => o.sentido === "compra")!.cuentas[1].estado).toBe("abierta");
+  expect(got).not.toHaveProperty("avisos");
+});
+
 test("una cuenta que no existe devuelve los nombres que valen, sin repetir lo escrito", async () => {
   for (const cuenta of ["Seguidora 9", "2001"]) {
     const { error } = (await operations({ ...WEEK, cuenta })) as { error: string };

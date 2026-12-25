@@ -1,7 +1,7 @@
 import type { Account, Copy, Operation, OperationSide, PanelState } from "@/lib/types";
 
 import { listed } from "./format";
-import { openIn } from "./live";
+import { openIn, recent } from "./live";
 import { copyPosition, foreign } from "./operar";
 
 /**
@@ -165,23 +165,20 @@ export function wider(period: Period, now: Date, known: { operations: OperationV
 
 const NOTHING = { volume: null, price: null, close_price: null, closed_at: null, profit: null, closed_by: null, delay_ms: null, reason: null };
 
-/** Lo que cuesta a MT5 dar un resultado y al panel dejar de preguntar por él. */
-const SETTLE_MS = 65_000;
-
-/** Falta su resultado, pero acaba de cerrar y puede estar al llegar. Sin conexión, el tiempo no pasa. */
+/** Falta su resultado, pero acaba de cerrar y puede estar al llegar. */
 export function awaited(op: OperationView, side: SideView, state: PanelState, gone: Record<string, number>): boolean {
   if (side.status !== "no_data" && side.status !== "open") return false;
   const key = `${side.account} ${side.position}`;
-  return !openIn(state).has(key) && Math.max(op.opened_at, gone[key] ?? 0, ...op.sides.map((s) => s.closed_at ?? 0)) > state.at - SETTLE_MS;
+  return !openIn(state).has(key) && recent(Math.max(op.opened_at, gone[key] ?? 0, ...op.sides.map((s) => s.closed_at ?? 0)), state);
 }
 
 export const unsettled = (ops: OperationView[], state: PanelState, gone: Record<string, number>): boolean =>
   ops.some((op) => op.sides.some((side) => awaited(op, side, state, gone)));
 
-/** Acaba de cerrarse algo que el registro aún no da de ninguna forma: lo que se abrió otro día no sale hasta tener su resultado. */
+/** Acaba de cerrarse algo que el registro aún da por abierto o no da: lo que se abrió otro día no sale hasta tener su resultado. */
 export function unseen(ops: OperationView[], state: PanelState, gone: Record<string, number>): boolean {
-  const known = new Set(ops.flatMap((op) => op.sides.map((s) => `${s.account} ${s.position}`)));
-  return Object.entries(gone).some(([key, at]) => at > state.at - SETTLE_MS && !known.has(key));
+  const known = new Set(ops.flatMap((op) => op.sides.filter((s) => s.status !== "open").map((s) => `${s.account} ${s.position}`)));
+  return Object.entries(gone).some(([key, at]) => recent(at, state) && !known.has(key));
 }
 
 /** Corrige y completa el historial, pedido desde `from`, con lo que cada cuenta tiene abierto ahora. */
@@ -210,7 +207,8 @@ export function withState(ops: Operation[], state: PanelState, from: number, gon
       for (const copy of account.role === "master" ? state.copies.filter((c) => c.master === id) : []) {
         const position = copyPosition(state, copy);
         // Lo que cierra en esos días viene en el historial, salvo que acabe de cerrar.
-        const closed = opened_at !== null && opened_at < from && !(`${copy.account} ${copy.position}` in gone) ? "earlier" : "no_data";
+        const settling = recent(gone[`${copy.account} ${copy.position}`] ?? 0, state);
+        const closed = opened_at !== null && opened_at < from && !settling ? "earlier" : "no_data";
         const status = copy.status === "unconfirmed" ? "unconfirmed" : position || copy.status !== "not_copied" ? "open" : copy.position === null ? "not_copied" : closed;
         sides.push({
           ...NOTHING, account: copy.account, position: copy.position, status, volume: position?.volume ?? null, price: position?.price ?? null, reason: copy.reason,

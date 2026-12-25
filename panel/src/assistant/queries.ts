@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { hour, listed } from "@/lib/format";
 import {
-  awaited, byDay, counts, type Day, dayOf, endOf, known, lacking, lookBack, operationsIn, type OperationView, reasonText, type Row, type SideView, startOf, sum, unseen, unsettled, within, withState,
+  awaited, byDay, counts, type Day, dayOf, endOf, known, lacking, lookBack, operationsIn, type OperationView, reasonText, type Row, type SideView, startOf, sum, unseen, within, withState,
 } from "@/lib/history";
 import { copyPosition, foreign, lotText, statusText, total } from "@/lib/operar";
 import type { Account, Copy, PanelState, Position } from "@/lib/types";
@@ -78,6 +78,9 @@ function limits({ desde, hasta }: Span): { from: number; to: number } {
   return { from, to };
 }
 
+/** Su resultado está por llegar. Una copia recién abierta que aún no se ve en su cuenta no espera ninguno. */
+const pending = (op: OperationView, side: SideView, state: PanelState, gone: Record<string, number>): boolean => side.status === "no_data" && awaited(op, side, state, gone);
+
 /** Lo mismo que enseña Historial en esos días. */
 async function read(span: Span): Promise<{ state: PanelState; gone: Record<string, number>; days: (keep?: (op: OperationView) => boolean) => Day[]; notes: string[] }> {
   const { from, to } = limits(span);
@@ -87,7 +90,7 @@ async function read(span: Span): Promise<{ state: PanelState; gone: Record<strin
   const now = new Date(state.at);
   const views = withState(operations, state, from, gone);
   const recovered = lookBack(RECOVERED_DAYS, now).from;
-  const waiting = unsettled(views, state, gone) || (to > state.at && unseen(views, state, gone));
+  const waiting = views.some((op) => op.sides.some((s) => pending(op, s, state, gone))) || (to > state.at && unseen(views, state, gone));
   const notes = [
     waiting ? "Acaba de cerrarse alguna operación y su resultado aún no ha llegado: no está en las sumas. Se sabrá en un minuto." : "",
     lacking(state.accounts), from < recovered ? `De antes del ${dayOf(recovered)} puede faltar lo que el copiador no vio.` : "",
@@ -214,7 +217,7 @@ export const operations = ({ cuenta, copiadas, desde, hasta }: Span & Filter) =>
     operaciones: all.slice(0, MAX_OPERATIONS).map((op) => ({
       abierta: stamp(op.opened_at), simbolo: op.symbol, sentido: SIDES[op.side],
       origen: op.kind === "master" ? "la maestra" : `abierta a mano en ${name(op.account)}`,
-      cuentas: op.sides.filter(own).map((s) => sideLine(s, rows.get(op)!, name(s.account), awaited(op, s, state, gone))),
+      cuentas: op.sides.filter(own).map((s) => sideLine(s, rows.get(op)!, name(s.account), pending(op, s, state, gone))),
     })),
   };
 });

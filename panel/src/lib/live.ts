@@ -11,7 +11,7 @@ export type Live = {
   now: number;
   /** `problem`: por qué no hay velas de ese símbolo. `old`: son de antes de un corte, y puede faltar un trozo. */
   chart: { symbol: string; candles: Candle[]; problem: string | null; old: boolean } | null;
-  /** Cuenta y posición de lo que estaba abierto y ya no está -> cuándo se vio: su resultado puede tardar. */
+  /** Cuenta y posición de lo que se acaba de cerrar -> cuándo se vio: su resultado puede tardar. */
   gone: Record<string, number>;
   /** Cómo acabaron las últimas peticiones a la maestra, de cualquier pestaña. Puede llegar antes que su respuesta. */
   outcomes: Record<string, Answer>;
@@ -29,10 +29,16 @@ type Clock = { type: "clock"; now: number };
 /** Lo que hay abierto, como «cuenta posición». */
 export const openIn = (state: PanelState): Set<string> => new Set(state.accounts.flatMap((a) => a.positions.map((p) => `${a.account} ${p.id}`)));
 
+/** Lo que cuesta a MT5 dar un resultado y al panel dejar de preguntar por él. */
+const SETTLE_MS = 65_000;
+
+/** Lo que pasó en ese momento es de hace nada. Sin conexión, el tiempo no pasa. */
+export const recent = (at: number, state: PanelState): boolean => at > state.at - SETTLE_MS;
+
 function goneIn({ state: before, gone }: Live, state: PanelState): Live["gone"] {
   const open = openIn(state);
   const closed = before ? [...openIn(before)].map((key) => [key, state.at] as const) : [];
-  return Object.fromEntries([...Object.entries(gone), ...closed].filter(([key]) => !open.has(key)));
+  return Object.fromEntries([...Object.entries(gone), ...closed].filter(([key, at]) => !open.has(key) && recent(at, state)));
 }
 
 const GONE = "El panel no responde";

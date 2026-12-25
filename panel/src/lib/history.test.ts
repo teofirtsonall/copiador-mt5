@@ -207,7 +207,8 @@ test("una copia que ya no está: cerró antes de lo pedido, acaba de cerrar o no
   expect(copy()).toBe("no_data"); // se abrió hoy: vendría en el historial
   state.accounts[0].positions[0].opened_at = at(19);
   expect(copy()).toBe("earlier");
-  expect(copy({ [`${S1} ${id}`]: state.at })).toBe("no_data");
+  // Recién cerrada se espera su resultado; pasado el plazo, si no vino en el historial es que cerró antes.
+  expect([0, 64_000, 66_000, 2 * 86_400_000].map((ago) => copy({ [`${S1} ${id}`]: state.at - ago }))).toEqual(["no_data", "no_data", "earlier", "earlier"]);
   // Sin confirmar, aunque el historial la dé por abierta y se conozca su posición.
   Object.assign(state.copies[0], { status: "unconfirmed" });
   expect(copy()).toBe("unconfirmed");

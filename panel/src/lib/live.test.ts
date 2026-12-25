@@ -97,6 +97,17 @@ test("lo que deja de estar abierto se recuerda, también si cerró durante un co
   expect(receive(live, { type: "state", ...open }).gone).toEqual({}); // MT5 aún sincronizaba
 });
 
+test("lo que cerró hace más de un minuto se olvida", () => {
+  const [open, shut] = [scene(), scene()];
+  shut.accounts[1].positions = [];
+  const live = all({ type: "state", ...open }, { type: "state", ...shut });
+  const after = (ms: number) => receive(live, { type: "state", ...shut, at: shut.at + ms });
+  expect(after(64_000).gone).toEqual({ "2001 700000001": shut.at });
+  expect(after(66_000).gone).toEqual({});
+  // Tampoco lo nuevo arrastra lo viejo.
+  expect(Object.keys(receive(live, { type: "state", ...shut, at: shut.at + 66_000, accounts: shut.accounts.map((a) => ({ ...a, positions: [] })) }).gone)).not.toContain("2001 700000001");
+});
+
 test("se guarda cómo acabó cada petición, solo de las últimas", () => {
   const outcome = (i: number, error: string | null = null): LiveMessage => ({ type: "outcome", id: `p${i}`, ok: error === null, error });
   const { outcomes } = all(state(), ...Array.from({ length: 21 }, (_, i) => outcome(i)), outcome(21, "No."));
