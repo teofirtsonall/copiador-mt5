@@ -10,13 +10,14 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use copier_core::Config;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::Result;
 use crate::config::Settings;
-use crate::engine::{Engine, Message, SAVE_LIMIT};
-use crate::file::{Change, SettingsFile};
+use crate::engine::{Engine, Job, Message, SAVE_LIMIT};
+use crate::file::{self, Change, SettingsFile};
 use crate::history::{Archive, Queries};
 use crate::panel::{self, FromPanel, PanelAction, PanelHello, PanelLink, Request, reply};
 use crate::protocol::{FromTerminal, ToTerminal, line};
@@ -72,7 +73,7 @@ impl Coordinator {
         // En su propio hilo: una consola bloqueada no puede detener las copias.
         let (lines, printer) = channel();
         let visitors = Visitors { key: settings.key.clone(), archive: Arc::new(Archive::new(db.into(), &settings)) };
-        let (save, changes) = channel();
+        let (save, jobs) = channel();
         let engine = Engine::new(settings, db, clock, lines, save)?;
         let printer = thread::spawn(move || printer.into_iter().for_each(print));
         let address = listener.local_addr()?;
@@ -84,7 +85,8 @@ impl Coordinator {
         let (writing, written) = channel();
         thread::spawn(move || {
             let _writing = writing; // se suelta al terminar
-            write(changes, &saved, |change| file.apply(change));
+            let path = file.path().to_path_buf();
+            write(jobs, &saved, |change| file.apply(change), || file::look(&path));
         });
         let engine = thread::spawn(move || run(engine, rx, &written, &stopped, address));
         Ok(Coordinator { console: Console(tx), engine, printer })
@@ -118,15 +120,25 @@ impl Coordinator {
     }
 }
 
-/// Guarda los cambios de ajustes, de uno en uno. Un fallo interno no deja al motor esperando.
+/// Guarda los cambios de ajustes, de uno en uno, y mira el archivo. Un fallo interno no deja al motor esperando.
 fn write(
-    changes: Receiver<Change>,
+    jobs: Receiver<Job>,
     saved: &Sender<Message>,
     mut apply: impl FnMut(&Change) -> std::result::Result<Settings, String>,
+    look: impl Fn() -> std::result::Result<Config, String>,
 ) {
-    for change in changes {
-        let result = catch_unwind(AssertUnwindSafe(|| apply(&change))).ok();
-        if saved.send(Message::Saved(result)).is_err() {
+    let look = || catch_unwind(AssertUnwindSafe(&look)).unwrap_or_else(|_| Err("Fallo interno al leer config.toml.".into()));
+    for job in jobs {
+        let message = match job {
+            Job::Save(change) => {
+                let result = catch_unwind(AssertUnwindSafe(|| apply(&change))).ok();
+                // Si no se guardó, importa lo que haya: el usuario puede haberlo escrito a mano.
+                let found = if matches!(result, Some(Ok(_))) { None } else { look().ok() };
+                Message::Saved(result, found)
+            }
+            Job::Look(account) => Message::Found(account, look()),
+        };
+        if saved.send(message).is_err() {
             return;
         }
     }
@@ -306,16 +318,17 @@ mod tests {
 
     #[test]
     fn a_failure_while_saving_is_answered_and_the_next_change_is_saved() {
-        let (tx, changes) = channel();
+        let (tx, jobs) = channel();
         let (saved, results) = channel();
-        [true, false].into_iter().for_each(|paused| tx.send(Change::Pause { account: None, paused }).unwrap());
+        [true, false].into_iter().for_each(|paused| tx.send(Job::Save(Change::Pause { account: None, paused })).unwrap());
         drop(tx);
-        write(changes, &saved, |change| match change {
+        let apply = |change: &Change| match change {
             Change::Pause { paused: true, .. } => panic!("fallo de la prueba"),
             _ => Err("el segundo".into()),
-        });
+        };
+        write(jobs, &saved, apply, || Err("no se lee".into()));
         let next = || match results.try_recv() {
-            Ok(Message::Saved(result)) => result.map(|r| r.unwrap_err()),
+            Ok(Message::Saved(result, None)) => result.map(|r| r.unwrap_err()),
             _ => panic!("falta una respuesta"),
         };
         assert_eq!((next(), next()), (None, Some("el segundo".to_string())));

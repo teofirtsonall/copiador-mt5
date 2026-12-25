@@ -140,10 +140,37 @@ pub fn pause_saved(account: Option<&str>) -> String {
     format!("La pausa {} ya está guardada en config.toml.", account.map_or("general".into(), |name| format!("de {name}")))
 }
 
-/// Se guardó cuando el usuario ya la había quitado, y ahora no se puede borrar.
-pub fn pause_left_in_file(account: Option<&str>, reason: &str) -> String {
+/// El archivo ya la tenía, y no se ha podido volver a mirar.
+pub fn pause_unchecked(account: Option<&str>, reason: &str) -> String {
     let who = account.unwrap_or("El copiado");
-    format!("{who} no está en pausa, pero config.toml dice que está en pausa: al reiniciar el coordinador lo estará. Motivo: {reason}")
+    format!("{who} está en pausa. Ya estaba guardada en config.toml, pero no se ha podido comprobar que siga ahí. Motivo: {reason}")
+}
+
+/// Quien no tiene puesta su pausa. Una seguidora puede estar parada por la general.
+fn unpaused(account: Option<&str>) -> String {
+    account.map_or("El copiado no está en pausa".into(), |name| format!("{name} no tiene puesta su pausa"))
+}
+
+/// La escribió el usuario, o se guardó cuando ya la había quitado y no se puede borrar.
+pub fn pause_left_in_file(account: Option<&str>, reason: &str) -> String {
+    format!(
+        "{}, pero config.toml dice que está en pausa: al reiniciar el coordinador lo estará. Para evitarlo, antes de \
+         reiniciar quita pausada = true. Motivo: {reason}",
+        unpaused(account)
+    )
+}
+
+pub fn resume_unchecked(account: Option<&str>, reason: &str) -> String {
+    format!("{}, pero no se ha podido comprobar si config.toml dice que lo está. {reason}", unpaused(account))
+}
+
+/// Se cierra el coordinador sin saber cómo acaba de guardarse una pausa que el usuario ya quitó.
+pub fn pause_may_stay(account: Option<&str>) -> String {
+    format!(
+        "{}, pero se estaba guardando: puede que config.toml diga que está en pausa, y entonces al reiniciar el \
+         coordinador lo estará.",
+        unpaused(account)
+    )
 }
 
 /// Con puntos en los miles, coma y al menos dos decimales.

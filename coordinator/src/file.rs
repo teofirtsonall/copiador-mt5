@@ -86,6 +86,10 @@ impl SettingsFile {
         Ok((SettingsFile { path: path.into(), text, settings: settings.clone() }, settings))
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Guarda el cambio y devuelve la configuración que hay que aplicar. Si falla, no ha cambiado nada.
     /// Escribe en el disco y puede insistir un segundo: no se llama desde el hilo del motor.
     pub fn apply(&mut self, change: &Change) -> std::result::Result<Settings, String> {
@@ -135,6 +139,15 @@ impl SettingsFile {
             Err(e) => Err(e),
         }
     }
+}
+
+/// Lo que dice el archivo ahora, o por qué no se sabe. Como `apply`, puede insistir un segundo.
+pub fn look(path: &Path) -> std::result::Result<Config, String> {
+    let mut text = String::new();
+    let read = insist(|| fs::read_to_string(path).map(|read| (text = read, true).1));
+    read.map_err(|e| format!("config.toml no se puede leer ({e})."))?;
+    let settings = Settings::parse(&text);
+    settings.map(|s| s.rules).map_err(|e| format!("Tiene un error, y el coordinador no arrancará hasta corregirlo: {e}."))
 }
 
 fn insist(mut attempt: impl FnMut() -> io::Result<bool>) -> io::Result<bool> {

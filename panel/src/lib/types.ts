@@ -90,9 +90,9 @@ export type MasterOrder =
 export type PanelState = {
   at: number;
   paused: boolean;
-  /** Crece al guardarse resultados de cierres: el historial ha cambiado. */
   /** Las pausas puestas no son las que dice config.toml: al reiniciar el coordinador cambiarían. */
   pause_unsaved: boolean;
+  /** Crece al guardarse resultados de cierres: el historial ha cambiado. */
   results: number;
   master_order: MasterOrder | null;
   accounts: Account[];

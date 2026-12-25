@@ -148,7 +148,7 @@ Reglas:
 - Lo que se abra en la maestra durante una pausa no se copia al reanudar. Queda registrado con el motivo «en pausa».
 - La pausa sobrevive a un reinicio **(propuesta)**: volver a copiar sin que el usuario lo pida sería peor sorpresa que seguir parado.
 - **Pausar para la copia aunque no se pueda guardar (decidido por el usuario el 24 de diciembre de 2026).** Vale en el acto, antes de escribir en el disco. Si `config.toml` no se puede guardar, la respuesta y un aviso dicen que está en pausa, que no está guardado y se perderá al reiniciar, el motivo y qué hacer. El panel sabe que no está guardada.
-- Una pausa sin guardar se quita sin necesitar el archivo. Los demás cambios que sí se guarden no la quitan ni la guardan: para guardarla se vuelve a pulsar.
+- Una pausa sin guardar se quita sin necesitar el archivo. Después se mira el archivo: si dice que está en pausa, porque el usuario la escribió a mano, se avisa de que al reiniciar lo estará, y no se toca lo que escribió. Los demás cambios que sí se guarden no la quitan ni la guardan: para guardarla se vuelve a pulsar.
 - Reanudar lo que `config.toml` tiene en pausa exige poder guardarlo: si no, sigue en pausa y se dice.
 - El lotaje nuevo vale para las siguientes operaciones; las abiertas conservan su volumen, y sus cierres parciales siguen calculándose sobre él.
 

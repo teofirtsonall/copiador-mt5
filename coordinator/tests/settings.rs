@@ -672,6 +672,79 @@ fn a_later_change_does_not_touch_an_unsaved_pause() {
     assert!(!state(&office).accounts[2].paused && !fs::read_to_string(office.config()).unwrap().contains("pausada"));
 }
 
+/// Pausa sin guardar, el usuario la escribe a mano como dice el aviso y después reanuda.
+#[test]
+fn resuming_says_so_if_the_file_still_holds_a_pause_written_by_hand() {
+    // Quién se pausa, y en qué líneas la escribe el usuario.
+    for (who, general, slave) in [(None, true, false), (Some(A), false, true), (None, false, true)] {
+        let mut office = Office::open();
+        let [master, a, _b] = office.staffed();
+        let text = fs::read_to_string(office.config()).unwrap();
+        fs::write(office.config(), format!("# nota\n{text}")).unwrap();
+        office.change(pause(who, true)).unwrap_err();
+        let line = |yes| if yes { "pausada = true\n" } else { "" };
+        let first = format!("[[seguidora]]\n{}", line(slave));
+        let by_hand = format!("{}# nota\n{}", line(general), text.replacen("[[seguidora]]\n", &first, 1));
+        assert!(Settings::parse(&by_hand).is_ok());
+        fs::write(office.config(), &by_hand).unwrap();
+        office.change(pause(who, false)).unwrap();
+        eventually("se avisa", || notices(&office, "config.toml dice que está en pausa").len() == 1);
+        let notice = notices(&office, "config.toml dice que está en pausa").remove(0);
+        assert!(notice.starts_with(if general { "El copiado" } else { "Seguidora 1" }) && notice.contains("quita pausada = true"), "{notice}");
+        let shown = state(&office);
+        assert!(shown.pause_unsaved && !shown.paused && !shown.accounts[1].paused);
+        // Se copia, y lo escrito a mano no se toca.
+        sleep(Duration::from_millis(1_000));
+        master.open(1, 0.5);
+        eventually("copia", || a.with(|t| t.positions.len() == 1));
+        assert_eq!(fs::read_to_string(office.config()).unwrap(), by_hand);
+        office.stop();
+        office.restart(print_to).unwrap();
+        assert_eq!((state(&office).paused, state(&office).accounts[1].paused), (general, slave));
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_checked_does_not_undo_a_resume() {
+    for (spoiled, says) in [(None, "no se puede leer"), (Some("pausada = quizá\n"), "no arrancará")] {
+        let office = Office::open();
+        fs::write(office.config(), "# nota\n").unwrap();
+        office.change(pause(A, true)).unwrap_err();
+        match spoiled {
+            Some(text) => fs::write(office.config(), text).unwrap(),
+            None => fs::remove_file(office.config()).unwrap(),
+        }
+        office.change(pause(A, false)).unwrap();
+        eventually("se avisa", || notices(&office, "no se ha podido comprobar").len() == 1);
+        let notice = notices(&office, "no se ha podido comprobar").remove(0);
+        assert!(notice.contains("Seguidora 1") && notice.contains(says) && !notice.contains("quizá"), "{notice}");
+        assert!(!state(&office).accounts[1].paused);
+    }
+}
+
+#[test]
+fn pausing_again_what_the_file_already_holds_is_not_called_unsaved() {
+    let office = Office::open();
+    office.change(pause(None, true)).unwrap();
+    let text = fs::read_to_string(office.config()).unwrap();
+    // Cambiado a mano, pero la pausa sigue ahí.
+    fs::write(office.config(), format!("# nota\n{text}")).unwrap();
+    office.change(pause(None, true)).unwrap();
+    assert_eq!(notices(&office, "ya está guardada").len(), 1);
+    assert!(state(&office).paused && !state(&office).pause_unsaved && notices(&office, "se perderá").is_empty());
+    // Escrita a mano tras un fallo, como dice el aviso: también está.
+    office.change(pause(A, true)).unwrap_err();
+    assert!(state(&office).pause_unsaved);
+    fs::write(office.config(), text.replacen("[[seguidora]]\n", "[[seguidora]]\npausada = true\n", 1)).unwrap();
+    office.change(pause(A, true)).unwrap();
+    assert!(state(&office).accounts[1].paused && !state(&office).pause_unsaved);
+    assert_eq!(notices(&office, "La pausa de Seguidora 1 ya está guardada").len(), 1);
+    // El usuario la quitó del archivo: entonces sí se perderá.
+    fs::write(office.config(), text.replace("pausada = true", "")).unwrap();
+    let error = office.change(pause(None, true)).unwrap_err();
+    assert!(error.contains("se perderá") && state(&office).pause_unsaved, "{error}");
+}
+
 #[test]
 fn a_pause_stops_copying_before_it_is_saved() {
     let office = Office::open();
