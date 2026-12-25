@@ -9,7 +9,8 @@ use copier_core as core;
 use copier_core::{AccountId, Command, Filling, Magic, Order, Outcome, PositionId, Price, Side, Track, UNIT, Volume};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const VERSION: u32 = 2;
+/// La del EA. La del panel va aparte, en `panel`.
+pub const VERSION: u32 = 3;
 /// Año 5138 en milisegundos.
 const MAX_TIME: i64 = 100_000_000_000_000;
 const MAX_AMOUNT: f64 = 10_000_000_000.0;
@@ -260,6 +261,8 @@ pub enum WireFilling {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Manage {
     pub request: u64,
+    /// Pasado este momento del contador de Windows, el EA no la envía.
+    pub expires_at: u64,
     #[serde(flatten)]
     pub action: ManageAction,
 }
@@ -290,7 +293,7 @@ fn time(t: i64) -> bool {
 }
 
 /// Precios y volúmenes.
-fn amount(v: f64) -> bool {
+pub(crate) fn amount(v: f64) -> bool {
     (0.0..=MAX_AMOUNT).contains(&v)
 }
 

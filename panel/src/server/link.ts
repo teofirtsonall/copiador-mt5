@@ -1,5 +1,6 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
 import { connect, type Socket } from "node:net";
 
 import type { Action, Candle, Connection, LiveMessage, PanelState, Reply } from "@/lib/types";
@@ -20,10 +21,11 @@ const MAX_NAME = 31;
 const CANDLES_KEPT = 120;
 
 const SILENT = "El coordinador no responde";
+const CUT = "Se ha cortado la conexión con el coordinador y no se ha podido confirmar. Mira la cuenta antes de repetir.";
 const NO_ROOM = `Ya hay ${MAX_SYMBOLS} símbolos con la gráfica abierta. Cierra otra pestaña`;
 
 type Listener = { send: (m: LiveMessage) => void; symbol?: string };
-type Pending = { resolve: (r: Reply) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
+type Pending = { action: Action["action"]; resolve: (r: Reply) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
 /** Lo que admite el coordinador como símbolo: un solo nombre malo le haría rechazar la lista entera. */
 export function validSymbol(name: string): boolean {
@@ -47,6 +49,9 @@ export class Link {
   #state: PanelState | null = null;
   readonly #listeners = new Set<Listener>();
   readonly #pending = new Map<string, Pending>();
+  /** Lo que la maestra aceptó y aún no se sabe cómo acabó. */
+  readonly #unfinished = new Set<string>();
+  readonly #ids: string;
   #lastId = 0;
   /** Símbolos pedidos con la acción `chart`, además de los de las pestañas. */
   #extra: string[] = [];
@@ -55,7 +60,9 @@ export class Link {
   /** El coordinador manda todas las velas una sola vez: aquí quedan para las pestañas que lleguen después. */
   readonly #candles = new Map<string, Candle[]>();
 
-  constructor(options: { port: number; key: string; readOnly: boolean }) {
+  /** `ids`, con lo que empiezan los identificadores. El coordinador rechaza los repetidos, también los de antes de reiniciar el panel. */
+  constructor({ ids = `${randomUUID()}-`, ...options }: { port: number; key: string; readOnly: boolean; ids?: string }) {
+    this.#ids = ids;
     this.#options = options;
     this.#connect();
   }
@@ -144,7 +151,7 @@ export class Link {
         this.#pending.delete(id);
         reject(new PanelError("El coordinador no ha respondido. No se sabe si lo ha hecho", 504));
       }, ANSWER_MS);
-      this.#pending.set(id, { resolve, reject, timer });
+      this.#pending.set(id, { action: action.action, resolve, reject, timer });
       this.#socket.write(line);
     });
   }
@@ -173,7 +180,9 @@ export class Link {
         parts.push(chunk.subarray(0, end));
         const line = Buffer.concat(parts).toString("utf8");
         parts = [];
-        this.#receive(line);
+        try {
+          this.#receive(JSON.parse(line));
+        } catch {} // un mensaje malo no estropea los demás
       }
       if (chunk.length) parts.push(chunk);
     });
@@ -195,13 +204,8 @@ export class Link {
     }, ms);
   }
 
-  #receive(line: string): void {
-    let message;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      return;
-    }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  #receive(message: any): void {
     switch (message?.type) {
       case "refused":
         return this.#become({ status: "refused", reason: String(message.reason) });
@@ -224,9 +228,11 @@ export class Link {
         this.#pending.delete(message.id);
         clearTimeout(pending.timer);
         const { id, ok, error, data } = message;
+        if (ok && ["move", "close"].includes(pending.action)) this.#unfinished.add(id);
         return pending.resolve({ id, ok, error, data });
       }
       case "outcome":
+        this.#unfinished.delete(message.id);
         return this.#tell(message);
     }
   }
@@ -255,6 +261,10 @@ export class Link {
     if (this.#connection.status !== "refused" || !this.#socket.bytesRead) {
       this.#become({ status: "down", reason: this.#silent ? SILENT : null });
     }
+    // Su respuesta ya no llegará: el coordinador solo la da por la conexión que lo pidió.
+    const unfinished = [...this.#unfinished];
+    this.#unfinished.clear();
+    unfinished.forEach((id) => this.#tell({ type: "outcome", id, ok: false, error: CUT }));
   }
 
   #become(connection: Connection): void {
@@ -300,12 +310,12 @@ export class Link {
   }
 
   #nextId(): string {
-    return `a${++this.#lastId}`;
+    return `${this.#ids}${++this.#lastId}`;
   }
 }
 
 function requestLine(id: string, action: Action): string {
-  return `${JSON.stringify({ type: "request", id, ...action })}\n`;
+  return `${JSON.stringify({ ...action, type: "request", id })}\n`;
 }
 
 /** Una sola conexión de cada clase por proceso, también al recargar el código en desarrollo. */

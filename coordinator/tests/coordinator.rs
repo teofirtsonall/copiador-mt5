@@ -86,7 +86,7 @@ fn a_connection_that_does_not_match_the_configuration_is_refused() {
     let office = Office::open();
     type Change = fn(&mut Hello);
     let cases: [(&str, Change); 9] = [
-        ("versión", |h| h.version = 1),
+        ("versión", |h| h.version = 2),
         ("clave", |h| h.key = "otra".into()),
         ("configuración", |h| h.account = Id(9)),
         ("servidor", |h| h.server = "Real".into()),
@@ -103,7 +103,7 @@ fn a_connection_that_does_not_match_the_configuration_is_refused() {
         raw.send(&line(&FromTerminal::Hello(hello)));
         let answer = raw.receive();
         if expected.is_empty() {
-            assert_eq!(answer, "{\"type\":\"welcome\",\"version\":2,\"symbols\":[\"GOLD\"]}\n");
+            assert_eq!(answer, "{\"type\":\"welcome\",\"version\":3,\"symbols\":[\"GOLD\"]}\n");
             continue;
         }
         assert!(answer.contains("refused") && answer.contains(expected), "{expected}: {answer}");

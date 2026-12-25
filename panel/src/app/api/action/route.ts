@@ -6,16 +6,31 @@ import { validSymbol } from "@/server/link";
 
 const MAX_BODY = 8 * 1024;
 
-const Chart = z.strictObject({ action: z.literal("chart"), symbols: z.array(z.string().refine(validSymbol)).max(8) });
-const LATER = ["move", "close", "close_copy", "pause", "lot", "symbol"];
+/** Una cuenta o una posición: un entero de 64 bits, escrito como lo escribe el coordinador. */
+const Id = z.string().refine((id) => /^[1-9]\d{0,19}$/.test(id) && BigInt(id) < BigInt(2) ** BigInt(64));
+const Name = z.string().refine(validSymbol);
+/** Cero quita el SL o el TP. */
+const Level = z.number().nonnegative().max(1e10);
+
+// Un campo de más se rechaza: puede ser uno mal escrito, y se haría otra cosa. Los precios los comprueba el coordinador.
+const Actions = z.union([
+  z.strictObject({ action: z.literal("chart"), symbols: z.array(Name).max(8) }),
+  z
+    .strictObject({ action: z.literal("move"), position: Id, sl: Level.optional(), tp: Level.optional() })
+    .refine(({ sl, tp }) => sl !== undefined || tp !== undefined),
+  z.strictObject({ action: z.literal("close"), position: Id }),
+  z.strictObject({ action: z.literal("close_copy"), position: Id, account: Id }),
+  z.strictObject({ action: z.literal("pause"), account: Id.nullable(), paused: z.boolean() }),
+  z.strictObject({ action: z.literal("lot"), account: Id, mode: z.enum(["same", "proportional"]) }),
+  z.strictObject({ action: z.literal("lot"), account: Id, mode: z.literal("multiplier"), factor: z.number().positive().max(100) }),
+  /** `aliases` son todos: en las cuentas que no están se llama igual. */
+  z.strictObject({ action: z.literal("symbol"), name: Name, max_deviation: z.number().positive().max(1e6), aliases: z.record(Id, Name) }),
+]);
 
 export async function POST(request: Request) {
   try {
-    const body = await readJson(request);
-    const action = Chart.safeParse(body);
-    if (action.success) return Response.json(await send(action.data));
-    const name = (body as { action?: unknown } | null)?.action;
-    return refuse(LATER.includes(name as string) ? "Aún no disponible" : "No se entiende la petición", 400);
+    const action = Actions.safeParse(await readJson(request));
+    return action.success ? Response.json(await send(action.data)) : refuse("No se entiende la petición", 400);
   } catch (error) {
     return failed(error);
   }

@@ -2,6 +2,7 @@ pub mod config;
 mod engine;
 pub mod file;
 pub mod history;
+pub mod manage;
 pub mod notice;
 pub mod panel;
 pub mod probe;

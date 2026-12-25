@@ -72,7 +72,8 @@ impl Coordinator {
     ) -> Result<Coordinator> {
         // En su propio hilo: una consola bloqueada no puede detener las copias.
         let (lines, printer) = channel();
-        let visitors = Visitors { key: settings.key.clone(), archive: Arc::new(Archive::new(db.into(), &settings)) };
+        let archive = Arc::new(Archive::new(db.into(), &settings));
+        let visitors = Visitors { key: settings.key.clone(), archive, clock: clock.clone() };
         let (save, jobs) = channel();
         let engine = Engine::new(settings, db, clock, lines, save)?;
         let printer = thread::spawn(move || printer.into_iter().for_each(print));
@@ -88,7 +89,7 @@ impl Coordinator {
             let path = file.path().to_path_buf();
             write(jobs, &saved, |change| file.apply(change), |patient| file::look(&path, patient));
         });
-        let engine = thread::spawn(move || run(engine, rx, &written, &stopped, address));
+        let engine = thread::Builder::new().name("motor".into()).spawn(move || run(engine, rx, &written, &stopped, address))?;
         Ok(Coordinator { console: Console(tx), engine, printer })
     }
 
@@ -164,6 +165,7 @@ fn run(
 struct Visitors {
     key: String,
     archive: Arc<Archive>,
+    clock: Clock,
 }
 
 fn accept(listener: TcpListener, tx: Sender<Message>, stopped: &AtomicBool, visitors: Arc<Visitors>) {
@@ -234,7 +236,7 @@ fn read_panel(id: u64, mut reader: BufReader<TcpStream>, hello: PanelHello, tx: 
                     link.push(&reply(id, Some(error)));
                 }
             }
-            Ok(request) => alive = tx.send(Message::Request(id, request)).is_ok(),
+            Ok(request) => alive = tx.send(Message::Request(id, request, (visitors.clock)())).is_ok(),
             Err(id) => link.push(&reply(id, Some(panel::NOT_UNDERSTOOD))),
         }
         thread::sleep(REQUEST_PAUSE);

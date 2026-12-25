@@ -38,7 +38,7 @@ De momento **solo enseña**:
 - **Historial:** qué ganó cada cuenta, cuánto tardó cada copia o por qué no se copió. Al principio recupera de MT5 los últimos 30 días.
 - **Ajustes:** número, conexión y saldo de cada cuenta, los símbolos que se copian y en qué cuenta falta alguno.
 
-Todavía no puede mover el SL ni el TP ni cerrar operaciones, que se hace en MT5; cambiar lotajes o símbolos, que se hace en `config.toml` y reiniciando el coordinador; ni pausar la copia. Abrir operaciones se hará siempre en MT5.
+Todavía no tiene botones para mover el SL ni el TP ni cerrar operaciones, que se hace en MT5; cambiar lotajes o símbolos, que se hace en `config.toml` y reiniciando el coordinador; ni pausar la copia. Abrir operaciones se hará siempre en MT5.
 
 ## EA `CopyAgent`
 
@@ -49,7 +49,9 @@ En **cada** terminal, maestra y seguidoras:
 3. Ponerlo en un solo gráfico, con su papel, el número de cuenta y la misma clave local que en `config.toml`.
 4. Solo en las seguidoras: activar el trading algorítmico y el parámetro que autoriza copiar órdenes.
 
-Si algo falta, el gráfico y la pestaña Expertos dicen qué es. El EA de la maestra nunca abre posiciones. Su parámetro «Maestra: autorizo mover y cerrar desde el panel» aún no sirve de nada, porque el panel todavía no puede hacerlo: déjalo desactivado.
+Si algo falta, el gráfico y la pestaña Expertos dicen qué es. El EA de la maestra nunca abre posiciones. Su parámetro «Maestra: autorizo mover y cerrar desde el panel» aún no sirve de nada, porque el panel todavía no tiene los botones: déjalo desactivado.
+
+El EA y el coordinador deben ser de la misma versión: al actualizar uno, compila y pon también el otro en todas las terminales.
 
 Para probarlo sin MT5 (compila el mismo EA con un bróker simulado; necesita Visual Studio y Python):
 

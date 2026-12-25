@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::protocol::{Candle, Candles, Id, ManageAction, Role, ToTerminal, VERSION, WireSide, line};
+use crate::protocol::{Candle, Candles, Id, ManageAction, Role, ToTerminal, WireSide, line};
 
+/// La del saludo del panel.
+const VERSION: u32 = 2;
 /// Mensajes sin salir que caben en la cola de una conexión.
 const MAX_WAITING: usize = 256;
 /// Lo que se espera a que un panel rechazado lea el motivo.
@@ -32,8 +34,11 @@ const HEARTBEAT: Duration = Duration::from_millis(1_650);
 /// Cada lista nueva hace que el EA de la maestra vuelva a leer todas las velas.
 const CHART_EVERY: Duration = Duration::from_secs(1);
 
+/// Los identificadores que se recuerdan, para no hacer dos veces lo mismo.
+const MAX_SEEN: usize = 10_000;
+
 const READ_ONLY: &str = "Esta conexión solo puede consultar";
-const NOT_YET: &str = "Aún no disponible";
+const REPEATED: &str = "Esa petición ya se recibió: no se repite.";
 const BAD_SYMBOLS: &str = "Esos símbolos no se pueden mostrar";
 pub const NOT_UNDERSTOOD: &str = "No se entiende la petición";
 
@@ -217,12 +222,18 @@ pub struct NoticeState {
     pub text: String,
 }
 
-/// Una línea del panel ya admitido. Si no se entiende, el identificador al que contestar.
+/// Una línea del panel ya admitido. Si no se entiende, el identificador al que contestar. Un campo que falta o que
+/// sobra, o un `id` vacío, tampoco se entiende: puede que se pidiera otra cosa.
 pub fn request(bytes: &[u8]) -> Result<Request, String> {
     let value: Value = serde_json::from_slice(bytes).unwrap_or_default();
     let id = value["id"].as_str().filter(|id| id.len() <= MAX_ID).unwrap_or_default().to_string();
+    let fields = |value: &Value| value.as_object().map(|o| o.keys().cloned().collect::<BTreeSet<_>>());
+    let sent = fields(&value);
     match serde_json::from_value(value) {
-        Ok(FromPanel::Request(request)) if request.id == id => Ok(request),
+        Ok(message @ FromPanel::Request(_)) if fields(&serde_json::to_value(&message).unwrap_or_default()) == sent => match message {
+            FromPanel::Request(request) if request.id == id && !id.is_empty() => Ok(request),
+            _ => Err(id),
+        },
         _ => Err(id),
     }
 }
@@ -352,6 +363,8 @@ impl PanelLink {
 #[derive(Default)]
 pub struct Panels {
     open: BTreeMap<u64, Panel>,
+    /// Los `id` de lo pedido por cualquier conexión, los últimos: también los de las que ya no están.
+    seen: VecDeque<String>,
     /// Las últimas velas de los símbolos pedidos a la maestra, en hora del bróker.
     candles: BTreeMap<String, Vec<Candle>>,
     /// La diferencia horaria con la que se han enviado.
@@ -395,11 +408,12 @@ impl Panels {
         self.open.values().for_each(|p| p.link.close());
     }
 
-    pub fn request(&mut self, id: u64, request: Request) {
+    /// Atiende lo de las gráficas y devuelve lo demás, con a quién contestar, si se admite.
+    pub fn request(&mut self, id: u64, request: Request) -> Option<(Request, PanelLink)> {
         // Una conexión rechazada puede tener peticiones en la cola.
-        let Some(panel) = self.open.get_mut(&id) else { return };
+        let panel = self.open.get_mut(&id)?;
         let error = match request.action {
-            PanelAction::History { .. } => return, // la atiende `history`, sin pasar por aquí
+            PanelAction::History { .. } => return None, // la atiende `history`, sin pasar por aquí
             _ if panel.read_only => Some(READ_ONLY),
             PanelAction::Chart { symbols } => {
                 // Un carácter de control cortaría la conexión de la maestra cada vez que lo recibiera.
@@ -412,9 +426,15 @@ impl Panels {
                     Some(BAD_SYMBOLS)
                 }
             }
-            _ => Some(NOT_YET),
+            _ if self.seen.contains(&request.id) => Some(REPEATED),
+            _ => {
+                self.seen.truncate(MAX_SEEN - 1);
+                self.seen.push_front(request.id.clone());
+                return Some((request, panel.link.clone()));
+            }
         };
         panel.link.push(&reply(request.id, error));
+        None
     }
 
     /// Lo que hay que pedir a la maestra. `charted` es lo último que se le pidió, si está conectada.

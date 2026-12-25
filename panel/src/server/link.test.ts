@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 function open(readOnly = false): Link {
-  const link = new Link({ port: fake.port, key: KEY, readOnly });
+  const link = new Link({ port: fake.port, key: KEY, readOnly, ids: "a" });
   links.push(link);
   return link;
 }
@@ -127,6 +127,16 @@ describe("contrato", () => {
 });
 
 describe("conexión", () => {
+  test("un mensaje que no se puede atender no estropea los siguientes ni la conexión", async () => {
+    const link = await ready();
+    const { got } = tab(link, "GOLD");
+    const broken = [{ type: "candles", symbol: "GOLD", reset: true }, { type: "candles", symbol: "GOLD", reset: true, candles: [null] }, null, 7, []];
+    const lines = [...broken, candles("GOLD", true, [candle(1)])].map((m) => `${JSON.stringify(m)}\n`);
+    fake.panel().socket.write(lines.join(""));
+    await until(() => expect(got.at(-1)).toEqual(candles("GOLD", true, [candle(1)])));
+    expect([link.connected(), fake.panels.length]).toEqual([true, 1]);
+  });
+
   test("reconecta cada segundo y avisa de la desconexión", async () => {
     const link = await ready();
     const { got, statuses } = tab(link, "GOLD");
@@ -293,6 +303,48 @@ describe("gráficas", () => {
 });
 
 describe("peticiones", () => {
+  test("la acción no puede cambiar ni el tipo ni el identificador", async () => {
+    const link = await ready();
+    const action = { action: "close", position: "1", id: "otro", type: "panel" } as Action;
+    expect(await link.request(action)).toMatchObject({ id: "a1", ok: true });
+    expect(fake.panel().received[1]).toEqual({ type: "request", id: "a1", action: "close", position: "1" });
+  });
+
+  test("otro proceso del panel no repite los identificadores: el coordinador los rechazaría", async () => {
+    const sent = [];
+    for (let i = 0; i < 2; i++) {
+      const link = new Link({ port: fake.port, key: KEY, readOnly: false });
+      links.push(link);
+      await link.settled();
+      sent.push((await link.request({ action: "close", position: "1" })).id, (await link.request({ action: "close", position: "1" })).id);
+    }
+    expect(new Set(sent).size).toBe(4);
+    expect(Math.max(...sent.map((id) => id.length))).toBeLessThanOrEqual(100);
+  });
+
+  test("si se corta con algo aceptado y sin confirmar, la pestaña lo sabe una vez", async () => {
+    const link = await ready();
+    const { got } = tab(link);
+    const outcomes = () => got.filter((m) => m.type === "outcome");
+    const ask = (action: Action) => link.request(action);
+    await ask({ action: "move", position: "1", sl: 1 });
+    fake.panel().send({ type: "outcome", id: "a1", ok: true, error: null });
+    await until(() => expect(outcomes()).toHaveLength(1));
+    await ask({ action: "close", position: "1" });
+    await ask({ action: "close_copy", position: "1", account: "2" }); // de estas no llega ninguno
+    fake.answer = ({ id }) => ({ type: "reply", id, ok: false, error: "no", data: null });
+    await ask({ action: "close", position: "1" });
+    await fake.stop();
+    const error = "Se ha cortado la conexión con el coordinador y no se ha podido confirmar. Mira la cuenta antes de repetir.";
+    await until(() => expect(outcomes().slice(1)).toEqual([{ type: "outcome", id: "a2", ok: false, error }]));
+    await fake.listen();
+    await until(() => expect(link.connected()).toBe(true));
+    await fake.stop();
+    await until(() => expect(link.connected()).toBe(false));
+    expect(outcomes()).toHaveLength(2);
+    expect(fake.panels[1].received).toHaveLength(1); // y no se repite sola
+  });
+
   test("una petición sin respuesta en 5 s falla y no se repite", async () => {
     const link = await ready();
     fake.answer = () => null;

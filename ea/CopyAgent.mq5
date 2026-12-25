@@ -26,7 +26,7 @@ input int       InpPort    = 7800;       // Puerto del coordinador
 input bool      InpTrade   = false;      // Seguidora: autorizo copiar órdenes en esta demo
 input bool      InpManage  = false;      // Maestra: autorizo mover y cerrar desde el panel
 
-const int   PROTOCOL       = 2;
+const int   PROTOCOL       = 3;
 const ulong RETRY_MS       = 1000;
 const ulong REFUSED_MS     = 10000;  // tras un rechazo no sirve insistir cada segundo
 const ulong SNAPSHOT_MS    = 500;
@@ -1088,6 +1088,11 @@ bool Manage(JsonObject &order)
       request.magic = (ulong)PositionGetInteger(POSITION_MAGIC); // IsOpen la deja seleccionada
       problem = action == "close" ? PrepareClose(order, request, false) : PrepareChange(order, request);
    }
+   // Lo último antes de enviarla: después de caducar, el coordinador ya ha dicho que no se sabe si se hizo.
+   if(problem == "" && !order.Has("expires_at"))
+      problem = "la petición no dice cuándo caduca";
+   if(problem == "" && GetTickCount64() > order.Id("expires_at"))
+      problem = "la petición llegó caducada";
    if(problem == "")
       problem = Submit(request, number, false, true);
    if(problem != "")

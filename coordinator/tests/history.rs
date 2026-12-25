@@ -671,7 +671,9 @@ fn history_does_not_wait_for_the_engine() {
     let gate = Arc::new(Mutex::new(()));
     let (clock, inner) = (office.clock.clone(), gate.clone());
     office.clock = Arc::new(move || {
-        drop(inner.lock().unwrap());
+        if std::thread::current().name() == Some("motor") {
+            drop(inner.lock().unwrap());
+        }
         clock()
     });
     office.start(&[A, B]).unwrap();

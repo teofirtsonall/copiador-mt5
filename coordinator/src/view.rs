@@ -79,7 +79,7 @@ pub fn state<'a>(
         paused: rules.paused,
         pause_unsaved: false, // lo pone el motor
         results: stored,
-        master_order: None,
+        master_order: None, // también
         accounts: std::iter::once(account(rules.master, Role::Master, None, false)).chain(slaves).collect(),
         copies: copies(settings, accounts, trades),
         symbols: symbols(settings, accounts),

@@ -6,16 +6,17 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use copier_core::{
-    AccountId, Action, Config, Event, Input, Notice, Order, Outcome, PositionId, Snapshot, State, Track, Trade, TradeId,
-    TradeState, step,
+    AccountId, Action, Config, Event, Input, LotMode, Notice, Order, Outcome, PositionId, Snapshot, State, Track, Trade,
+    TradeId, TradeState, step,
 };
 
 use crate::Result;
-use crate::config::Settings;
+use crate::config::{Settings, multiplier};
 use crate::file::Change;
+use crate::manage::{self, Answered, Orders, Sent};
 use crate::notice::{self, Names};
-use crate::panel::{PanelHello, PanelLink, Panels, Request};
-use crate::protocol::{self, ClosedPosition, FromTerminal, Hello, Role, ToTerminal};
+use crate::panel::{Lot, PanelAction, PanelHello, PanelLink, Panels, Request, ToPanel, reply};
+use crate::protocol::{self, ClosedPosition, FromTerminal, Hello, ManageAction, Managed, Position, Role, ToTerminal, WireSide};
 use crate::results::Results;
 use crate::server::{Clock, Link};
 use crate::store::{Moment, Store, unix_ms};
@@ -26,10 +27,11 @@ const TICK: Duration = Duration::from_millis(100);
 pub const SAVE_LIMIT: Duration = Duration::from_secs(3);
 /// Y lo que espera un cambio a que se guarde el anterior. Los dos plazos juntos no llegan a esos 5 s.
 const WAIT_LIMIT: Duration = Duration::from_millis(1_500);
-/// Sin fotos válidas en este tiempo, otra terminal puede ocupar su sitio.
+/// Sin fotos válidas en este tiempo, otra terminal puede ocupar su sitio, y el panel no puede mover ni cerrar nada.
 const REPLACEABLE_MS: u64 = 3_000;
 /// Los avisos que ve el panel.
 const NOTICES_SHOWN: usize = 20;
+const NOT_A_SLAVE: &str = "Esa cuenta no es una seguidora.";
 
 pub const HELP: &str = "Comandos: estado | terminar <operación> <seguidora> | salir";
 
@@ -42,7 +44,8 @@ pub enum Message {
     Terminal(u64, std::result::Result<FromTerminal, String>),
     Closed(u64),
     Panel(u64, PanelHello, PanelLink),
-    Request(u64, Request),
+    /// Y cuándo llegó, en el contador de Windows: el motor puede tardar en atenderla.
+    Request(u64, Request, u64),
     PanelClosed(u64),
     /// Algo que decir en la consola.
     Log(String),
@@ -97,6 +100,8 @@ pub struct Engine {
     /// Ya se dijo que no se puede guardar lo del panel.
     unsaved: bool,
     panels: Panels,
+    /// Lo que el panel pide sobre las posiciones de la maestra.
+    orders: Orders,
     /// Lo último que se supo de cada cuenta, para el panel.
     accounts: BTreeMap<AccountId, Account>,
     /// Los últimos avisos, el más reciente primero: construir el estado no lee el disco.
@@ -133,6 +138,8 @@ struct Connection {
     link: Link,
     /// Última foto válida o, si aún no hay, el momento de conectar.
     last_valid: u64,
+    /// Cuándo hizo el EA la última foto válida de esta conexión.
+    photo: Option<u64>,
     tracked: Vec<Track>,
     /// Los últimos símbolos que se le pidieron, y de cuáles quiere velas el panel.
     symbols: Vec<String>,
@@ -175,6 +182,7 @@ impl Engine {
             notices: Vec::new(),
             unsaved: false,
             panels: Panels::default(),
+            orders: Orders::new(getrandom::u64()? >> 12), // no coincide con los de otro arranque
             accounts: BTreeMap::new(),
             recent,
         })
@@ -206,7 +214,11 @@ impl Engine {
                         link.refuse(&reason);
                     }
                 }
-                Ok(Message::Request(id, request)) => self.panels.request(id, request),
+                Ok(Message::Request(id, request, at)) => {
+                    if let Some((request, link)) = self.panels.request(id, request) {
+                        self.request(request, link, at)?;
+                    }
+                }
                 Ok(Message::PanelClosed(id)) => self.panels.remove(id),
                 Ok(Message::Log(text)) => self.log(&text)?,
                 Ok(Message::Command(text, reply)) => {
@@ -227,6 +239,7 @@ impl Engine {
                 last_tick = Instant::now();
                 self.input(Input::Tick)?;
                 self.check_saving()?;
+                self.check_order()?;
             }
             self.save_notices()?;
             self.update_panels()?;
@@ -248,7 +261,7 @@ impl Engine {
         let symbols = self.symbols_of(account);
         link.send(&ToTerminal::Welcome { version: protocol::VERSION, symbols: symbols.clone() });
         let (tracked, charted) = Default::default();
-        let connection = Connection { id, link, last_valid: (self.clock)(), tracked, symbols, charted };
+        let connection = Connection { id, link, last_valid: (self.clock)(), photo: None, tracked, symbols, charted };
         self.connections.insert(account, connection);
         self.input(Input::Connected { account })?;
         let known = self.store.last_closed(account).and_then(|at| Ok((at, self.store.offset(account)?)));
@@ -340,6 +353,7 @@ impl Engine {
                 let connection = self.connections.get_mut(&account).expect("acaba de encontrarse");
                 if valid {
                     connection.last_valid = (self.clock)();
+                    connection.photo = Some(seen.taken_at);
                 }
                 connection.link.send(&ToTerminal::Ack { seq });
                 self.input(Input::Snapshot { account, snapshot: snapshot.clone() })?;
@@ -380,7 +394,7 @@ impl Engine {
                 }
                 Ok(())
             }
-            Ok(FromTerminal::Managed(_)) => Ok(()), // todavía no se usa
+            Ok(FromTerminal::Managed(answer)) => self.managed(account, &answer),
             Ok(FromTerminal::Hello(_)) => self.reject_message(account, "saludo repetido"),
             Err(error) => self.reject_message(account, &error),
         }
@@ -389,6 +403,196 @@ impl Engine {
     fn reject_message(&mut self, account: AccountId, error: &str) -> Result<()> {
         self.log(&format!("Mensaje no válido de la cuenta {}: {error}. Se desconecta", account.0))?;
         self.drop_connection(account)
+    }
+
+    // --- Lo que pide el panel ---
+
+    fn request(&mut self, request: Request, link: PanelLink, at: u64) -> Result<()> {
+        let Request { id, action } = request;
+        let account = |id: protocol::Id| AccountId(id.0);
+        let change = match action {
+            PanelAction::Move { position, sl, tp } => return self.order_master(id, link, at, position, Some((sl, tp))),
+            PanelAction::Close { position } => return self.order_master(id, link, at, position, None),
+            PanelAction::CloseCopy { position, account } => {
+                let result = self.close_copy(PositionId(position.0), AccountId(account.0), at)?;
+                link.push(&reply(id, result.err().as_deref()));
+                return Ok(());
+            }
+            PanelAction::Pause { account: slave, paused } => Change::Pause { account: slave.map(account), paused },
+            PanelAction::Lot { account: slave, lot } => {
+                let lot = match lot {
+                    Lot::Same => LotMode::Same,
+                    Lot::Multiplier { factor } => multiplier(factor),
+                    Lot::Proportional => LotMode::Proportional,
+                };
+                Change::Lot { account: account(slave), lot }
+            }
+            PanelAction::Symbol { name, max_deviation, aliases } => {
+                // Escrita de otra forma, la misma cuenta podría venir dos veces.
+                let number = |text: &String| text.parse().ok().filter(|n: &u64| n.to_string() == *text).map(AccountId);
+                let known = aliases.iter().map(|(slave, alias)| Some((number(slave)?, alias.clone()))).collect();
+                let Some(aliases) = known else {
+                    link.push(&reply(id, Some(NOT_A_SLAVE)));
+                    return Ok(());
+                };
+                Change::Symbol { name, max_deviation, aliases }
+            }
+            PanelAction::Chart { .. } | PanelAction::History { .. } => return Ok(()), // nunca llegan aquí
+        };
+        self.change(change, Box::new(move |result| link.push(&reply(id, result.err().as_deref()))))
+    }
+
+    /// Lo último que se sabe de esa cuenta, si está conectada y es reciente.
+    fn seen(&self, account: AccountId) -> Option<&Account> {
+        let photo = self.connections.get(&account)?.photo?;
+        let recent = (self.clock)().saturating_sub(photo) <= REPLACEABLE_MS;
+        self.accounts.get(&account).filter(|_| recent)
+    }
+
+    /// Mueve o, sin `change`, cierra una posición de la maestra.
+    fn order_master(
+        &mut self,
+        id: String,
+        link: PanelLink,
+        at: u64,
+        position: protocol::Id,
+        change: Option<(Option<f64>, Option<f64>)>,
+    ) -> Result<()> {
+        let (action, operation) = match self.master_action(at, position, change) {
+            Ok(ready) => ready,
+            Err(error) => {
+                link.push(&reply(id, Some(&error)));
+                return Ok(());
+            }
+        };
+        let message = self.orders.start(action, at + manage::LIMIT_MS, operation, id.clone(), link.clone()).clone();
+        let master = self.connections.get(&self.settings.rules.master);
+        if !master.is_some_and(|c| c.link.send(&ToTerminal::Manage(message.clone()))) {
+            self.orders.take();
+            link.push(&reply(id, Some(manage::DOWN)));
+            return Ok(());
+        }
+        link.push(&reply(id, None));
+        let what = if change.is_some() { "mover" } else { "cerrar" };
+        self.log(&format!("Panel: {what} la operación {} en la maestra, petición {}", position.0, message.request))
+    }
+
+    /// Lo que hay que mandar y la operación en palabras, o por qué no se manda nada.
+    fn master_action(
+        &self,
+        at: u64,
+        position: protocol::Id,
+        change: Option<(Option<f64>, Option<f64>)>,
+    ) -> std::result::Result<(ManageAction, String), String> {
+        self.orders.check_free()?;
+        if (self.clock)() > at + manage::LIMIT_MS {
+            return Err(manage::TOO_LATE.into());
+        }
+        let master = self.settings.rules.master;
+        let photo = self.connections.get(&master).and_then(|c| c.photo);
+        let master = self.seen(master).ok_or(manage::DOWN)?;
+        self.orders.check_seen(photo)?;
+        if !master.trade_problem.is_empty() {
+            return Err(manage::problem(&master.trade_problem));
+        }
+        let position: &Position = master.positions.iter().find(|p| p.id == position).ok_or(manage::GONE)?;
+        let action = match change {
+            None => ManageAction::Close { position: position.id },
+            Some((sl, tp)) => {
+                let spec = master.symbols.iter().flatten().find(|s| s.name == position.symbol);
+                manage::change(position, spec, sl, tp)?
+            }
+        };
+        let side = if position.side == WireSide::Buy { "Compra" } else { "Venta" };
+        Ok((action, format!("{side} de {}", position.symbol)))
+    }
+
+    fn managed(&mut self, account: AccountId, answer: &Managed) -> Result<()> {
+        if account != self.settings.rules.master {
+            return self.log(&format!("La cuenta {} contesta a una petición de la maestra: se ignora", account.0));
+        }
+        let Managed { request, sent, retcode, reason } = answer;
+        let detail = if *sent { format!("código {retcode} {reason}") } else { format!("no enviada, {reason}") };
+        match self.orders.answered(*request, (self.clock)()) {
+            Answered::Now(order) => {
+                self.log(&format!("Maestra: petición {request}: {detail}"))?;
+                let result = manage::outcome(&order.message.action, answer);
+                self.tell(&order, result)
+            }
+            Answered::Late(order) => {
+                self.log(&format!("Maestra: petición {request}: {detail}"))?;
+                self.say(order.late_notice(&manage::outcome(&order.message.action, answer)))
+            }
+            Answered::Unknown => {
+                self.log(&format!("La maestra contesta a una petición desconocida ({request}): {detail}. Se ignora"))
+            }
+        }
+    }
+
+    /// Pasado el plazo, el EA ya no puede enviarla: se dice que no se sabe y no se repite.
+    fn check_order(&mut self) -> Result<()> {
+        let Some(order) = self.orders.expired((self.clock)()) else { return Ok(()) };
+        let error = manage::unconfirmed(&order.message.action);
+        let (request, notice) = (order.message.request, order.orphan_notice(&error));
+        let gone = order.link.is_closing();
+        order.link.push(&ToPanel::Outcome { id: order.id.clone(), ok: false, error: Some(error) });
+        self.log(&format!("Maestra: petición {request}: sin respuesta"))?;
+        if gone { self.say(notice) } else { Ok(()) }
+    }
+
+    /// Cómo acabó, a quien lo pidió. Si ya no está y no se hizo, a todos.
+    fn tell(&mut self, order: &Sent, result: std::result::Result<(), String>) -> Result<()> {
+        if let Err(error) = &result
+            && order.link.is_closing()
+        {
+            return self.say(order.orphan_notice(error));
+        }
+        order.link.push(&ToPanel::Outcome { id: order.id.clone(), ok: result.is_ok(), error: result.err() });
+        Ok(())
+    }
+
+    /// Las reglas no dicen nada cuando no pueden cerrarla: se mira antes, y después si lo han hecho.
+    fn close_copy(&mut self, position: PositionId, slave: AccountId, at: u64) -> Result<std::result::Result<(), String>> {
+        if let Err(error) = self.can_close_copy(position, slave, at) {
+            return Ok(Err(error));
+        }
+        let trade = TradeId { master: self.settings.rules.master, position, slave: Some(slave) };
+        self.log(&format!("Panel: cerrar la copia de {} en {}", position.0, slave.0))?;
+        self.input(Input::CloseCopy { trade })?;
+        let closing = matches!(self.store.state(trade), Some(TradeState::Closing | TradeState::Closed));
+        Ok(if closing { Ok(()) } else { Err("No se ha podido pedir el cierre. No se ha enviado nada.".into()) })
+    }
+
+    fn can_close_copy(&self, position: PositionId, slave: AccountId, at: u64) -> std::result::Result<(), String> {
+        if !self.settings.rules.slaves.iter().any(|s| s.account == slave) {
+            return Err(NOT_A_SLAVE.into());
+        }
+        if (self.clock)() > at + manage::LIMIT_MS {
+            return Err(manage::TOO_LATE.into());
+        }
+        let name = self.name(Some(slave)).unwrap_or_default();
+        let id = TradeId { master: self.settings.rules.master, position, slave: Some(slave) };
+        let trade = self.state.iter().flat_map(State::trades).find(|t| t.id == id);
+        match trade.map(|t| t.state) {
+            Some(TradeState::Open) => {}
+            Some(TradeState::Sent | TradeState::Unknown) => {
+                return Err(format!("Aún no se sabe si esa copia se abrió en {name}. Espera a que se confirme."));
+            }
+            Some(TradeState::Closing) => return Err(format!("Esa copia ya se está cerrando en {name}.")),
+            Some(TradeState::Closed) => return Err(format!("Esa copia ya está cerrada en {name}.")),
+            None | Some(TradeState::Ignored | TradeState::Discarded | TradeState::Rejected) => {
+                return Err(format!("Esa operación no se copió en {name}."));
+            }
+        }
+        let account = self.seen(slave).ok_or_else(|| format!("{name} no responde. No se ha enviado nada."))?;
+        if !account.trade_problem.is_empty() {
+            return Err(format!("{name} no puede operar: {}.", account.trade_problem));
+        }
+        let copy = trade.and_then(|t| t.copy.as_ref()?.position);
+        if !account.positions.iter().any(|p| copy == Some(PositionId(p.id.0))) {
+            return Err(format!("Esa copia ya no aparece abierta en {name}."));
+        }
+        Ok(())
     }
 
     // --- Ajustes ---
@@ -514,6 +718,10 @@ impl Engine {
     /// Límite conocido: si una pausa tarda en guardarse, el usuario la quita y cierra el coordinador antes de que
     /// termine, el archivo se queda en pausa. Aquí ya no se puede saber ni corregir: solo se dice.
     fn warn_unfinished(&mut self) -> Result<()> {
+        if let Some(order) = self.orders.take() {
+            self.say(order.stopped_notice())?;
+            self.save_notices()?;
+        }
         if let Some(Saving { change: Change::Pause { account, paused: true }, .. }) = self.saving
             && !pauses(&self.settings.rules, account)
         {
@@ -831,6 +1039,7 @@ impl Engine {
             let notices = self.recent.iter().cloned();
             let mut state = view::state(&self.settings, &self.accounts, trades, results, self.stored, notices, unix_ms()?);
             state.pause_unsaved = self.pause_unsaved();
+            state.master_order = self.orders.action().cloned();
             self.panels.send_state(state);
         }
         Ok(())
@@ -926,8 +1135,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::mpsc::channel;
     use std::thread::{self, JoinHandle};
-
-    use copier_core::LotMode;
 
     use super::*;
 

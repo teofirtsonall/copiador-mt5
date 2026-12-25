@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use coordinator::config::Settings;
 use coordinator::file::{Change, SettingsFile};
+use coordinator::panel::{PanelState, ToPanel};
 use coordinator::protocol::*;
 use coordinator::{Clock, Coordinator};
 use rusqlite::Connection;
@@ -204,6 +205,10 @@ pub struct Inside {
     pub history: Vec<History>,
     pub orders: Vec<WireOrder>,
     pub alerts: Vec<String>,
+    /// Lo que pide el panel sobre sus posiciones, y con qué lo rechaza el bróker.
+    pub manages: Vec<Manage>,
+    pub rejection: Option<(u32, String)>,
+    pub trade_problem: String,
     pub acks: u64,
     pub invalid: bool,
     pub muted: bool,
@@ -395,7 +400,7 @@ impl Inside {
             server_time: self.server_time(),
             balance: self.balance,
             pending_orders: 0,
-            trade_problem: String::new(),
+            trade_problem: self.trade_problem.clone(),
             positions: if self.blank { vec![] } else { self.positions.clone() },
             in_flight: vec![],
             history: self.history.iter().filter(|_| !self.blank).filter(wanted).cloned().collect(),
@@ -421,9 +426,38 @@ impl Inside {
                 self.requests.push(since);
                 self.asking = Some(vec![]);
             }
-            ToTerminal::Refused { .. } | ToTerminal::Manage(_) => {}
+            ToTerminal::Manage(manage) => {
+                self.manages.push(manage.clone());
+                let answer = (!self.frozen).then(|| self.manage(manage, now));
+                return answer.filter(|_| !self.mute_results).map(FromTerminal::Managed);
+            }
+            ToTerminal::Refused { .. } => {}
         }
         None
+    }
+
+    /// Como el EA de la maestra.
+    pub fn manage(&mut self, Manage { request, expires_at, action }: Manage, now: u64) -> Managed {
+        let (ManageAction::Change { position, .. } | ManageAction::Close { position }) = action;
+        let problem = match () {
+            _ if !self.trade_problem.is_empty() => &self.trade_problem,
+            _ if !self.positions.iter().any(|p| p.id == position) => "la posición no existe",
+            _ if now > expires_at => "la petición llegó caducada",
+            _ => "",
+        };
+        let not_sent = Managed { request, sent: false, retcode: 0, reason: problem.into() };
+        if !problem.is_empty() {
+            return not_sent;
+        }
+        if let Some((retcode, reason)) = self.rejection.clone() {
+            return Managed { request, sent: true, retcode, reason };
+        }
+        let command = match action {
+            ManageAction::Change { position, sl, tp } => WireCommand::Change { position, sl, tp },
+            ManageAction::Close { position } => WireCommand::Close { position },
+        };
+        let done = self.execute(WireOrder { magic: Id(0), request, command }, now);
+        Managed { request, sent: true, retcode: done.retcode, reason: done.reason }
     }
 
     /// Los datos de los pedidos que tiene su bróker.
@@ -486,4 +520,86 @@ pub fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
         assert!(Instant::now() < limit, "no ocurrió: {what}");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// La aplicación del panel: guarda todo lo que recibe.
+pub struct Panel {
+    stream: TcpStream,
+    pub seen: Arc<Mutex<(Vec<ToPanel>, bool)>>,
+}
+
+impl Panel {
+    pub fn open(office: &Office, read_only: bool) -> Panel {
+        let stream = office.raw().stream();
+        stream.set_read_timeout(None).unwrap();
+        let seen: Arc<Mutex<(Vec<ToPanel>, bool)>> = Arc::default();
+        let (reader, shared) = (BufReader::new(stream.try_clone().unwrap()), seen.clone());
+        thread::spawn(move || {
+            for line in reader.lines().map_while(Result::ok) {
+                shared.lock().unwrap().0.push(serde_json::from_str(&line).unwrap());
+            }
+            shared.lock().unwrap().1 = true;
+        });
+        let panel = Panel { stream, seen };
+        panel.send(&panel_hello(2, "k", read_only));
+        panel
+    }
+
+    pub fn send(&self, line: &str) {
+        (&self.stream).write_all(format!("{line}\n").as_bytes()).unwrap();
+    }
+
+    pub fn all<T>(&self, pick: impl FnMut(&ToPanel) -> Option<T>) -> Vec<T> {
+        self.seen.lock().unwrap().0.iter().filter_map(pick).collect()
+    }
+
+    pub fn states(&self) -> Vec<PanelState> {
+        self.all(|m| if let ToPanel::State(state) = m { Some(state.clone()) } else { None })
+    }
+
+    /// Cierto si el último estado cumple la condición.
+    pub fn shows(&self, condition: impl Fn(&PanelState) -> bool) -> bool {
+        self.states().last().is_some_and(condition)
+    }
+
+    /// `reset` y las horas de apertura de cada mensaje de velas de ese símbolo.
+    pub fn candles(&self, name: &str) -> Vec<(bool, Vec<i64>)> {
+        self.all(|m| match m {
+            ToPanel::Candles(c) if c.symbol == name => Some((c.reset, c.candles.iter().map(|c| c.0).collect())),
+            _ => None,
+        })
+    }
+
+    /// La respuesta a esa petición: `ok` y el error.
+    pub fn reply(&self, wanted: &str) -> (bool, String) {
+        let find = || {
+            self.all(|m| match m {
+                ToPanel::Reply { id, ok, error, .. } if id == wanted => Some((*ok, error.clone().unwrap_or_default())),
+                _ => None,
+            })
+        };
+        eventually("se contesta", || !find().is_empty());
+        find().remove(0)
+    }
+
+    pub fn outcomes(&self, wanted: &str) -> Vec<(bool, String)> {
+        self.all(|m| match m {
+            ToPanel::Outcome { id, ok, error } if id == wanted => Some((*ok, error.clone().unwrap_or_default())),
+            _ => None,
+        })
+    }
+
+    /// Lo que respondió la maestra a esa petición.
+    pub fn outcome(&self, wanted: &str) -> (bool, String) {
+        eventually("se sabe cómo acabó", || !self.outcomes(wanted).is_empty());
+        self.outcomes(wanted).remove(0)
+    }
+
+    pub fn close(self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+pub fn panel_hello(version: u32, key: &str, read_only: bool) -> String {
+    format!(r#"{{"type":"panel","version":{version},"key":"{key}","read_only":{read_only}}}"#)
 }

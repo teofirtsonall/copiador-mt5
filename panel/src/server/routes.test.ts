@@ -1,6 +1,6 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NextRequest } from "next/server";
 import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -128,15 +128,69 @@ test("/api/history rechaza un periodo mal escrito sin preguntar", async () => {
   expect(fake.panels).toHaveLength(0);
 });
 
-test("/api/action solo admite chart, bien escrita y corta", async () => {
+const GOOD = [
+  { action: "move", position: "500000001", sl: 3640.5 },
+  { action: "move", position: "500000001", sl: 0, tp: 3660 },
+  { action: "close", position: "18446744073709551615" },
+  { action: "close_copy", position: "500000001", account: "2001" },
+  { action: "pause", account: null, paused: true },
+  { action: "pause", account: "2001", paused: false },
+  { action: "lot", account: "2001", mode: "same" },
+  { action: "lot", account: "2001", mode: "proportional" },
+  { action: "lot", account: "2001", mode: "multiplier", factor: 0.5 },
+  { action: "symbol", name: "GOLD", max_deviation: 0.3, aliases: { "2002": "XAUUSD" } },
+  { action: "symbol", name: "GOLD", max_deviation: 0.3, aliases: {} },
+];
+
+test("/api/action pasa tal cual cada acción del contrato y devuelve lo que diga el coordinador", async () => {
+  for (const action of GOOD) {
+    const response = await act(JSON.stringify(action));
+    expect([response.status, await response.json()], JSON.stringify(action)).toEqual([200, expect.objectContaining({ ok: true, error: null })]);
+    const { type, id, ...sent } = fake.panel().received.at(-1);
+    expect([type, sent]).toEqual(["request", action]);
+    expect(id).toBeTruthy();
+  }
+  for (const { type, id, ...action } of examples("from_panel").slice(1)) {
+    expect((await act(JSON.stringify(action))).status, `${type} ${id}`).toBe(action.action === "history" ? 400 : 200);
+  }
+  fake.answer = ({ id }) => ({ type: "reply", id, ok: false, error: "Espera a que termine el cambio anterior.", data: null });
+  expect(await (await act(JSON.stringify(GOOD[0]))).json()).toMatchObject({ ok: false, error: "Espera a que termine el cambio anterior." });
+});
+
+test("/api/action no pasa nada incompleto, de más o imposible", async () => {
+  const bad = [
+    ...GOOD.flatMap((good) => [{ ...good, extra: 1 }, { ...good, id: "x" }, { ...good, type: "panel" }]),
+    // Sin un campo obligatorio.
+    ...GOOD.flatMap((good) => Object.keys(good).filter((k) => !["sl", "tp"].includes(k)).map((k) => ({ ...good, [k]: undefined }))),
+    { action: "move", position: "1" },
+    ...[-1, "3640", null, true, 1e300].flatMap((v) => [{ action: "move", position: "1", sl: v }, { action: "move", position: "1", sl: 1, tp: v }]),
+    ...["", "0", "01", "-1", "1.5", "1e3", " 1", "1 ", "18446744073709551616", "9".repeat(30), 5, null].map((position) => ({ action: "close", position })),
+    { action: "close_copy", position: "1", account: "x" },
+    { action: "close", position: "1", volume: 0.1 },
+    { action: "pause", account: null, paused: "true" },
+    { action: "pause", account: 2001, paused: true },
+    { action: "lot", account: "2001", mode: "same", factor: 1 },
+    { action: "lot", account: "2001", mode: "otro" },
+    ...[0, -1, "2", 101].map((factor) => ({ action: "lot", account: "2001", mode: "multiplier", factor })),
+    ...[0, -1, "2", 1e9].map((max_deviation) => ({ action: "symbol", name: "GOLD", max_deviation, aliases: {} })),
+    { action: "symbol", name: "GO\nLD", max_deviation: 1, aliases: {} },
+    { action: "symbol", name: "GOLD", max_deviation: 1, aliases: { dos: "X" } },
+    { action: "symbol", name: "GOLD", max_deviation: 1, aliases: { "2001": "" } },
+    { action: "symbol", name: "GOLD", max_deviation: 1, aliases: { "2001": 3 } },
+  ];
+  for (const body of bad) {
+    const response = await act(JSON.stringify(body));
+    expect([response.status, (await response.json()).error], JSON.stringify(body)).toEqual([400, "No se entiende la petición"]);
+  }
+  expect((await act('{"action":"move","position":"1","sl":1e999}')).status).toBe(400);
+  expect(fake.panels).toHaveLength(0); // ni siquiera se ha conectado
+});
+
+test("/api/action admite chart, bien escrita y corta", async () => {
   const response = await act(JSON.stringify({ action: "chart", symbols: ["GOLD"] }));
   expect([response.status, await response.json()]).toEqual([200, expect.objectContaining({ ok: true, error: null })]);
   expect(fake.panel().charts()).toEqual([["GOLD"]]);
 
-  for (const action of ["move", "close", "close_copy", "pause", "lot", "symbol"]) {
-    const later = await act(JSON.stringify({ action, position: "1", account: "2", paused: true }));
-    expect([later.status, (await later.json()).error], action).toEqual([400, "Aún no disponible"]);
-  }
   const nine = Array.from({ length: 9 }, (_, i) => `S${i}`);
   const bad = [
     "", "null", "[]", "{", '{"action":"history","from":1,"to":2}', '{"action":"chart"}', '{"action":"chart","symbols":"GOLD"}',
@@ -181,20 +235,45 @@ test("la clave no aparece en ninguna respuesta ni en los errores", async () => {
   expect([...texts, ...printed].join()).not.toContain(KEY);
 });
 
-test("ningún archivo que use read.ts llega a command.ts", () => {
-  const src = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const sources = readdirSync(SRC, { recursive: true, encoding: "utf8" }).map((p) => p.replaceAll("\\", "/")).filter((p) => /\.tsx?$/.test(p));
+
+/** Todo lo que acaba cargando ese archivo. Falla si no encuentra uno: podría ser justo el que importa. */
+function reached(...starts: string[]): string[] {
   const seen = new Set<string>();
-  const visit = (path: string) => {
-    if (seen.has(path)) return;
-    seen.add(path);
-    for (const [, from] of readFileSync(path, "utf8").matchAll(/(?:from|import)\s*\(?\s*"([.@][^"]*)"/g)) {
-      visit(`${from.startsWith("@/") ? join(src, from.slice(2)) : resolve(dirname(path), from)}.ts`);
+  const visit = (file: string) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    if (!/\.tsx?$/.test(file)) return;
+    for (const [, , from] of readFileSync(join(SRC, file), "utf8").matchAll(/\b(from|import|require)\s*\(?\s*["'`]([.@][^"'`]*)["'`]/g)) {
+      if (from.startsWith("@") && !from.startsWith("@/")) continue; // un paquete
+      const path = from.startsWith("@/") ? from.slice(2) : relative(SRC, resolve(SRC, dirname(file), from)).replaceAll("\\", "/");
+      const found = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => path + end).find((p) => existsSync(join(SRC, p)) && /\.\w+$/.test(p));
+      if (!found) throw new Error(`${file} importa ${from}, que no se encuentra`);
+      visit(found);
     }
   };
-  visit(join(src, "server", "read.ts"));
-  expect([...seen].map((p) => p.slice(src.length + 1).replaceAll("\\", "/")).sort()).toEqual([
-    "lib/types.ts", "server/config.ts", "server/error.ts", "server/link.ts", "server/read.ts",
-  ]);
+  starts.forEach(visit);
+  return [...seen].sort();
+}
+
+test("ningún archivo que use read.ts llega a command.ts", () => {
+  expect(reached("server/read.ts")).toEqual(["lib/types.ts", "server/config.ts", "server/error.ts", "server/link.ts", "server/read.ts"]);
+});
+
+test("el asistente no puede llegar a la conexión que da órdenes", () => {
+  const assistant = sources.filter((p) => /^(app\/api\/(chat|frontend-token)|app\/asistente|lib\/tools)\b/.test(p) && !p.includes(".test."));
+  expect(assistant).toEqual(expect.arrayContaining(["app/api/chat/route.ts", "app/asistente/page.tsx", "lib/tools.ts", "lib/tools/get-weather.ts"]));
+  const code = reached(...assistant);
+  expect(code).not.toContain("server/command.ts");
+  // Tampoco pidiéndosela a `link.ts` o por la ruta del panel.
+  for (const file of code) {
+    if (/\.tsx?$/.test(file) && file !== "server/link.ts") expect(readFileSync(join(SRC, file), "utf8"), file).not.toMatch(/sharedLink\((?!"read"\))|new Link\(|api\/action/);
+  }
+  const uses = (text: RegExp) => sources.filter((p) => !p.includes(".test.") && text.test(readFileSync(join(SRC, p), "utf8")));
+  expect(uses(/server\/command"|\.\/command"/)).toEqual(["app/api/action/route.ts", "app/api/live/route.ts"]);
+  expect(uses(/sharedLink\("command"\)/)).toEqual(["server/command.ts"]);
+  expect(uses(/new Link\(/)).toEqual(["server/link.ts"]);
 });
 
 test("/api/history espera un momento si su conexión aún no ha vuelto", async () => {

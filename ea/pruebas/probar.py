@@ -355,7 +355,7 @@ class FakeCoordinator:
                 for line in self.client.makefile(encoding="utf-8"):
                     message = json.loads(line)
                     self.messages.append(message)
-                    if message["type"] == "hello": self.send(type="welcome", version=2, symbols=["GOLD"])
+                    if message["type"] == "hello": self.send(type="welcome", version=3, symbols=["GOLD"])
                     if message["type"] == "snapshot" and self.acks: self.send(type="ack", seq=message["seq"])
             except OSError:
                 pass
@@ -376,8 +376,12 @@ class FakeCoordinator:
         eventually(f"resultado de {magic}", found, seconds)
         return found()
 
+    def ask(self, request, action, position, **fields):
+        fields = dict(expires_at=self.last("snapshot")["taken_at"] + 5000) | fields
+        self.send(type="manage", request=request, action=action, position=str(position), **{k: v for k, v in fields.items() if v is not None})
+
     def manage(self, request, action, position, seconds=3, **fields):
-        self.send(type="manage", request=request, action=action, position=str(position), **fields)
+        self.ask(request, action, position, **fields)
         return self.managed(request, seconds)
 
     def managed(self, request, seconds=3):
@@ -450,7 +454,7 @@ def informa_para_el_panel(office):
     a = office.terminal(A)
     office.settle(a)
     hello = fake.last("hello")
-    assert hello["version"] == 2
+    assert hello["version"] == 3
     gold = fake.last("symbols")["symbols"][0]
     assert (gold["name"], gold["digits"], gold["tick_size"], gold["tick_value"]) == ("GOLD", 2, 0.01, 1)
     assert fake.last("snapshot")["trade_problem"] == ""
@@ -715,6 +719,11 @@ def maestra_gestionada(office):
         fake.order(77, command, n + 1, **fields)  # órdenes de copia, con el magic de una posición suya
         refuses(m, fake.result(77, n + 1)[0] | {"retcode": 0}, "la maestra no copia", [0, 3, 0])
 
+    for n, expires_at in ((20, 5), (21, 0), (22, None)):  # caducada, o sin decir cuándo
+        reason = "no dice cuándo caduca" if expires_at is None else "caducada"
+        refuses(m, fake.manage(n, "close", id, expires_at=expires_at), reason, [0, 3, 0])
+        refuses(m, fake.manage(n + 10, "change", id, sl=1.0, expires_at=expires_at), reason, [0, 3, 0])
+
     m.set("gone", 1)  # la posición desaparece justo después de elegirla
     refuses(m, fake.manage(6, "close", id), "ya no existe", [0, 3, 0])
     refuses(m, fake.manage(7, "change", id, sl=1.0), "ya no existe", [0, 3, 0])
@@ -724,18 +733,18 @@ def maestra_gestionada(office):
     m.set("algo", 1)
 
     m.set("latency", 800)
-    fake.send(type="manage", request=9, action="close", position=str(other))
+    fake.ask(9, "close", other)
     time.sleep(0.5)
     assert m.state["pending"] == 1 and fake.last("snapshot")["in_flight"] == [] and not [x for x in fake.all("managed") if x["request"] == 9]
     assert fake.managed(9)["retcode"] == 10009 and [p["id"] for p in m.positions] == [id]
-    fake.send(type="manage", request=10, action="close", position=str(id))
+    fake.ask(10, "close", id)
     time.sleep(0.3)
     m.close(id, 0.5)  # la cierra el usuario con la petición ya en camino
     answer = fake.managed(10)
     assert answer["sent"] and answer["retcode"] == 10036 and not m.positions and sent(m) == [0, 3, 2], answer
 
     id = m.open()
-    fake.send(type="manage", request=11, action="close", position=str(id))
+    fake.ask(11, "close", id)
     time.sleep(0.3)
     fake.send(type="refused", reason="prueba")  # diez segundos sin conexión: la respuesta espera
     eventually("se cierra sin conexión", lambda: not m.positions and not m.state["pending"])
@@ -800,12 +809,111 @@ def gestion_sin_respuesta(office):
     assert not m.positions and m.state["opens"] == 0
 
 
+class Panel:
+    """Un panel conectado al coordinador real."""
+    def __init__(self, office, version=2):
+        self.socket, self.messages, self.last_id = socket.create_connection(("127.0.0.1", office.port)), [], 0
+        threading.Thread(target=self.read, daemon=True).start()
+        self.send(type="panel", version=version, key="k", read_only=False)
+
+    def read(self):
+        try:
+            for line in self.socket.makefile(encoding="utf-8"): self.messages.append(json.loads(line))
+        except OSError:
+            pass
+
+    def send(self, **message): self.socket.sendall((json.dumps(message) + "\n").encode())
+    @property
+    def state(self): return next((m for m in reversed(self.messages) if m["type"] == "state"), None)
+
+    def ask(self, action, position, **fields):
+        """La respuesta y, si es para la maestra y se acepta, cómo acabó."""
+        self.last_id += 1
+        id = f"p{self.last_id}"
+        self.send(type="request", id=id, action=action, position=str(position), **fields)
+        def answer(kind): return next((m for m in self.messages if m["type"] == kind and m["id"] == id), None)
+        eventually("se contesta", lambda: answer("reply"))
+        if not answer("reply")["ok"] or action == "close_copy": return answer("reply")["ok"], answer("reply")["error"]
+        eventually("se sabe cómo acabó", lambda: answer("outcome"))
+        return answer("outcome")["ok"], answer("outcome")["error"]
+
+
+def panel_gestiona(office):
+    m, a, b = office.terminal(MASTER, manage=True), office.terminal(A), office.terminal(B)
+    office.settle(m, a, b)
+    panel = Panel(office)
+    def copied(id):
+        eventually("se copia", lambda: a.copy and b.copy and office.states()[-2:] == ["Open"] * 2)
+        eventually("se ve", lambda: [p["id"] for p in panel.state["accounts"][0]["positions"]] == [str(id)])
+    def settled(): time.sleep(0.7)  # la foto siguiente
+    id = m.open()
+    copied(id)
+    assert panel.ask("move", id, sl=3595.0) == (True, None)
+    eventually("el SL llega a las copias", lambda: a.copy["sl"] == b.copy["sl"] == 3595)
+    assert [(p["sl"], p["tp"]) for p in m.positions] == [(3595, 3620)]
+    settled()
+    assert panel.ask("move", id, sl=0) == (True, None)
+    eventually("y se quita", lambda: a.copy["sl"] == b.copy["sl"] == 0)
+    settled()
+    assert panel.ask("move", id, sl=3700.0) == (False, "En una compra, el SL debe quedar por debajo del precio.")
+    m.set("code", 10016)
+    assert panel.ask("move", id, sl=3595.0) == (False, "El bróker lo rechazó: está demasiado cerca del precio.")
+    m.set("code", 0)
+    settled()
+
+    assert panel.ask("close_copy", id, account=str(A)) == (True, None)
+    eventually("se cierra solo esa", lambda: not a.copy and sorted(office.states()) == ["Closed", "Open"])
+    assert b.copy and [p["id"] for p in m.positions] == [id]
+    assert panel.ask("close_copy", id, account=str(A)) == (False, "Esa copia ya está cerrada en Seguidora 1.")
+
+    m.set("latency", 7000)  # el bróker contesta cuando ya se ha dicho que no se sabe
+    began = time.time()
+    assert panel.ask("move", id, tp=3650.0) == (False, "No se ha podido confirmar. Mira el TP que muestra la cuenta antes de repetir.")
+    assert 4.9 <= time.time() - began <= 6, time.time() - began
+    eventually("se avisa al saberse", lambda: any("contestó tarde" in n["text"] and n["text"].endswith("Se hizo.") for n in panel.state["notices"]))
+    m.set("latency", 100)
+    settled()
+    assert m.state["changes"] == 4 and m.positions[0]["tp"] == 3650, m.state  # una por petición, con la rechazada
+
+    assert panel.ask("close", id) == (True, None)
+    eventually("se cierra todo", lambda: not m.positions and not b.copy and office.states() == ["Closed"] * 2)
+    settled()
+    assert panel.ask("close", id) == (False, "Esa posición ya no está abierta en la maestra.")
+    assert [t.state["opens"] for t in (m, a, b)] == [0, 1, 1] and m.state["closes"] == 1
+
+    settled()
+    id = m.open()
+    copied(id)
+    m.set("algo", 0)
+    eventually("se sabe", lambda: panel.state["accounts"][0]["trade_problem"])
+    ok, error = panel.ask("close", id)
+    assert not ok and "trading algorítmico" in error and "Actívalo" in error, error
+    m.set("algo", 1)
+    eventually("se sabe", lambda: not panel.state["accounts"][0]["trade_problem"])
+    assert panel.ask("close", id) == (True, None)
+    eventually("se cierra todo", lambda: office.all("Closed", 2))
+
+
+def panel_sin_permiso(office):
+    m, a, b = office.staffed()
+    panel = Panel(office)
+    id = m.open()
+    eventually("se copia", lambda: office.all("Open"))
+    eventually("se ve", lambda: panel.state["accounts"][0]["positions"])
+    for action, fields in (("close", {}), ("move", {"sl": 3595.0})):
+        ok, error = panel.ask(action, id, **fields)
+        assert not ok and "Activa «Maestra: autorizo mover y cerrar desde el panel»" in error, error
+    assert panel.ask("close_copy", id, account=str(B)) == (True, None)  # esa no depende de la maestra
+    eventually("se cierra", lambda: not b.copy)
+    assert m.positions and a.copy and (m.state["changes"], m.state["closes"]) == (0, 0)
+
+
 LOTS = {A: '{ modo = "multiplicador", factor = 0.5 }', B: '{ modo = "proporcional" }'}
 TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrada_durante_la_caida, respuestas_perdidas,
          respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
          reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas,
          informa_para_el_panel, cerradas, velas, velas_sin_descargar, velas_lentas,
-         maestra_gestionada, maestra_sin_permiso, gestion_sin_respuesta]
+         maestra_gestionada, maestra_sin_permiso, gestion_sin_respuesta, panel_gestiona, panel_sin_permiso]
 
 
 def run(item):

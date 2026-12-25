@@ -5,7 +5,7 @@ TCP en `127.0.0.1`, un objeto JSON por línea (máximo 1 MiB, salvo la respuesta
 - Los identificadores de cuenta, posición y `magic` viajan como texto.
 - `taken_at`, `expires_at` y `at` son `GetTickCount64`. `server_time`, `opened_at` y `since` son milisegundos de la hora del bróker.
 - Un precio de SL o TP igual a cero significa "sin valor".
-- La versión actual es la 2; `hello` y `welcome` la llevan.
+- La versión actual es la 3; `hello` y `welcome` la llevan. Un EA de otra versión se rechaza, y dice cuál tiene y cuál se espera: el EA y el coordinador se actualizan a la vez. La del panel va aparte y es la 2.
 
 ## Del EA
 
@@ -52,12 +52,14 @@ Un número imposible en una foto, en `closed` o en `candles` cierra la conexión
 | `symbols` | Sustituye los símbolos de `welcome` y envía sus datos. Son los configurados, siempre, los de sus copias sin terminar y los de sus posiciones abiertas |
 | `closed_since` | Envía en `closed` las posiciones cerradas desde `since`, hora del bróker |
 | `chart` | Sustituye los símbolos de los que envía `candles`. Solo se manda a la maestra, como mucho una vez por segundo: lo que miran los paneles, y vacío cuando no queda ninguno |
-| `manage` | Cambia (`action: "change"`, con `sl` y `tp`) o cierra (`action: "close"`) la posición `position` y contesta `managed`. Un `sl` o `tp` ausente conserva el que tenga |
+| `manage` | Cambia (`action: "change"`, con `sl` y `tp`) o cierra (`action: "close"`) la posición `position` y contesta `managed`. Un `sl` o `tp` ausente conserva el que tenga. Pasado `expires_at`, o si falta, no la envía |
 | `refused` | Muestra el motivo. El coordinador cierra la conexión |
 
 ## Órdenes
 
-`order` es solo para las seguidoras: la maestra las rechaza todas, porque nunca abre. `manage` es solo para la maestra: exige su propio permiso en los parámetros del EA, apagado de fábrica, y que la posición exista, con cualquier `magic`. Su número de petición es independiente del de las órdenes y no figura en `in_flight`.
+`order` es solo para las seguidoras: la maestra las rechaza todas, porque nunca abre. `manage` es solo para la maestra: exige su propio permiso en los parámetros del EA, apagado de fábrica, y que la posición exista, con cualquier `magic`. Su número de petición es independiente del de las órdenes y no figura en `in_flight`. No se repite entre arranques del coordinador: una respuesta de antes no puede pasar por una de ahora.
+
+**Caducidad de `manage`.** `expires_at` son 5 segundos desde que la petición del panel llega al coordinador. El EA lo mira justo antes de enviarla al bróker. Pasado ese momento sin respuesta, el coordinador dice que no se ha podido confirmar y no la repite: desde entonces solo puede ejecutarse si ya estaba en el bróker. La respuesta que llegue después deja un aviso. Un `managed` con un número desconocido, o de una seguidora, se ignora y sale en la consola.
 
 Antes de cualquiera, el EA comprueba que la cuenta es demo y es la autorizada en sus parámetros, y que ha recibido un `ack` hace menos de 3 segundos. En `close`, `change` y `reduce`, además, que la posición existe y tiene el `magic` de la orden.
 
@@ -79,14 +81,25 @@ La aplicación del panel se conecta al mismo puerto. Se distingue por el `type` 
 | `panel` | Lo primero: versión, clave local y `read_only`. Si no vale, la respuesta es `refused` y se cierra |
 | `request` | Pide una `action`, con un `id` de hasta 100 letras que se repite en la respuesta |
 
-Con `read_only: true` solo se admite `history`. De momento funcionan `history` y `chart`, con 8 símbolos como máximo y sin caracteres de control: sustituye a la lista anterior de esa conexión. Las demás acciones contestan «Aún no disponible».
+Con `read_only: true` solo se admite `history`. `chart` admite 8 símbolos como máximo y sin caracteres de control, y sustituye a la lista anterior de esa conexión.
+
+Un campo que falta, que sobra o que es `null` sin deber serlo hace que no se entienda la petición. Salvo en `chart` y `history`, un `id` que ya se usó se rechaza, también desde otra conexión: cada proceso del panel debe usar los suyos. El coordinador recuerda los 10.000 últimos desde que arrancó.
+
+| Acción | Qué hace |
+|---|---|
+| `move` | Cambia el `sl`, el `tp` o los dos de una posición de la maestra; cero lo quita. Se compara con su última foto, que debe ser reciente: solo viaja lo que cambia, y si no cambia nada se rechaza. Un valor en el lado equivocado del precio, o que no es múltiplo de `tick_size`, también |
+| `close` | Cierra una posición de la maestra. Las copias se cierran después con sus reglas |
+| `close_copy` | Cierra la copia de esa operación en una seguidora, e insiste hasta conseguirlo. No depende de la maestra |
+| `pause`, `lot`, `symbol` | Cambian un ajuste. Se contesta cuando está guardado y aplicado, o por qué no |
+
+A la maestra se le manda una sola petición a la vez, y la siguiente espera a una foto posterior a la respuesta. No se guarda nada para después: si no está conectada, no manda fotos o no tiene permiso, se rechaza en el acto.
 
 | Al panel | Cuándo |
 |---|---|
 | `state` | Al conectar, cuando algo cambia y, aunque nada cambie, al menos cada 2 s. Como mucho, cada 250 ms |
 | `candles` | Tras `chart`: todas las que haya, hasta 120, con `reset: true`, y después las nuevas |
 | `reply` | Una vez por petición: si se acepta, y en `history`, los datos. Si no se entiende, `ok` es falso y la conexión sigue; sin un `id` legible, va vacío |
-| `outcome` | Tras `move` o `close` aceptados: lo que respondió la maestra. Todavía no se usa |
+| `outcome` | Una vez tras cada `move` o `close` aceptado, solo a quien lo pidió: lo que respondió la maestra, o que no se sabe si pasan 5 segundos. Aceptado quiere decir enviado; hecho está cuando lo enseña una foto. `master_order` es lo que se está haciendo |
 
 - `at` es la hora en que se construyó el estado. Si pasan 6 s sin ninguno, el panel da la conexión por caída y vuelve a conectar: el coordinador puede estar parado con la conexión abierta.
 - Todas las horas son del PC, en milisegundos desde 1970. Mientras no se conoce la hora del bróker, `opened_at` es `null` y las velas esperan.

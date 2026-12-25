@@ -3,90 +3,18 @@
 #[allow(dead_code)] // cada archivo de pruebas usa una parte
 mod common;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpStream};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, sleep};
+use std::io::{ErrorKind, Read};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use common::*;
+use common::{panel_hello as hello, *};
 use coordinator::config::Settings;
 use coordinator::notice::{self, Names};
-use coordinator::panel::{CopyStatus, PanelState, ToPanel};
+use coordinator::panel::{CopyStatus, PanelState};
 use coordinator::protocol::{Id, Position, WireSide};
 use copier_core::*;
 
 const REQUESTS: &str = include_str!("../../protocol/from_panel.jsonl");
-const NOT_YET: &str = "Aún no disponible";
-
-/// La aplicación del panel: guarda todo lo que recibe.
-struct Panel {
-    stream: TcpStream,
-    seen: Arc<Mutex<(Vec<ToPanel>, bool)>>,
-}
-
-impl Panel {
-    fn open(office: &Office, read_only: bool) -> Panel {
-        let stream = office.raw().stream();
-        stream.set_read_timeout(None).unwrap();
-        let seen: Arc<Mutex<(Vec<ToPanel>, bool)>> = Arc::default();
-        let (reader, shared) = (BufReader::new(stream.try_clone().unwrap()), seen.clone());
-        thread::spawn(move || {
-            for line in reader.lines().map_while(Result::ok) {
-                shared.lock().unwrap().0.push(serde_json::from_str(&line).unwrap());
-            }
-            shared.lock().unwrap().1 = true;
-        });
-        let panel = Panel { stream, seen };
-        panel.send(&hello(2, "k", read_only));
-        panel
-    }
-
-    fn send(&self, line: &str) {
-        (&self.stream).write_all(format!("{line}\n").as_bytes()).unwrap();
-    }
-
-    fn all<T>(&self, pick: impl FnMut(&ToPanel) -> Option<T>) -> Vec<T> {
-        self.seen.lock().unwrap().0.iter().filter_map(pick).collect()
-    }
-
-    fn states(&self) -> Vec<PanelState> {
-        self.all(|m| if let ToPanel::State(state) = m { Some(state.clone()) } else { None })
-    }
-
-    /// Cierto si el último estado cumple la condición.
-    fn shows(&self, condition: impl Fn(&PanelState) -> bool) -> bool {
-        self.states().last().is_some_and(condition)
-    }
-
-    /// `reset` y las horas de apertura de cada mensaje de velas de ese símbolo.
-    fn candles(&self, name: &str) -> Vec<(bool, Vec<i64>)> {
-        self.all(|m| match m {
-            ToPanel::Candles(c) if c.symbol == name => Some((c.reset, c.candles.iter().map(|c| c.0).collect())),
-            _ => None,
-        })
-    }
-
-    /// La respuesta a esa petición: `ok` y el error.
-    fn reply(&self, wanted: &str) -> (bool, String) {
-        let find = || {
-            self.all(|m| match m {
-                ToPanel::Reply { id, ok, error, .. } if id == wanted => Some((*ok, error.clone().unwrap_or_default())),
-                _ => None,
-            })
-        };
-        eventually("se contesta", || !find().is_empty());
-        find().remove(0)
-    }
-
-    fn close(self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
-    }
-}
-
-fn hello(version: u32, key: &str, read_only: bool) -> String {
-    format!(r#"{{"type":"panel","version":{version},"key":"{key}","read_only":{read_only}}}"#)
-}
 
 fn chart(id: &str, symbols: &str) -> String {
     format!(r#"{{"type":"request","id":"{id}","action":"chart","symbols":[{symbols}]}}"#)
@@ -253,6 +181,7 @@ fn a_read_only_panel_can_only_ask_for_history() {
     let office = Office::open();
     let master = office.terminal(MASTER);
     let (reader, normal) = (Panel::open(&office, true), Panel::open(&office, false));
+    eventually("se conoce a la maestra", || normal.shows(|s| s.accounts[0].balance.is_some()));
     for line in REQUESTS.lines().skip(1) {
         reader.send(line);
         normal.send(line);
@@ -262,7 +191,11 @@ fn a_read_only_panel_can_only_ask_for_history() {
         let refused = |error: &str| (false, error.to_string());
         let expected = if id == "a2" { accepted.clone() } else { refused("Esta conexión solo puede consultar") };
         assert_eq!(reader.reply(id), expected, "{id}");
-        let expected = if number < 2 { accepted } else { refused(NOT_YET) };
+        let expected = match number {
+            2 | 3 => refused("Esa posición ya no está abierta en la maestra."),
+            4 => refused("Esa operación no se copió en Seguidora 1."),
+            _ => accepted, // también los ajustes
+        };
         assert_eq!(normal.reply(id), expected, "{id}");
     }
     eventually("solo cuenta la normal", || master.with(|t| t.charts == [["GOLD"]]));
