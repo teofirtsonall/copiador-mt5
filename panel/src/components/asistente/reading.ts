@@ -16,7 +16,7 @@ const fits = (list: unknown, size: number): boolean => Array.isArray(list) && li
 function shows({ typeName, props }: ElementNode): boolean {
   if (typeName === "Answer") return listOf(props.children).some((child) => isElement(child) && shows(child));
   if (typeName === "Text") return props.text !== "";
-  return typeName === "DayChart" ? listOf(props.days).length > 0 : typeName !== "Column" && typeName !== "Series";
+  return typeName !== "Column" && typeName !== "Series"; // una gráfica sin días lo dice
 }
 
 /** Tiene todo lo que dice tener: el intérprete no compara las celdas con las columnas, ni los valores con los nombres. */

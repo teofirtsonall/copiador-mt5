@@ -3,7 +3,7 @@ import type { NextRequest } from "next/server";
 import { validSymbol } from "@/lib/setting";
 import type { LiveMessage } from "@/lib/types";
 import { live } from "@/server/command";
-import { PanelError, refuse } from "@/server/error";
+import { PanelError, refuse, unexpected } from "@/server/error";
 
 /** Lo que puede acumular una pestaña que no lee. Al pasarse se corta: al volver, el navegador reconecta. */
 const MAX_WAITING = 1024 * 1024;
@@ -34,7 +34,7 @@ export function GET(request: NextRequest) {
           leave = live(send, symbol);
         } catch (error) {
           // Como mensaje y no como error HTTP: así el navegador lo enseña y vuelve a intentarlo.
-          const reason = error instanceof PanelError ? error.message : "Fallo interno del panel";
+          const reason = error instanceof PanelError ? error.message : unexpected(error);
           send({ type: "connection", status: "down", reason });
           return end(() => controller.close());
         }

@@ -36,7 +36,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </header>
       <div className="notes">
         {warning && <p className="ban" role="alert">{warning}</p>}
-        <PauseBanners state={warning ? null : state} />
+        <PauseBanners state={state} cut={warning !== null} />
       </div>
       {children}
     </div>

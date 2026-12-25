@@ -62,6 +62,24 @@ test("lo que no es un programa es texto", () => {
   expect(read(`Aquí tienes:\n${OPEN}`)).toMatchObject({ before: "Aquí tienes:", whole: false });
 });
 
+test("lo último de un texto terminado no se borra", () => {
+  for (const text of ["Todo va bien.\ngracias", "Las que faltan:\nninguna", "Usa `SL`", "`SL` y `TP`"]) {
+    expect(partsOf(text), text).toEqual({ before: text, program: "", after: "", broken: false });
+  }
+  expect(read(`${TABLE}\ngracias`)).toMatchObject({ after: "gracias", drawn: true, whole: true });
+  expect(read(`Usa \`SL\`:\n${TABLE}\nO \`TP\``)).toMatchObject({ before: "Usa `SL`:", after: "O `TP`", whole: true });
+  // Si puede ser un nombre del programa a medias, es que se cortó.
+  expect(read('root = Answer([intro, chart])\nintro = Text("Hola")\ncha')).toMatchObject({ after: "", whole: false });
+  expect(read('intro = Text("Hola")\nchart = Text("Dos")\nroo')).toMatchObject({ after: "", whole: false });
+});
+
+test("los restos de código tras una sentencia no se leen", () => {
+  for (const rest of [";", " ;", " # fin", "; # fin", ";\n"]) {
+    expect(read(`${TABLE}${rest}`), rest).toMatchObject({ before: "", after: "", drawn: true, whole: true });
+    expect(read(`${TABLE}${rest}\nAdiós.`), rest).toMatchObject({ after: "Adiós.", whole: true });
+  }
+});
+
 test("se quitan las marcas del Gateway, y solo esas", () => {
   expect(unwrapped(`${OPEN}root = 1${END}`)).toBe("root = 1");
   expect(unwrapped(`Hola.${OPEN}root = 1${END}Adiós.`)).toBe("Hola.\nroot = 1\nAdiós.");
@@ -70,7 +88,7 @@ test("se quitan las marcas del Gateway, y solo esas", () => {
 
 test("una respuesta a la que le falta una parte no pasa por entera", () => {
   const good = ['root = Text("Hola")', 'x = Answer([Text("Hola")])', 'root = Answer([Bars(["a", "b"], ["20,5", null])])', 'root = Answer([Table([Column("A")], [])])',
-    'root = Answer([DayChart(["2026-12-21"], [Series("a", [null])])])', 'root = Answer([Table([Column("A"), Column("B")], [["x", false], ["y", null]])])'];
+    'root = Answer([DayChart(["2026-12-21"], [Series("a", [null])])])', 'root = Answer([Text("Nada"), DayChart([], [])])', 'root = Answer([DayChart([], [Series("a", [])])])', 'root = Answer([Table([Column("A"), Column("B")], [["x", false], ["y", null]])])'];
   for (const text of good) expect(read(text), text).toMatchObject({ drawn: true, whole: true });
   const partial = [
     'root = Answer([Text("a"), b])', 'root = Answer([Text("a")])\nb = Text("suelto")', 'root = Answer([Text("a"), Bars("a", [1])])', 'root = Answer([Text("a"), Nada()])',

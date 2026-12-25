@@ -151,16 +151,23 @@ export const reconnected = (setting: Setting, cutAt: number): Setting =>
 
 /**
  * Lo que dice `pause_unsaved`, con lo que hay que hacer. El estado no dice cuál es la que falta en el archivo: vale
- * para cualquiera de las puestas. Sin ninguna, solo puede ser una quitada que el archivo aún tiene.
+ * para cualquiera de las puestas. Sin ninguna, solo puede ser una quitada que el archivo aún tiene. Sin conexión es lo
+ * último que se supo: no hay botón con que guardarla, y el coordinador puede estar cerrado.
  */
-export function unsavedText(state: PanelState): string {
+export function unsavedText(state: PanelState, connected = true): string {
   const own = state.accounts.filter((a) => a.paused).map((a) => a.name);
   if (!state.paused && !own.length) {
+    if (!connected) return "config.toml dice que hay una pausa puesta que aquí se había quitado: al abrir o reiniciar el coordinador volverá. Para evitarlo, quita antes pausada = true de config.toml.";
     return "config.toml dice que hay una pausa puesta que aquí se ha quitado: al reiniciar el coordinador volvería. Para evitarlo, quita pausada = true de config.toml.";
   }
   const place = !own.length ? "al principio" : state.paused ? "al principio la general, y debajo de su cuenta la de una seguidora" : "debajo de su cuenta";
-  return "Las pausas de ahora no son las que dice config.toml: al reiniciar el coordinador cambiarían. La que no esté guardada se perdería: "
-    + `para conservarla, antes de reiniciar guárdala o escribe pausada = true en config.toml, ${place}.`
+  const removed = "Si has quitado otra, borra su pausada = true, o volvería.";
+  if (!connected) {
+    return "Las pausas que había no son las que dice config.toml. La que no esté guardada se perderá al abrir o reiniciar el coordinador: "
+      + `para conservarla, escribe antes pausada = true en config.toml, ${place}. ${removed}`;
+  }
+  return "Las pausas de ahora no son las de config.toml: al reiniciar cambiarían. La que no esté guardada se perdería: "
+    + `para conservarla, antes de reiniciar guárdala o escribe pausada = true en config.toml, ${place}. ${removed}`
     + (own.length ? ` La de ${listed(own)} se guarda en Operar, en su cuenta.` : "");
 }
 

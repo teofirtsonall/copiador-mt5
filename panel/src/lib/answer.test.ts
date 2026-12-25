@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-import { amountText, cellText, knownOps, linksOf, minus, numberOf, turnsOf } from "./answer";
+import { amountOf, amountText, cellText, knownOps, linksOf, minus, numberOf, turnsOf } from "./answer";
 
 const NOW = new Date(2026, 11, 24, 11, 1);
 
@@ -36,6 +36,21 @@ test("cada celda, con el formato del panel", () => {
   // Lo que no es ni texto ni número no rompe nada. Una celda que falta queda vacía: «Sin dato» es otra cosa.
   for (const kind of ["text", "money", "count"] as const) expect([true, false, undefined, { a: 1 }, [1], NaN].map((v) => cellText(v, kind, NOW))).toEqual(["Sí", "No", "", "", "", ""]);
   expect(cellText(3, "otra" as "count", NOW)).toBe("3");
+});
+
+test("un precio escrito con un punto y tres cifras se lee como los demás de su columna, o se deja como está", () => {
+  const price = (value: unknown, others: unknown[] = []) => cellText(value, "price", NOW, [value, ...others]);
+  // Pueden ser 1085 o 1,085, y no hay con qué saberlo.
+  expect([price("1.085"), price("3.644"), price("1.085", [null, "Abierta", "1.090"])]).toEqual(["1.085", "3.644", "1.085"]);
+  expect([price("1.085", [1.0851]), price("1.085", ["1,0851", 1.1]), price("1.085", ["1.08512"])]).toEqual(["1,085", "1,085", "1,085"]);
+  expect([price("3.644", [3651.1]), price("3.644", ["3.651,10"])]).toEqual(["3.644,00", "3.644,00"]);
+  // Con otros símbolos en la columna, o lejos de los dos, tampoco se sabe.
+  expect([price("1.085", [1.0851, 3644.02]), price("1.085", [156.3])]).toEqual(["1.085", "1.085"]);
+  // Lo que solo puede leerse de una forma no necesita a los demás.
+  expect([price("0.250"), price("1.08512"), price("1.234.567"), price("3.644,02"), price(1.085)]).toEqual(["0,25", "1,08512", "1.234.567,00", "3.644,02", "1,085"]);
+  expect(cellText("1.085", "seconds", NOW)).toBe("1.085");
+  expect(amountOf("1.085", "price", [1.1])).toBe(1.085);
+  expect(amountOf("1.085", "price")).toBeNull();
 });
 
 const op = (ref: string | undefined, abierta: string) => ({ ...(ref ? { ref } : {}), abierta, simbolo: "GOLD", sentido: "compra", cuentas: [] });

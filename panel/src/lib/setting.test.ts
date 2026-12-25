@@ -119,14 +119,19 @@ test("un rechazo de antes de un corte se olvida al volver: puede haberse reinici
 });
 
 test("qué pausas pueden perderse al reiniciar, y cómo conservarlas", () => {
-  const differ = "Las pausas de ahora no son las que dice config.toml: al reiniciar el coordinador cambiarían.";
+  const differ = "Las pausas de ahora no son las de config.toml: al reiniciar cambiarían.";
   const keep = "La que no esté guardada se perdería: para conservarla, antes de reiniciar guárdala o escribe pausada = true en config.toml,";
+  const removed = "Si has quitado otra, borra su pausada = true, o volvería.";
   const own = state((s) => { s.accounts[2].paused = true; });
-  expect(unsavedText(paused)).toBe(`${differ} ${keep} al principio.`);
-  expect(unsavedText(own)).toBe(`${differ} ${keep} debajo de su cuenta. La de Seguidora 2 se guarda en Operar, en su cuenta.`);
+  expect(unsavedText(paused)).toBe(`${differ} ${keep} al principio. ${removed}`);
+  expect(unsavedText(own)).toBe(`${differ} ${keep} debajo de su cuenta. ${removed} La de Seguidora 2 se guarda en Operar, en su cuenta.`);
   expect(unsavedText({ ...own, paused: true }))
-    .toBe(`${differ} ${keep} al principio la general, y debajo de su cuenta la de una seguidora. La de Seguidora 2 se guarda en Operar, en su cuenta.`);
+    .toBe(`${differ} ${keep} al principio la general, y debajo de su cuenta la de una seguidora. ${removed} La de Seguidora 2 se guarda en Operar, en su cuenta.`);
   expect(unsavedText(state())).toBe("config.toml dice que hay una pausa puesta que aquí se ha quitado: al reiniciar el coordinador volvería. Para evitarlo, quita pausada = true de config.toml.");
+  // Sin conexión no hay botón con que guardarla, y el coordinador puede estar cerrado.
+  const offline = "Las pausas que había no son las que dice config.toml. La que no esté guardada se perderá al abrir o reiniciar el coordinador: para conservarla, escribe antes pausada = true en config.toml,";
+  expect(unsavedText(own, false)).toBe(`${offline} debajo de su cuenta. ${removed}`);
+  expect(unsavedText(state(), false)).toBe("config.toml dice que hay una pausa puesta que aquí se había quitado: al abrir o reiniciar el coordinador volverá. Para evitarlo, quita antes pausada = true de config.toml.");
 });
 
 test("lo leído se quita en el acto, pero no lo que está en curso ni el freno del doble clic", () => {

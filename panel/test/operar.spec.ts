@@ -453,6 +453,7 @@ const lotNote = (page: Page) => side(page).locator(".lot .msg");
 const save = (page: Page) => side(page).getByRole("button", { name: "Guardar" });
 const PAUSED = "En pausa: lo que abras en la maestra no se copia, tampoco al reanudar. Las copias abiertas la siguen igual, también al cerrar.";
 const LOSES = "La que no esté guardada se perdería: para conservarla, antes de reiniciar guárdala o escribe pausada = true en config.toml,";
+const LOST = "La que no esté guardada se perderá al abrir o reiniciar el coordinador: para conservarla, escribe antes pausada = true en config.toml, al principio.";
 const RESUMED = "Copia reanudada: se copia lo que abras a partir de ahora. Lo abierto en pausa, o justo al reanudar, no.";
 const INVALID = "El factor debe ser un número mayor que 0 y como mucho 100.";
 /** Más que lo que dura ocupado un botón de pausa: el segundo clic de un doble clic. */
@@ -510,15 +511,32 @@ test("una pausa que no se puede guardar vale igual, y se dice", async ({ page, o
   // Ya leído, queda lo que sigue siendo verdad, también en las demás pantallas.
   await notes(page).getByRole("button", { name: "Entendido" }).click();
   await expect(notes(page)).not.toContainText("Motivo:");
-  await expect(notes(page)).toContainText("Las pausas de ahora no son las que dice config.toml: al reiniciar el coordinador cambiarían.");
+  await expect(notes(page)).toContainText("Las pausas de ahora no son las de config.toml: al reiniciar cambiarían.");
   await page.getByRole("link", { name: "Ajustes" }).click();
-  await expect(notes(page)).toContainText("al reiniciar el coordinador cambiarían");
+  await expect(notes(page)).toContainText("al reiniciar cambiarían");
   await calm(page);
   // Pedirla otra vez la guarda, sin dejar de estar en pausa.
   settings.problem = null;
   await notes(page).getByRole("button", { name: "Guardar la pausa" }).click();
   await expect(notes(page)).toHaveText(`${PAUSED}La pausa está guardada en config.toml.`);
   expect(settings.asked.map((a) => a.paused)).toEqual([true, true]);
+});
+
+test("una pausa sin guardar se sigue diciendo si se corta o el coordinador no admite al panel", async ({ page, office: { settings, fake } }) => {
+  await open(page);
+  settings.problem = EDITED;
+  await pauseAll(page).click();
+  await expect(notes(page)).toContainText(unsaved("El copiado", "al principio", EDITED));
+  await fake.stop();
+  await expect(alert(page)).toContainText("Sin conexión con el coordinador.");
+  await expect(notes(page)).toContainText(LOST);
+  await expect(notes(page).getByRole("button")).toHaveCount(0);
+  await fits(page);
+  await photo(page, "pausa-sin-guardar-y-corte");
+  fake.refusal = "la clave local no coincide";
+  await fake.listen();
+  await expect(alert(page)).toContainText("reinicia el coordinador y el panel.");
+  await expect(notes(page)).toContainText(LOST);
 });
 
 test("la pausa de una cuenta que no se puede guardar se dice arriba, entera, y se puede guardar después", async ({ page, office: { settings } }) => {
@@ -726,6 +744,17 @@ test("si no se sabe si se pausó, se dice, y manda lo que muestra el estado", as
   fake.push({ paused: true });
   await expect(notes(page)).toHaveText(PAUSED);
   expect(settings.asked).toEqual([]);
+});
+
+test("si no se sabe si se guardó el lotaje, no se dice que sigue sin guardar", async ({ page, office: { fake }, local }) => {
+  local.expected = /50[34]/;
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  fake.answer = () => null;
+  await factor(page).fill("0,3");
+  await save(page).click();
+  await expect(lotNote(page)).toHaveText("El coordinador no ha respondido. No se sabe si lo ha hecho. Ahora es × 0,50. Descartar", { timeout: 8000 });
+  await expect(factor(page)).toHaveValue("0,3");
 });
 
 test("sin coordinador no se puede pausar ni cambiar el lotaje, y se ve", async ({ page, office: { settings, fake } }) => {

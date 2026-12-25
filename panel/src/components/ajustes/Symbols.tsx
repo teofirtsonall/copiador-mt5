@@ -90,7 +90,9 @@ function Row({ state, symbol }: { state: PanelState; symbol: SymbolInfo }) {
     ...slaves.filter((a) => a.account in draft.names && (failed || draft.names[a.account].base !== (aliases[a.account] ?? "")))
       .map((a) => `en ${a.name} se llama ${aliases[a.account] ?? name}`),
   ];
-  const conflict = dirty && current.length > 0 && `${failed ?? "Ha cambiado mientras lo editabas."} Ahora ${current.join("; ")}. Lo tuyo sigue sin guardar.`;
+  // Sin saber si se guardó, no se dice que no.
+  const pending = setting?.phase === "unknown" ? "" : " Lo tuyo sigue sin guardar.";
+  const conflict = dirty && current.length > 0 && `${failed ?? "Ha cambiado mientras lo editabas."} Ahora ${current.join("; ")}.${pending}`;
   const note = [error?.text, conflict].filter(Boolean).join(" ") || (dirty ? "Sin guardar todavía." : setting?.text ?? "");
   const checking = (setting?.done ?? false) || (added?.done === true && added.change.action === "symbol" && added.change.name === name);
   const id = `mensaje-${name}`;

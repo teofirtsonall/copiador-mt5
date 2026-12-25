@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import type { Kind } from "@/lib/answer";
 
-import { ASKED, Bars, DayChart, listOf, Prose, ReadOnly, Table } from "./pieces";
+import { ASKED, Bars, DayChart, listOf, NoDays, Prose, ReadOnly, Table } from "./pieces";
 
 // Las piezas con las que el modelo compone su respuesta: las del boceto y ninguna más. No hay enlaces, botones ni
 // formularios, así que nada de lo que escriba puede parecer que actúa. Al cambiarlas, `npm run generate`.
@@ -62,7 +62,7 @@ const dayChart = defineComponent({
   name: "DayChart",
   description: "Resultados día a día, en USD. days, los días como los da la consulta (\"2026-12-22\"). Como mucho tres series.",
   props: z.object({ days: z.array(z.string()), series: z.array(series.ref) }),
-  component: ({ props }) => (listOf(props.days).length ? <DayChart days={props.days} series={listOf(props.series).map(propsOf<SeriesProps>).map((s) => ({ name: s.name ?? "", values: listOf(s.values) }))} /> : null),
+  component: ({ props }) => (listOf(props.days).length ? <DayChart days={props.days} series={listOf(props.series).map(propsOf<SeriesProps>).map((s) => ({ name: s.name ?? "", values: listOf(s.values) }))} /> : <NoDays />),
 });
 
 const readOnly = defineComponent({

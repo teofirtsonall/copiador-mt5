@@ -164,6 +164,25 @@ b = DayChart(["2026-12-21", "2026-12-22"], [Series("A", [1, -2]), Series("B", [1
   await expect(last(page).getByRole("table").getByRole("row")).toHaveText(["DíaABCD", "Lun 21+1,00+1,00+1,00+1,00", "Mar 22−2,00+2,00+2,00+2,00"]);
 });
 
+test("una semana sin operaciones no es una respuesta incompleta", async ({ page }) => {
+  await record(page, [reply('root = Answer([Text("Esta semana no hubo ninguna."), DayChart([], [])])'), reply("root = Answer([DayChart([], [])])")]);
+  await page.goto("/asistente");
+  await ask(page, "¿Día a día?");
+  await expect(last(page).locator("p")).toHaveText(["Esta semana no hubo ninguna.", "No hay nada que dibujar en esos días."]);
+  await ask(page, "¿Y sin texto?");
+  await expect(last(page)).toHaveText("No hay nada que dibujar en esos días.");
+  await photo(page, "asistente-sin-dias");
+});
+
+test("los precios escritos con un punto no se inventan", async ({ page }) => {
+  await record(page, [reply(`root = Answer([Table([Column("Entrada", "price"), Column("Salida", "price")], [["1.085", "1.085"], [1.0851, null]]), Bars(["A", "B"], ["1.085", 1.1], "price")])`)]);
+  await page.goto("/asistente");
+  await ask(page, "¿A qué precio?");
+  await expect(last(page).getByRole("row")).toHaveText(["EntradaSalida", "1,0851.085", "1,0851Sin dato"]);
+  await expect(last(page).locator("b")).toHaveText(["1,085", "1,10"]);
+  expect((await last(page).locator("i").first().boundingBox())!.width).toBeGreaterThan(100);
+});
+
 test("texto libre", async ({ page }) => {
   const { sent } = await record(page, [reply("Vas bien: -3,20 USD el 2026-12-22.\n\nNada más."), reply("root = Nada(")]);
   await page.goto("/asistente");
@@ -220,9 +239,8 @@ test("una respuesta a la que le falta algo lo dice, y no se cae", async ({ page 
   expect((await last(page).locator("i").first().boundingBox())!.width).toBeGreaterThan(100);
 });
 
-test("mientras llega nunca se ve código", async ({ page }) => {
-  await record(page, []);
-  // La página recibe la respuesta a trozos de verdad, no de una vez. Antes de cargar: OpenUI se guarda `fetch` al empezar.
+/** La página recibe la respuesta a trozos de verdad, no de una vez. Antes de cargar: OpenUI se guarda `fetch` al empezar. */
+async function trickle(page: Page, text: string): Promise<void> {
   await page.addInitScript((text) => {
     const real = window.fetch;
     window.fetch = (input, init) => {
@@ -240,7 +258,12 @@ test("mientras llega nunca se ve código", async ({ page }) => {
         },
       }), { headers: { "content-type": "text/event-stream" } }));
     };
-  }, `Aquí tienes:\n\`\`\`openui-lang\n${STATES}\n\`\`\`\n`);
+  }, text);
+}
+
+test("mientras llega nunca se ve código", async ({ page }) => {
+  await record(page, []);
+  await trickle(page, `Aquí tienes:\n\`\`\`openui-lang\n${STATES}\n\`\`\`\n`);
   await page.goto("/asistente");
   await page.evaluate(() => {
     const seen = new Set<string>();
@@ -253,6 +276,16 @@ test("mientras llega nunca se ve código", async ({ page }) => {
   const seen = await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen]);
   expect(seen.length).toBeGreaterThan(5);
   for (const text of seen) expect(text).not.toMatch(/root|Answer|Table|Column|openui|```|incompleta|llegado mal/);
+});
+
+test("la pieza de «solo consulto» no falla mientras llega", async ({ page }) => {
+  await record(page, []);
+  await trickle(page, 'root = Answer([a, b])\na = Text("Eso no lo hago yo.")\nb = ReadOnly("close")');
+  await page.goto("/asistente");
+  await ask(page, "Ciérrala");
+  await expect(page.getByRole("button", { name: "Preguntar" })).toBeVisible({ timeout: 15000 });
+  await expect(last(page)).toContainText("Yo solo consulto");
+  await expect(last(page).getByRole("alert")).toHaveCount(0);
 });
 
 test("el foco no se pierde al pasar de «Preguntar» a «Parar» y al volver", async ({ page }) => {

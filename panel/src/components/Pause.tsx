@@ -63,9 +63,10 @@ export function PauseNote({ state, account }: Required<Props>) {
   );
 }
 
-/** Lo que hay que saber de las pausas en cualquier pantalla. */
-export function PauseBanners({ state }: { state: PanelState | null }) {
+/** Lo que hay que saber de las pausas en cualquier pantalla. Sin conexión, solo que una puede perderse: el aviso del corte puede pedir reiniciar. */
+export function PauseBanners({ state: last, cut }: { state: PanelState | null; cut: boolean }) {
   const settings = useSettings();
+  const state = cut ? null : last;
   const general = settings.of(keyOf());
   const wrong = [undefined, ...(state?.accounts ?? [])].flatMap((account) => {
     const [key, setting] = [keyOf(account), settings.of(keyOf(account))];
@@ -82,6 +83,7 @@ export function PauseBanners({ state }: { state: PanelState | null }) {
     phase === "refused" && change.action === "pause" && change.paused && change.account === on[0] && text.includes("pausada = true"));
   return (
     <div role="status">
+      {cut && last?.pause_unsaved && <p className="ban">{unsavedText(last, false)}</p>}
       {state?.paused && (
         <p className="ban">En pausa: lo que abras en la maestra no se copia, tampoco al reanudar. Las copias abiertas la siguen igual, también al cerrar.</p>
       )}

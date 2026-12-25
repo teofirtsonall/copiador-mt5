@@ -248,6 +248,16 @@ test("si falta en una cuenta, pide su nombre allí", async ({ page, office }) =>
   expect(settings.asked.every((a) => a.max_deviation === 0.5)).toBe(true);
 });
 
+test("si no se sabe si se guardó, no se dice que sigue sin guardar", async ({ page, office: { fake }, local }) => {
+  local.expected = /50[34]/;
+  await open(page);
+  fake.answer = () => null;
+  await deviation(page, "GOLD").fill("0,3");
+  await save(page, "GOLD").click();
+  await expect(note(page, "GOLD")).toHaveText("El coordinador no ha respondido. No se sabe si lo ha hecho. Ahora la diferencia máxima es 0,50. Descartar", { timeout: 8000 });
+  await expect(deviation(page, "GOLD")).toHaveValue("0,3");
+});
+
 test("si el archivo se cambió a mano, muestra el aviso", async ({ page, office: { settings } }) => {
   await open(page);
   settings.problem = EDITED;

@@ -34,13 +34,24 @@ export function numberOf(value: unknown): number | null {
   return Number.isNaN(number) ? null : sign && sign !== "+" ? -number : number;
 }
 
+/** «1.085» puede ser 1085 o 1,085. En dólares o en una cantidad son miles; en un precio o en segundos, no se sabe. */
+const DOUBTFUL = /^[+−-]?[1-9]\d{0,2}\.\d{3}$/;
+
+/** Como `numberOf`, pero un precio dudoso se lee como los demás de su lista, si todos se parecen a una de sus dos lecturas. */
+export function amountOf(value: unknown, kind: Kind, others: unknown[] = []): number | null {
+  const number = numberOf(value);
+  if (number === null || (kind !== "price" && kind !== "seconds") || typeof value !== "string" || !DOUBTFUL.test(value.trim())) return number;
+  const known = others.map((other) => amountOf(other, kind)).filter((n) => n !== null && n !== 0) as number[];
+  return (known.length ? [number, number / 1000].find((n) => known.every((k) => k / n > 0.5 && k / n < 2)) : undefined) ?? null;
+}
+
 const UNKNOWN = "Sin dato";
 
-/** Lo que no es ni texto ni número se queda vacío: el modelo puede mandar cualquier cosa. */
-export function amountText(value: unknown, kind: Exclude<Kind, "text">): string {
+/** Lo que no es ni texto ni número se queda vacío: el modelo puede mandar cualquier cosa. `others`: los de su lista. */
+export function amountText(value: unknown, kind: Exclude<Kind, "text">, others?: unknown[]): string {
   if (value === null) return UNKNOWN;
   if (typeof value === "boolean") return value ? "Sí" : "No";
-  const number = numberOf(value);
+  const number = amountOf(value, kind, others);
   if (number !== null) return (FORMAT[kind] ?? FORMAT.count)(number);
   return typeof value === "string" ? minus(value) : "";
 }
@@ -52,9 +63,9 @@ export function whenText(text: string, now: Date): string {
   return dayName(day, now) + (time ? `, ${time}` : "");
 }
 
-export function cellText(value: unknown, kind: Kind, now: Date): string {
+export function cellText(value: unknown, kind: Kind, now: Date, others?: unknown[]): string {
   if (kind === "text" && typeof value === "string") return whenText(value, now);
-  return kind === "text" ? (value === null ? "–" : amountText(value, "count")) : amountText(value, kind);
+  return kind === "text" ? (value === null ? "–" : amountText(value, "count")) : amountText(value, kind, others);
 }
 
 /** El color de un importe, por su signo. */

@@ -21,6 +21,8 @@ function whole(text: string): string {
   return cut >= 0 && MARKS.some((mark) => mark.startsWith(text.slice(cut))) ? text.slice(0, cut) : text;
 }
 
+/** Lo que puede quedar en la línea al acabar una sentencia. */
+const REST = /[ \t]*;?[ \t]*(?:#[^\n]*)?/y;
 const COMMENT = /[ \t]*\/\/[^\n]*/y;
 /** La apertura puede llevar un lenguaje; `root` no lo es si le sigue un igual. */
 const FENCE = /[ \t]*```(?:[ \t]*[\w.+-]+(?![\w.+-]|[ \t]*=))?/y;
@@ -32,8 +34,15 @@ const VALUE = /[ \t]*[$A-Za-z_]\w*[ \t]*=[ \t]*(?:"(?:\\.|[^"\\\n])*"|-?\d+(?:\.
 /** Lo que, dentro de una línea, ya no es una frase. */
 const INSIDE = /```|(?<![\w$])root[ \t]*=[ \t]*(?:[A-Z]\w*[ \t]*\(|\[)/;
 /** Una sentencia que se cortó al empezar. */
-const STUMP = /(?:^|(?<=\n))[ \t]*[$A-Za-z_]\w*[ \t]*=[ \t]*(?:"[^\n]*|[A-Z@]\w*)?$|(?<![^\s`])root[ \t]*(?:=[ \t]*\w*)?$|^(?:ro|roo|[a-z])[ \t]*$/;
-const WORD = /(?<=\n)[ \t]*[a-z_]\w*[ \t]*$/;
+const STUMP = /(?:^|(?<=\n))[ \t]*[$A-Za-z_]\w*[ \t]*=[ \t]*(?:"[^\n]*|[A-Z@]\w*)?$|(?<![^\s`])root[ \t]*(?:=[ \t]*\w*)?$|(?:^|(?<=\n))(?:ro|roo|[a-z])[ \t]*$/;
+const WORD = /(?<=\n)[ \t]*([a-z_]\w*)[ \t]*$/;
+
+/** Esa última palabra es una sentencia que se cortó, y no texto: falta `root`, o puede ser un nombre usado y sin definir. */
+function isStump(word: string, program: string): boolean {
+  const names = program.replace(/"(?:\\.|[^"\\])*"/g, "");
+  const defined = new Set([...names.matchAll(/^[ \t]*([$\w]+)[ \t]*=/gm)].map((m) => m[1]));
+  return !defined.has("root") || (names.match(/[$A-Za-z_]\w*/g) ?? []).some((name) => !defined.has(name) && name.startsWith(word));
+}
 
 const at = (pattern: RegExp, text: string, from: number): number => {
   pattern.lastIndex = from;
@@ -73,6 +82,7 @@ function scan(text: string): Parts {
     } else if ((i = at(STATEMENT, text, start)) >= 0) {
       i = endOf(text, i);
       pieces.push({ kind: "code", text: text.slice(start, i).trim() });
+      i = at(REST, text, i);
     } else if ((i = at(VALUE, text, start)) >= 0) {
       pieces.push({ kind: "value", text: text.slice(start, i) });
     } else {
@@ -90,18 +100,20 @@ function scan(text: string): Parts {
   const isText = (p: { kind: string }) => p.kind === "text" || (!real && p.kind === "value");
   const join = (list: typeof pieces) => list.filter(isText).map((p) => p.text).join("");
   let [before, after] = [join(real ? pieces.slice(0, first) : pieces), real ? join(pieces.slice(first)) : ""];
+  const program = pieces.filter((p) => !isText(p)).map((p) => p.text.trim()).join("\n");
   // Solo lo último puede estar a medias.
   const tail = real ? after : before;
-  const kept = tail.replace(STUMP, "").replace(WORD, "");
+  const kept = tail.replace(STUMP, "").replace(WORD, (all, word: string) => (real && isStump(word, program) ? "" : all));
   if (kept !== tail) broken = true;
   if (real) after = kept;
   else before = kept;
-  return { before: clean(before), program: pieces.filter((p) => !isText(p)).map((p) => p.text.trim()).join("\n"), after: clean(after), broken: broken || (fences && !real) };
+  return { before: clean(before, /`$/), program, after: clean(after, /^`/), broken: broken || (fences && !real) };
 }
 
-/** Sin las comillas de código que rodeaban al programa, ni el principio de una marca o de un comentario. */
-const clean = (text: string): string => {
-  const said = text.trim().replace(/^`+|`+$/g, "").replace(/(?:^|\s)\/$/, "");
+/** Sin las comillas de código que rodeaban al programa, ni el principio de una marca o de un comentario. `edge`: la que da al programa, si está suelta. */
+const clean = (text: string, edge: RegExp): string => {
+  const bare = text.trim().replace(/^``+|``+$/g, "");
+  const said = (bare.split("`").length % 2 ? bare : bare.replace(edge, "")).replace(/(?:^|\s)\/$/, "");
   return (said.includes("[") ? said : said.replace(/\]{1,2}$/, "")).trim();
 };
 

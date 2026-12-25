@@ -1,9 +1,10 @@
 "use client";
 
+import { useIsStreaming } from "@openuidev/react-lang";
 import Link from "next/link";
 import { createContext, use, useState } from "react";
 
-import { amountText, cellText, colorOf, type Kind, type Known, linkTo, minus, numberOf, type To } from "@/lib/answer";
+import { amountOf, amountText, cellText, colorOf, type Kind, type Known, linkTo, minus, numberOf, type To } from "@/lib/answer";
 import { scaleOf } from "@/lib/history";
 import { COLORS, groupsOf, publicNames } from "@/lib/story";
 import type { Account } from "@/lib/types";
@@ -29,6 +30,7 @@ export function Table({ columns, rows, refs }: { columns: Column[]; rows: Loose;
   const { now, known, inRows } = use(AnswerContext);
   const ops = rows.map((_, i) => (inRows && known.get(String(listOf(refs)[i]))) || null);
   const links = ops.some(Boolean);
+  const inColumn = columns.map((_, j) => rows.map((row) => listOf(row)[j]));
   const side = (c: Column) => (c.kind && c.kind !== "text" ? "r" : "");
   return (
     <div className="tw">
@@ -38,7 +40,7 @@ export function Table({ columns, rows, refs }: { columns: Column[]; rows: Loose;
           {rows.map((row, i) => (
             <tr key={i}>
               {columns.map((c, j) => {
-                const text = cellText(listOf(row)[j], c.kind ?? "text", now);
+                const text = cellText(inColumn[j][i], c.kind ?? "text", now, inColumn[j]);
                 return <td key={j} className={side(c)}>{c.kind === "money" ? <span className={colorOf(text)}>{text}</span> : text}</td>;
               })}
               {links && <td className="r">{ops[i] && <Link className="see" href={linkTo(ops[i], now).href} aria-label={linkTo(ops[i], now).text}>Ver</Link>}</td>}
@@ -64,14 +66,15 @@ export function Bars({ labels, values, kind = "money" }: { labels: Loose; values
   const { now } = use(AnswerContext);
   const names = labels.map((label) => cellText(label, "text", now));
   const colors = useColors(labels.map(String));
-  const known = values.map(numberOf).filter((v) => v !== null);
+  const amounts = values.map((v) => amountOf(v, kind, values));
+  const known = amounts.filter((v) => v !== null);
   const [lo, hi] = [Math.min(0, ...known), Math.max(0, ...known)];
   const share = (v: number) => (v / (hi - lo || 1)) * 100;
   return (
     <div className="hb" role="group" aria-label="Gráfica de barras">
       {names.map((name, i) => {
-        const value = numberOf(values[i]);
-        const text = amountText(values[i], kind);
+        const value = amounts[i] ?? null;
+        const text = amountText(values[i], kind, values);
         return (
           <div key={i}>
             <span>{name}</span>
@@ -88,6 +91,11 @@ export function Bars({ labels, values, kind = "money" }: { labels: Loose; values
 
 type Line = { name: string; values: Loose };
 const LABEL = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2, useGrouping: "always" });
+
+/** En vez de una gráfica sin días. Mientras llega aún pueden venir. */
+export function NoDays() {
+  return useIsStreaming() ? null : <p className="mu">No hay nada que dibujar en esos días.</p>;
+}
 
 /** Como la de Historial: una columna por serie en cada día. Con más series que colores, una tabla. */
 export function DayChart({ days, series }: { days: Loose; series: Line[] }) {
@@ -156,7 +164,9 @@ export type Asked = keyof typeof ELSEWHERE;
 export const ASKED = Object.keys(ELSEWHERE) as [Asked, ...Asked[]];
 
 /** El texto y el botón son fijos: el modelo solo dice qué se le ha pedido. */
-export function ReadOnly({ asked }: { asked: Asked }) {
-  const { text, to } = ELSEWHERE[asked];
+export function ReadOnly({ asked }: { asked?: Asked }) {
+  const place = asked && ELSEWHERE[asked];
+  if (!place) return null; // aún está llegando
+  const { text, to } = place;
   return <><p>Yo solo consulto: no puedo mover, abrir ni cerrar nada. {text}</p>{to && <Go to={to} />}</>;
 }

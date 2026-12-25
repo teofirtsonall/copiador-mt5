@@ -99,6 +99,22 @@ test("una pestaña que no lee se corta sin acumular más ni afectar a las demás
   fine.gone.abort();
 });
 
+test("de un fallo inesperado queda la clase, nunca su texto", async () => {
+  const slot = Object.getOwnPropertyDescriptor(globalThis, "copiadorLinks");
+  Object.defineProperty(globalThis, "copiadorLinks", { configurable: true, get() { throw new RangeError(`${KEY} 12345678`); } });
+  try {
+    const tab = open();
+    await tab.done;
+    expect(tab.got).toEqual([{ type: "connection", status: "down", reason: "Fallo interno del panel" }]);
+    const response = await ask("?from=1&to=2");
+    expect([response.status, (await response.json()).error]).toEqual([500, "Fallo interno del panel"]);
+  } finally {
+    if (slot) Object.defineProperty(globalThis, "copiadorLinks", slot);
+    else delete (globalThis as { copiadorLinks?: unknown }).copiadorLinks;
+  }
+  expect(printed.splice(0)).toEqual(["Fallo interno del panel: RangeError", "Fallo interno del panel: RangeError"]);
+});
+
 test("/api/live rechaza un símbolo imposible", () => {
   for (const symbol of ["", "a".repeat(32), "GO%0ALD"]) {
     expect(live(new NextRequest(`http://127.0.0.1:7801/api/live?symbol=${symbol}`)).status, symbol).toBe(400);

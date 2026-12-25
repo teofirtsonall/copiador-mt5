@@ -61,7 +61,9 @@ export function LotForm({ state, account, lot }: Props) {
 
   const failed = setting?.bad ? setting.text : null;
   const changed = dirty && !sameLot(typed.base, lot) ? "El lotaje ha cambiado mientras lo editabas: ahora" : null;
-  const conflict = dirty && (failed || changed) ? `${failed ? `${failed} Ahora` : changed} es ${lotNow(account)}. Lo tuyo sigue sin guardar.` : null;
+  // Sin saber si se guardó, no se dice que no.
+  const pending = setting?.phase === "unknown" ? "" : " Lo tuyo sigue sin guardar.";
+  const conflict = dirty && (failed || changed) ? `${failed ? `${failed} Ahora` : changed} es ${lotNow(account)}.${pending}` : null;
   const note = [error, conflict].filter(Boolean).join(" ") || (dirty ? "Sin guardar todavía." : setting?.text ?? "");
   const ids = { mode: "lotaje", factor: "lotaje-factor", note: "lotaje-mensaje" };
   return (
