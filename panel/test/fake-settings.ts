@@ -23,13 +23,18 @@ export class FakeSettings {
   /** Si esa cuenta tiene un símbolo con ese nombre. */
   has: (account: string, name: string) => boolean = () => true;
   #last?: { request: Message; panel: Panel };
+  /** Las pausas puestas que el archivo no dice: de cada cuenta, o `null` la general. Las demás que haya puestas, sí las dice. */
+  readonly #unsaved = new Set<string | null>();
 
   constructor(readonly fake: FakeCoordinator) {}
 
   receive(request: Message, panel: Panel): object | null {
     this.asked.push(request);
     if (!this.quick) this.#last = { request, panel };
-    if (request.action === "pause" && request.paused) setTimeout(() => this.#apply(request), 0);
+    if (request.action === "pause" && request.paused && !this.#paused(request.account)) {
+      this.#unsaved.add(request.account); // hasta que se guarde; se dice solo si falla
+      setTimeout(() => this.#apply(request), 0);
+    }
     return this.quick ? this.#save(request) : null;
   }
 
@@ -41,21 +46,27 @@ export class FakeSettings {
     panel.send(this.#save(request));
   }
 
+  #paused(account: string | null): boolean {
+    const { paused, accounts } = this.fake.state;
+    return account === null ? paused : accounts.some((a) => a.account === account && a.paused);
+  }
+
   #save(request: Message): object {
     const { action, account, paused } = request;
     const reply = (error: string | null) => ({ type: "reply", id: request.id, ok: error === null, error, data: null });
     const name = this.fake.state.accounts.find((a) => a.account === account)?.name;
-    // Una pausa que el archivo no tiene se quita sin él.
-    const free = action === "pause" && !paused && this.fake.state.pause_unsaved;
+    // Una pausa que el archivo no tiene se quita sin él, y la que ya tiene no hace falta guardarla.
+    const free = action === "pause" && paused !== this.#unsaved.has(account);
     if (this.problem && !free) {
       if (action !== "pause") return reply(`${this.problem} No se ha cambiado nada.`);
       if (!paused) return reply(`${this.problem} ${name ?? "El copiado"} sigue en pausa.`);
       setTimeout(() => this.fake.push({ pause_unsaved: true }), 10);
       return reply(unsaved(name ?? "El copiado", name ? "debajo de su cuenta" : "al principio", this.problem));
     }
+    if (action === "pause") this.#unsaved.delete(account);
     setTimeout(() => {
       this.#apply(request);
-      if (action === "pause") this.fake.push({ pause_unsaved: false });
+      if (!this.#unsaved.size) this.fake.push({ pause_unsaved: false });
     }, 10);
     return reply(null);
   }

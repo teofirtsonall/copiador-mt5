@@ -203,7 +203,7 @@ test("añadir un símbolo sin diferencia no se puede", async ({ page, office: { 
   await settings.finish();
   await expect(deviation(page, "EURUSD")).toHaveValue("0,00025");
   await expect(name).toHaveValue("");
-  await expect(adding(page).locator(".msg")).toHaveText("EURUSD añadido. Se copia en las siguientes operaciones.");
+  await expect(adding(page).locator(".msg")).toHaveText("EURUSD añadido. Vale para las siguientes operaciones.");
   expect(settings.asked).toHaveLength(1);
   await fits(page);
   await photo(page, "simbolo-anadido");
@@ -253,8 +253,9 @@ test("si el archivo se cambió a mano, muestra el aviso", async ({ page, office:
   settings.problem = EDITED;
   await deviation(page, "GOLD").fill("0,3");
   await save(page, "GOLD").click();
-  await expect(note(page, "GOLD")).toHaveText(`${EDITED} No se ha cambiado nada.`);
-  await expect(deviation(page, "GOLD")).toHaveValue("0,50");
+  // Lo escrito no se pierde, y se ve lo que vale.
+  await expect(note(page, "GOLD")).toHaveText(`${EDITED} No se ha cambiado nada. Ahora la diferencia máxima es 0,50. Lo tuyo sigue sin guardar. Descartar`);
+  await expect(deviation(page, "GOLD")).toHaveValue("0,3");
   await adding(page).getByRole("textbox", { name: NAME }).fill("EURUSD");
   await adding(page).getByRole("textbox", { name: "Diferencia máxima" }).fill("0,0002");
   await adding(page).getByRole("button", { name: "Añadir" }).click();
@@ -262,6 +263,32 @@ test("si el archivo se cambió a mano, muestra el aviso", async ({ page, office:
   await expect(adding(page).getByRole("textbox", { name: NAME })).toHaveValue("EURUSD");
   await fits(page);
   await photo(page, "simbolo-archivo-cambiado");
+  await note(page, "GOLD").getByRole("button", { name: "Descartar" }).click();
+  await expect(deviation(page, "GOLD")).toHaveValue("0,50");
+  await expect(note(page, "GOLD")).toHaveText("");
+  // Una vez arreglado, basta con volver a guardar.
+  await deviation(page, "GOLD").fill("0,3");
+  await save(page, "GOLD").click();
+  await expect(note(page, "GOLD")).toContainText(EDITED);
+  settings.problem = null;
+  await save(page, "GOLD").click();
+  await expect(deviation(page, "GOLD")).toHaveValue("0,30");
+  await expect(note(page, "GOLD")).toHaveText(SAVED);
+});
+
+test("con algo sin guardar, un clic en el resto de la fila no lo guarda", async ({ page, office: { settings, fake } }) => {
+  const state = scene();
+  state.symbols[0].aliases = { "2001": "XAUUSD" };
+  fake.push(state);
+  await open(page);
+  await deviation(page, "GOLD").fill("0,3");
+  // En ese punto, sin esperar a que el botón se aparte.
+  for (const place of [symbol(page, "GOLD").locator("b"), alias(page, "GOLD", "Seguidora 1")]) await place.click({ force: true });
+  await expect(alias(page, "GOLD", "Seguidora 1")).toBeFocused();
+  await expect(note(page, "GOLD")).toHaveText("Sin guardar todavía. Descartar");
+  await note(page, "GOLD").getByRole("button", { name: "Descartar" }).click();
+  await expect(deviation(page, "GOLD")).toHaveValue("0,50");
+  expect(settings.asked).toEqual([]);
 });
 
 test("si un símbolo cambia en otra pestaña mientras se edita, se avisa", async ({ page, office }) => {
@@ -270,7 +297,7 @@ test("si un símbolo cambia en otra pestaña mientras se edita, se avisa", async
   const state = scene();
   Object.assign(state.symbols[0], { max_deviation: 0.4, aliases: { "2001": "XAUUSD" } });
   office.show(state);
-  await expect(note(page, "GOLD")).toHaveText("Ha cambiado mientras lo editabas: la diferencia máxima ahora es 0,40. Lo tuyo sigue sin guardar. Descartar");
+  await expect(note(page, "GOLD")).toHaveText("Ha cambiado mientras lo editabas. Ahora la diferencia máxima es 0,40. Lo tuyo sigue sin guardar. Descartar");
   await photo(page, "simbolo-cambiado-en-otra-pestana");
   // Lo que no se ha tocado va como está ahora, no como estaba.
   await save(page, "GOLD").click();

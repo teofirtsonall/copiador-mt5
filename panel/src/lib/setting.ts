@@ -1,4 +1,4 @@
-import type { Action, Lot, PanelState, SymbolInfo } from "@/lib/types";
+import type { Account, Action, Lot, PanelState, SymbolInfo } from "@/lib/types";
 
 import { read } from "./draft";
 import { exact, listed, sentence } from "./format";
@@ -68,13 +68,19 @@ function working({ change, already }: Setting): string {
 
 const FROM_NOW = "opia lo que abras a partir de ahora. Lo abierto en pausa, o justo al reanudar, no.";
 
-/** Qué ha quedado hecho. De una pausa puesta ya habla la pantalla. */
+const copies = (a: Account) => a.role === "slave" && a.up && !a.paused && !a.trade_problem;
+
+/** Qué ha quedado hecho, y qué pasa ahora: puede haber cambiado desde entonces. De una pausa puesta ya habla la pantalla. */
 function success({ change, already }: Setting, state: PanelState): string {
   if (change.action !== "pause") return "Guardado. Vale para las siguientes operaciones; las abiertas no cambian.";
   if (change.paused) return already ? "La pausa está guardada en config.toml." : "";
-  if (change.account !== null) return state.paused ? "Su pausa se ha quitado, pero sigue la general: aún no copia." : `C${FROM_NOW}`;
+  const copying = state.accounts.some((a) => a.role === "master" && a.up) ? state.accounts.filter(copies) : [];
+  if (change.account !== null) {
+    if (state.paused) return "Su pausa se ha quitado, pero está puesta la general: aún no copia.";
+    return copying.some((a) => a.account === change.account) ? `C${FROM_NOW}` : "Su pausa se ha quitado.";
+  }
   const still = state.accounts.filter((a) => a.paused).map((a) => a.name);
-  return `Copia reanudada: se c${FROM_NOW}${still.length ? ` Sigue en pausa: ${listed(still)}.` : ""}`;
+  return `${copying.length ? `Copia reanudada: se c${FROM_NOW}` : "La pausa general se ha quitado."}${still.length ? ` Sigue en pausa: ${listed(still)}.` : ""}`;
 }
 
 export function place(state: PanelState, change: Change, now: number): Setting {
@@ -89,7 +95,11 @@ export function answered(setting: Setting, { id, ok, error, unknown }: Reply, no
   if (setting.phase !== "asked") return setting;
   if (ok) return { ...setting, phase: "accepted", since: now };
   const said = sentence(error ?? "No se ha podido cambiar");
-  if (unknown) return { ...setting, phase: "unknown", since: now, bad: true, text: `${said} Aquí se ve siempre lo que hay puesto.` };
+  if (unknown) {
+    // En un lotaje o un símbolo se ve lo escrito, y lo que hay puesto se dice aparte.
+    const shown = setting.change.action === "pause" ? " Aquí se ve siempre lo que hay puesto." : "";
+    return { ...setting, phase: "unknown", since: now, bad: true, text: `${said}${shown}` };
+  }
   // Sin identificador no salió del panel; si lo rechazó el coordinador, él dice cómo queda.
   return { ...setting, phase: "refused", since: now, bad: true, text: id === null ? `${said} No se ha cambiado nada.` : said };
 }
@@ -125,7 +135,7 @@ function advance(before: Setting, state: PanelState, now: number): Setting {
       return outdated ? gone() : { ...setting, busy: held };
     }
     case "done":
-      return !shows || now - setting.since > DONE_MS ? gone() : { ...setting, busy: held };
+      return !shows || now - setting.since > DONE_MS ? gone() : { ...setting, busy: held, text: success(setting, state) };
     case "gone":
       return { ...before, busy: held };
   }
@@ -134,6 +144,25 @@ function advance(before: Setting, state: PanelState, now: number): Setting {
 /** Sin lo que se contaba. De lo que está en curso aún hay que saber cómo acaba. */
 export const forgotten = (setting: Setting): Setting =>
   ["asked", "accepted"].includes(setting.phase) ? setting : { ...setting, phase: "gone", done: false, bad: false, text: "" };
+
+/** Al volver de un corte que empezó en `cutAt`: si se reinició el coordinador, lo que rechazó antes ya no vale. */
+export const reconnected = (setting: Setting, cutAt: number): Setting =>
+  setting.phase === "refused" && setting.since < cutAt ? forgotten(setting) : setting;
+
+/**
+ * Lo que dice `pause_unsaved`, con lo que hay que hacer. El estado no dice cuál es la que falta en el archivo: vale
+ * para cualquiera de las puestas. Sin ninguna, solo puede ser una quitada que el archivo aún tiene.
+ */
+export function unsavedText(state: PanelState): string {
+  const own = state.accounts.filter((a) => a.paused).map((a) => a.name);
+  if (!state.paused && !own.length) {
+    return "config.toml dice que hay una pausa puesta que aquí se ha quitado: al reiniciar el coordinador volvería. Para evitarlo, quita pausada = true de config.toml.";
+  }
+  const place = !own.length ? "al principio" : state.paused ? "al principio la general, y debajo de su cuenta la de una seguidora" : "debajo de su cuenta";
+  return "Las pausas de ahora no son las que dice config.toml: al reiniciar el coordinador cambiarían. La que no esté guardada se perdería: "
+    + `para conservarla, antes de reiniciar guárdala o escribe pausada = true en config.toml, ${place}.`
+    + (own.length ? ` La de ${listed(own)} se guarda en Operar, en su cuenta.` : "");
+}
 
 /** Si al pasar el tiempo cambiará algo. */
 export const ticking = ({ phase, busy }: Setting): boolean => busy || phase === "accepted" || phase === "done";

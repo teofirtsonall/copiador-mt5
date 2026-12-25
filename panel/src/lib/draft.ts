@@ -28,7 +28,7 @@ export function read(raw: string, digits: number): number {
   if (!text) return 0;
   // Con un cero delante no son miles: 0.250 es 0,25.
   const thousands = /^[1-9]\d{0,2}(\.\d{3})+$/.test(text) && (digits < 3 || text.split(".").length > 2);
-  if (thousands || /^\d{1,3}(\.\d{3})+,\d*$/.test(text)) return Number(text.replaceAll(".", "").replace(",", "."));
+  if (thousands || /^[1-9]\d{0,2}(\.\d{3})+,\d*$/.test(text)) return Number(text.replaceAll(".", "").replace(",", "."));
   return /^\d+([.,]\d*)?$/.test(text) ? Number(text.replace(",", ".")) : NaN;
 }
 

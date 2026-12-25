@@ -36,6 +36,9 @@ p, h1, h2, h3 { margin: 0; font-size: inherit; font-weight: inherit; }
 .ban { padding: 10px 14px; background: #2b2213; color: #f3cf92; border-radius: 9px; font-size: 13px; }
 .notes { grid-row: 2; }
 .notes .ban { margin-bottom: 8px; }
+/* Varios seguidos se leen como uno: así caben con la ficha entera debajo. */
+.notes .ban:has(+ .ban) { margin-bottom: 0; padding-bottom: 2px; border-end-start-radius: 0; border-end-end-radius: 0; }
+.notes .ban + .ban { padding-top: 2px; border-start-start-radius: 0; border-start-end-radius: 0; }
 .notes .ban button { margin-left: 6px; text-decoration: underline; }
 .notes .ban button[aria-disabled=true] { cursor: default; opacity: .6; }
 .cols { grid-row: 3; display: grid; grid-template-columns: 282px minmax(0, 1fr) 304px; gap: 8px; min-height: 0; }
@@ -112,9 +115,9 @@ tbody tr { position: relative; border-top: 1px solid var(--ln); }
 tbody tr:hover { background: var(--hv); }
 tbody tr.on { background: var(--on); }
 /* El botón de la primera celda ocupa toda la fila. */
-td button::after { content: ""; position: absolute; inset: 0; }
-td button:focus-visible { outline: 0; }
-td button:focus-visible::after { outline: 2px solid var(--ac); outline-offset: -2px; }
+td:first-child button::after { content: ""; position: absolute; inset: 0; }
+td:first-child button:focus-visible { outline: 0; }
+td:first-child button:focus-visible::after { outline: 2px solid var(--ac); outline-offset: -2px; }
 .feed { display: grid; align-content: start; padding: 0 14px; font-size: 13px; }
 .feed p { display: grid; grid-template-columns: 48px 1fr; padding: 8px 0; border-top: 1px solid var(--ln); }
 .feed p:first-child { border: 0; }
@@ -147,7 +150,7 @@ td button:focus-visible::after { outline: 2px solid var(--ac); outline-offset: -
 .cl:not([aria-disabled=true]):hover, .armed { background: var(--dn) !important; border-color: var(--dn) !important; color: #1a0509 !important; }
 .cl[aria-disabled=true] { border-color: var(--ln); color: var(--mu); cursor: default; }
 .msg { min-height: 34px; color: var(--mu); font-size: 12.5px; }
-.msg.sr { min-height: 0; }
+.msg.sr, .tk > .msg:has(+ .lot) { min-height: 0; }
 .msg.bad { color: var(--dn); }
 .msg.wa { color: var(--wa); }
 .msg button { text-decoration: underline; }

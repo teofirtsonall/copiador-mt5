@@ -2,6 +2,7 @@
 
 import { useRef } from "react";
 
+import { unsavedText } from "@/lib/setting";
 import type { Account, PanelState } from "@/lib/types";
 
 import { useSettings } from "./useSettings";
@@ -54,7 +55,7 @@ function Keep({ account }: Pick<Props, "account">) {
 export function PauseNote({ state, account }: Required<Props>) {
   const setting = useSettings().of(keyOf(account));
   const text = setting?.bad ? "" : setting?.text;
-  const keep = state.pause_unsaved && account.paused && !state.paused;
+  const keep = state.pause_unsaved && account.paused;
   return (
     <p className={`msg ${text || keep ? "" : "sr"}`} role="status">
       {text}{keep && <> <Keep account={account} /></>}
@@ -74,8 +75,11 @@ export function PauseBanners({ state }: { state: PanelState | null }) {
   });
   // Mientras se pide, lo dice el botón.
   const text = general && !general.bad && (general.phase !== "asked" || general.already) ? general.text : "";
-  // Al rechazarse una pausa el coordinador ya explica, con más detalle, que no está guardada.
-  const told = wrong.some(({ setting }) => setting.phase === "refused");
+  // Solo sobra si ya se lee, con lo que hay que hacer, de la única pausa puesta. Con cualquier otra cosa a la vista,
+  // sobre todo si pide reiniciar, hay que decir que se perdería.
+  const on = [...(state?.paused ? [null] : []), ...(state?.accounts ?? []).filter((a) => a.paused).map((a) => a.account)];
+  const told = on.length === 1 && wrong.some(({ setting: { change, phase, text } }) =>
+    phase === "refused" && change.action === "pause" && change.paused && change.account === on[0] && text.includes("pausada = true"));
   return (
     <div role="status">
       {state?.paused && (
@@ -87,7 +91,7 @@ export function PauseBanners({ state }: { state: PanelState | null }) {
       ))}
       {state?.pause_unsaved && !told && (
         <p className="ban">
-          Las pausas de ahora no son las que dice config.toml: al reiniciar el coordinador cambiarían. En Operar, los avisos dicen qué hacer.
+          {unsavedText(state)}
           {state.paused && <> <Keep /></>}
         </p>
       )}

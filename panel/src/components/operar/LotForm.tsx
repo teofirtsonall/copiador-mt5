@@ -24,11 +24,18 @@ export function LotForm({ state, account, lot }: Props) {
   const setting = settings.of(key);
   const locked = !settings.can(key);
   const previous = lot.mode === "multiplier" ? exact(lot.factor) : "1,00";
-  const { mode, text } = draft ?? { mode: lot.mode, text: previous };
+  // Lo escrito se guarda hasta que vale: si se rechaza, no hay que repetirlo. Mientras se envía se ve lo que hay puesto.
+  const [cleared, setCleared] = useState<object>();
+  if (setting?.done && cleared !== setting.change) {
+    setCleared(setting.change);
+    setDraft(null);
+  }
+  const typed = setting?.busy ? null : draft;
+  const { mode, text } = typed ?? { mode: lot.mode, text: previous };
 
   const factor = readFactor(text);
   const wanted: Lot | null = mode !== "multiplier" ? { mode } : factor === null ? null : { mode, factor };
-  const dirty = draft !== null && (wanted === null || !sameLot(wanted, lot));
+  const dirty = typed !== null && (wanted === null || !sameLot(wanted, lot));
   const example = exampleText(state, account, dirty && wanted ? wanted : lot, dirty);
 
   const edit = (change: Partial<Draft>) => {
@@ -37,22 +44,24 @@ export function LotForm({ state, account, lot }: Props) {
     setError(null);
     setDraft({ mode, text, base: draft?.base ?? lot, ...change });
   };
-  const reset = () => { setDraft(null); setError(null); };
+  const reset = () => { settings.forget(key); setDraft(null); setError(null); };
   const save = () => {
     if (locked || !dirty) return;
     if (!wanted) {
       setError(`${FACTOR_ERROR} Vuelve a ${previous}.`);
-      return setDraft(lot.mode === "multiplier" ? null : { ...draft, text: previous });
+      return setDraft(lot.mode === "multiplier" ? null : { ...typed, text: previous });
     }
+    setError(null);
     settings.ask(key, { action: "lot", account: account.account, ...wanted });
-    reset(); // el nuevo se verá cuando llegue en el estado
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape" && !locked) reset();
     if (e.key === "Enter" && !e.repeat) save();
   };
 
-  const conflict = dirty && !sameLot(draft.base, lot) ? `El lotaje ha cambiado mientras lo editabas: ahora es ${lotNow(account)}. Lo tuyo sigue sin guardar.` : null;
+  const failed = setting?.bad ? setting.text : null;
+  const changed = dirty && !sameLot(typed.base, lot) ? "El lotaje ha cambiado mientras lo editabas: ahora" : null;
+  const conflict = dirty && (failed || changed) ? `${failed ? `${failed} Ahora` : changed} es ${lotNow(account)}. Lo tuyo sigue sin guardar.` : null;
   const note = [error, conflict].filter(Boolean).join(" ") || (dirty ? "Sin guardar todavía." : setting?.text ?? "");
   const ids = { mode: "lotaje", factor: "lotaje-factor", note: "lotaje-mensaje" };
   return (
@@ -77,9 +86,9 @@ export function LotForm({ state, account, lot }: Props) {
       )}
       {/* Con un factor que no vale no hay ejemplo: el de antes parecería suyo. */}
       {!(dirty && !wanted) && <p className={example.warn ? "wa" : "mu"}>{example.text}</p>}
-      <p className="mu fine">Vale para las siguientes operaciones. Se redondea a la baja, de 0,01 en 0,01; si su bróker usa otro paso, mínimo o máximo, manda el suyo.</p>
+      <p className="mu fine">Para las siguientes operaciones. Se redondea a la baja, de 0,01 en 0,01, salvo que su bróker use otro paso, mínimo o máximo.</p>
       <div className="act">
-        <p id={ids.note} className={`msg ${error || (!dirty && setting?.bad) ? "bad" : conflict ? "wa" : ""}`} role="status">
+        <p id={ids.note} className={`msg ${error || failed ? "bad" : conflict ? "wa" : ""}`} role="status">
           {note}{dirty && !locked && <> <button type="button" onClick={() => { reset(); select.current?.focus(); }}>Descartar</button></>}
         </p>
         {dirty && (

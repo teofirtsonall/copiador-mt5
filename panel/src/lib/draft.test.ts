@@ -19,7 +19,7 @@ test("lee los precios como se escriben en España", () => {
 });
 
 test("lo que no es un precio no se adivina", () => {
-  for (const text of ["hola", "1,2,3", "3,640.12", "36.40,5", "1e3", "-5", "+5", "3 640", "0x10", ",5", ".", "Infinity", "36.4.0"]) expect(read(text, 2), text).toBeNaN();
+  for (const text of ["hola", "1,2,3", "3,640.12", "36.40,5", "1e3", "-5", "+5", "3 640", "0x10", ",5", ".", "Infinity", "36.4.0", "0.250,5", "0.250.000"]) expect(read(text, 2), text).toBeNaN();
   expect(read("", 2)).toBe(0); // vaciarlo es quitarlo
   expect(read("  ", 2)).toBe(0);
 });

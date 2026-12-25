@@ -34,13 +34,20 @@ const CLEAN: Draft = { names: {} };
 
 function Row({ state, symbol }: { state: PanelState; symbol: SymbolInfo }) {
   const settings = useSettings();
-  const [draft, setDraft] = useState(CLEAN);
+  const [typed, setDraft] = useState(CLEAN);
   const [error, setError] = useState<{ text: string; at: string } | null>(null);
   const first = useRef<HTMLInputElement>(null);
   const { name, aliases, missing_in } = symbol;
   const key = `símbolo ${name}`;
   const [setting, added] = [settings.of(key), settings.of(ADDED)];
   const locked = !settings.can(key);
+  // Lo escrito se guarda hasta que vale: si se rechaza, no hay que repetirlo. Mientras se envía se ve lo que hay puesto.
+  const [cleared, setCleared] = useState<object>();
+  if (setting?.done && cleared !== setting.change) {
+    setCleared(setting.change);
+    setDraft(CLEAN);
+  }
+  const draft = setting?.busy ? CLEAN : typed;
   const now = exact(symbol.max_deviation);
   const deviation = draft.deviation ? readDeviation(draft.deviation.text) : { value: symbol.max_deviation ?? 0 };
 
@@ -56,7 +63,7 @@ function Row({ state, symbol }: { state: PanelState; symbol: SymbolInfo }) {
     setError(null);
     setDraft(change);
   };
-  const reset = () => { setDraft(CLEAN); setError(null); };
+  const reset = () => { settings.forget(key); setDraft(CLEAN); setError(null); };
   const save = () => {
     if (locked || !dirty) return;
     if (!("value" in deviation)) {
@@ -68,20 +75,22 @@ function Row({ state, symbol }: { state: PanelState; symbol: SymbolInfo }) {
       setError({ text: `${NAME_ERROR} Vuelve al anterior.`, at: wrong.account });
       return setDraft({ ...draft, names: Object.fromEntries(Object.entries(draft.names).filter(([account]) => account !== wrong.account)) });
     }
+    setError(null);
     settings.ask(key, { action: "symbol", name, max_deviation: deviation.value, aliases: names });
-    reset(); // lo nuevo se verá cuando llegue en el estado
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape" && !locked) reset();
     if (e.key === "Enter" && !e.repeat) save();
   };
 
-  const conflicts = [
-    ...(draft.deviation && draft.deviation.base !== now ? [`la diferencia máxima ahora es ${now}`] : []),
-    ...slaves.filter((a) => a.account in draft.names && draft.names[a.account].base !== (aliases[a.account] ?? ""))
-      .map((a) => `en ${a.name} ahora se llama ${aliases[a.account] ?? name}`),
+  const failed = setting?.bad ? setting.text : null;
+  // Lo que hay puesto en lo que se ha tocado: todo si se rechazó, y si no, lo que ha cambiado.
+  const current = [
+    ...(draft.deviation && (failed || draft.deviation.base !== now) ? [`la diferencia máxima es ${now}`] : []),
+    ...slaves.filter((a) => a.account in draft.names && (failed || draft.names[a.account].base !== (aliases[a.account] ?? "")))
+      .map((a) => `en ${a.name} se llama ${aliases[a.account] ?? name}`),
   ];
-  const conflict = dirty && conflicts.length > 0 && `Ha cambiado mientras lo editabas: ${conflicts.join("; ")}. Lo tuyo sigue sin guardar.`;
+  const conflict = dirty && current.length > 0 && `${failed ?? "Ha cambiado mientras lo editabas."} Ahora ${current.join("; ")}. Lo tuyo sigue sin guardar.`;
   const note = [error?.text, conflict].filter(Boolean).join(" ") || (dirty ? "Sin guardar todavía." : setting?.text ?? "");
   const checking = (setting?.done ?? false) || (added?.done === true && added.change.action === "symbol" && added.change.name === name);
   const id = `mensaje-${name}`;
@@ -115,7 +124,7 @@ function Row({ state, symbol }: { state: PanelState; symbol: SymbolInfo }) {
           </div>
         )}
         <div className="act">
-          <p id={id} className={`msg ${error || (!dirty && setting?.bad) ? "bad" : conflict ? "wa" : ""}`} role="status">
+          <p id={id} className={`msg ${error || failed ? "bad" : conflict ? "wa" : ""}`} role="status">
             {note}{dirty && !locked && <> <button type="button" onClick={() => { reset(); first.current?.focus(); }}>Descartar</button></>}
           </p>
           {dirty && (
@@ -167,7 +176,7 @@ function Add({ state }: { state: PanelState }) {
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => { settings.forget(ADDED); setError(null); set(e.target.value); },
     onKeyDown: (e: React.KeyboardEvent) => { if (e.key === "Enter" && e.repeat) e.preventDefault(); },
   });
-  const text = error?.text ?? (setting?.done ? `${asked} añadido. Se copia en las siguientes operaciones.` : setting?.text ?? "");
+  const text = error?.text ?? (setting?.done ? `${asked} añadido. Vale para las siguientes operaciones.` : setting?.text ?? "");
   return (
     <form className="add" aria-label="Añadir un símbolo" onSubmit={add}>
       <input ref={first} {...TEXT} {...field("name", setName)} aria-label="Nombre en la maestra" placeholder="Otro símbolo" value={name} />

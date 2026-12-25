@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import type { PanelState } from "@/lib/types";
 
 import { scene } from "../../test/scenes";
-import { answered, applied, type Change, follow, forgotten, place, readDeviation, readFactor, withAliases } from "./setting";
+import { answered, applied, type Change, follow, forgotten, place, readDeviation, readFactor, reconnected, unsavedText, withAliases } from "./setting";
 
 const pause = (paused: boolean, account: string | null = null): Change => ({ action: "pause", account, paused });
 const lot: Change = { action: "lot", account: "2002", mode: "multiplier", factor: 0.3 };
@@ -72,7 +72,7 @@ test("lo rechazado se dice hasta que deja de ser verdad", () => {
 test("sin respuesta no se sabe, y si se ve después ya no hay duda", () => {
   for (const [change, after] of [[lot, lotted], [pause(true), paused]] as const) {
     const s = follow(answered(place(state(), change, 0), LOST, 5000), state(), 5000);
-    expect(s).toMatchObject({ busy: false, bad: true, text: `${LOST.error}. Aquí se ve siempre lo que hay puesto.` });
+    expect(s).toMatchObject({ busy: false, bad: true, text: `${LOST.error}.${change === lot ? "" : " Aquí se ve siempre lo que hay puesto."}` });
     expect(follow(s, after, 9000)).toMatchObject({ bad: false, done: true });
   }
   // Lo que no llegó al coordinador no se ha hecho.
@@ -90,6 +90,43 @@ test("al reanudar se dice qué sigue en pausa", () => {
   const some = state((s) => { s.accounts[2].paused = true; });
   const s = follow(answered(place({ ...some, paused: true }, pause(false), 0), yes, 100), some, 1000);
   expect(s.text).toMatch(/^Copia reanudada: .* Sigue en pausa: Seguidora 2\.$/);
+});
+
+test("lo que se dice al reanudar es lo que pasa ahora, no lo que pasaba al hacerlo", () => {
+  const resumed = (change: Change, now: PanelState) => follow(answered(place({ ...paused, accounts: state((s) => { s.accounts[2].paused = true; }).accounts }, change, 0), yes, 100), now, 1000);
+  const own = resumed(pause(false, "2002"), state());
+  expect(own.text).toBe("Copia lo que abras a partir de ahora. Lo abierto en pausa, o justo al reanudar, no.");
+  expect(follow(own, paused, 2000).text).toBe("Su pausa se ha quitado, pero está puesta la general: aún no copia.");
+  for (const change of [{ up: false }, { trade_problem: "falta la autorización" }]) {
+    expect(follow(own, state((s) => { Object.assign(s.accounts[2], change); }), 2000).text).toBe("Su pausa se ha quitado.");
+  }
+  expect(follow(own, state((s) => { s.accounts[0].up = false; }), 2000).text).toBe("Su pausa se ha quitado.");
+  const general = resumed(pause(false), state());
+  expect(general.text).toMatch(/^Copia reanudada: se copia /);
+  expect(follow(general, state((s) => { s.accounts[1].paused = s.accounts[2].paused = true; }), 2000).text)
+    .toBe("La pausa general se ha quitado. Sigue en pausa: Seguidora 1 y Seguidora 2.");
+  expect(follow(general, state((s) => { s.accounts[1].paused = true; s.accounts[2].up = false; }), 2000).text)
+    .toBe("La pausa general se ha quitado. Sigue en pausa: Seguidora 1.");
+  expect(follow(general, state((s) => { s.accounts[0].up = false; }), 2000).text).toBe("La pausa general se ha quitado.");
+});
+
+test("un rechazo de antes de un corte se olvida al volver: puede haberse reiniciado", () => {
+  const refused = follow(answered(place(paused, pause(false), 0), no("Reinicia el coordinador."), 100), paused, 1000);
+  expect(reconnected(refused, 5000)).toMatchObject({ text: "", bad: false });
+  expect(reconnected(refused, 50)).toBe(refused); // se rechazó por el propio corte
+  const lost = answered(place(state(), lot, 0), LOST, 100);
+  expect(reconnected(lost, 5000)).toBe(lost);
+});
+
+test("qué pausas pueden perderse al reiniciar, y cómo conservarlas", () => {
+  const differ = "Las pausas de ahora no son las que dice config.toml: al reiniciar el coordinador cambiarían.";
+  const keep = "La que no esté guardada se perdería: para conservarla, antes de reiniciar guárdala o escribe pausada = true en config.toml,";
+  const own = state((s) => { s.accounts[2].paused = true; });
+  expect(unsavedText(paused)).toBe(`${differ} ${keep} al principio.`);
+  expect(unsavedText(own)).toBe(`${differ} ${keep} debajo de su cuenta. La de Seguidora 2 se guarda en Operar, en su cuenta.`);
+  expect(unsavedText({ ...own, paused: true }))
+    .toBe(`${differ} ${keep} al principio la general, y debajo de su cuenta la de una seguidora. La de Seguidora 2 se guarda en Operar, en su cuenta.`);
+  expect(unsavedText(state())).toBe("config.toml dice que hay una pausa puesta que aquí se ha quitado: al reiniciar el coordinador volvería. Para evitarlo, quita pausada = true de config.toml.");
 });
 
 test("lo leído se quita en el acto, pero no lo que está en curso ni el freno del doble clic", () => {

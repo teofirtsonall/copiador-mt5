@@ -4,7 +4,7 @@ import { createContext, use, useEffect, useState } from "react";
 
 import { stale } from "@/lib/live";
 import { post } from "@/lib/post";
-import { answered, type Change, follow, forgotten, place, type Setting, ticking } from "@/lib/setting";
+import { answered, type Change, follow, forgotten, place, reconnected, type Setting, ticking } from "@/lib/setting";
 
 import { LiveContext } from "./useLive";
 
@@ -41,7 +41,14 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(timer);
   }, [waiting]);
 
-  const can = (key: string) => state !== null && !stale(live) && !settings[key]?.busy;
+  const cut = stale(live);
+  useEffect(() => {
+    if (!cut) return;
+    const at = Date.now();
+    return () => setSettings((all) => Object.fromEntries(Object.entries(all).map(([key, setting]) => [key, reconnected(setting, at)])));
+  }, [cut]);
+
+  const can = (key: string) => state !== null && !cut && !settings[key]?.busy;
   const ask = async (key: string, change: Change) => {
     if (!state || !can(key)) return;
     setSettings((all) => ({ ...all, [key]: place(state, change, Date.now()) }));

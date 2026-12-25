@@ -452,6 +452,7 @@ const factor = (page: Page) => side(page).getByRole("textbox", { name: "Factor" 
 const lotNote = (page: Page) => side(page).locator(".lot .msg");
 const save = (page: Page) => side(page).getByRole("button", { name: "Guardar" });
 const PAUSED = "En pausa: lo que abras en la maestra no se copia, tampoco al reanudar. Las copias abiertas la siguen igual, también al cerrar.";
+const LOSES = "La que no esté guardada se perdería: para conservarla, antes de reiniciar guárdala o escribe pausada = true en config.toml,";
 const RESUMED = "Copia reanudada: se copia lo que abras a partir de ahora. Lo abierto en pausa, o justo al reanudar, no.";
 const INVALID = "El factor debe ser un número mayor que 0 y como mucho 100.";
 /** Más que lo que dura ocupado un botón de pausa: el segundo clic de un doble clic. */
@@ -537,6 +538,100 @@ test("la pausa de una cuenta que no se puede guardar se dice arriba, entera, y s
   await expect(toggle(page)).toHaveAttribute("aria-checked", "false");
 });
 
+test("reanudar una cuenta sin poder no esconde que la pausa general está sin guardar", async ({ page, office: { settings, fake } }) => {
+  const state = scene();
+  state.accounts[2].paused = true; // en config.toml
+  fake.push(state);
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  settings.problem = EDITED;
+  await pauseAll(page).click();
+  await expect(notes(page)).toContainText(unsaved("El copiado", "al principio", EDITED));
+  await notes(page).getByRole("button", { name: "Entendido" }).click();
+  await expect(notes(page)).toContainText(LOSES);
+  await toggle(page).click();
+  // Se pide reiniciar: al lado tiene que verse lo que se perdería.
+  await expect(notes(page)).toContainText(`${EDITED} Seguidora 2 sigue en pausa.`);
+  await expect(notes(page)).toContainText(LOSES);
+  await expect(notes(page).getByRole("button", { name: "Guardar la pausa" })).toBeEnabled();
+  await fits(page);
+  await photo(page, "pausa-general-sin-guardar-y-reanudar-rechazado");
+  // Tampoco lo esconde la de la general, si hay otra que también puede estar sin guardar.
+  await notes(page).getByRole("button", { name: "Guardar la pausa" }).click();
+  await expect(notes(page)).toContainText(unsaved("El copiado", "al principio", EDITED));
+  await expect(notes(page)).toContainText(LOSES);
+  settings.problem = null;
+  await notes(page).getByRole("button", { name: "Guardar la pausa" }).click();
+  await expect(notes(page)).toContainText("La pausa está guardada en config.toml.");
+  await expect(notes(page)).not.toContainText(LOSES);
+});
+
+test("con la general y la suya sin guardar, se guarda cada una", async ({ page, office: { settings, fake } }) => {
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  settings.problem = "config.toml es de solo lectura.";
+  await toggle(page).click();
+  await expect(toggle(page)).toHaveAttribute("aria-checked", "false");
+  await pauseAll(page).click();
+  await expect(page.getByText("Copia en pausa")).toBeVisible();
+  await calm(page);
+  settings.problem = null;
+  // Un lotaje guardado no guarda ninguna pausa.
+  await factor(page).fill("0,3");
+  await factor(page).press("Enter");
+  await expect(factor(page)).toHaveValue("0,30");
+  expect(fake.state.pause_unsaved).toBe(true);
+  await side(page).getByRole("button", { name: "Guardar su pausa" }).click();
+  await expect(side(page)).toContainText("La pausa está guardada en config.toml.");
+  expect(fake.state.pause_unsaved).toBe(true); // falta la general
+  await expect(notes(page)).toContainText("no se ha guardado");
+  await expect(notes(page)).toContainText(LOSES);
+  await notes(page).getByRole("button", { name: "Entendido" }).click();
+  await expect(notes(page)).toContainText(LOSES);
+  await notes(page).getByRole("button", { name: "Guardar la pausa" }).click();
+  await expect(notes(page)).toHaveText(`${PAUSED}La pausa está guardada en config.toml.`);
+  expect(fake.state.pause_unsaved).toBe(false);
+});
+
+test("lo que se dice al reanudar no contradice lo que pasa después", async ({ page, office: { fake } }) => {
+  const state = scene();
+  Object.assign(state.accounts[2], { paused: true, up: false, down_since: state.at - 60_000 });
+  fake.push(state);
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  await toggle(page).click();
+  await expect(side(page).locator(".tk > .msg").first()).toHaveText("Su pausa se ha quitado.");
+  await expect(side(page)).toContainText("Volverá a copiar cuando se conecte.");
+  const up = structuredClone(fake.state.accounts);
+  Object.assign(up[2], { up: true, down_since: null });
+  fake.push({ accounts: up });
+  await expect(side(page)).toContainText("Copia lo que abras a partir de ahora.");
+  await pauseAll(page).click();
+  await expect(side(page)).toContainText("Su pausa se ha quitado, pero está puesta la general: aún no copia.");
+  await expect(side(page)).not.toContainText("Copia lo que abras");
+});
+
+test("al volver de un corte ya no pide reiniciar, y lo escrito sigue ahí", async ({ page, office: { fake, settings } }) => {
+  const state = scene();
+  state.paused = true;
+  fake.push(state);
+  settings.problem = EDITED;
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  await pauseAll(page).click();
+  await expect(notes(page)).toContainText(EDITED);
+  await factor(page).fill("0,3");
+  await factor(page).press("Enter");
+  await expect(lotNote(page)).toContainText(EDITED);
+  await fake.stop();
+  await expect(pauseAll(page)).toBeDisabled();
+  await fake.listen();
+  await expect(pauseAll(page)).toBeEnabled();
+  await expect(notes(page)).toHaveText(PAUSED);
+  await expect(lotNote(page)).toHaveText("Sin guardar todavía. Descartar");
+  await expect(factor(page)).toHaveValue("0,3");
+});
+
 test("un doble clic en Pausar, o Intro pulsado, no la quita", async ({ page, office: { settings } }) => {
   await open(page);
   await pauseAll(page).dblclick();
@@ -613,7 +708,7 @@ test("pausar una cuenta", async ({ page, office: { settings, fake } }) => {
   await calm(page);
   await toggle(page).click();
   await settings.finish();
-  await expect(side(page)).toContainText("Su pausa se ha quitado, pero sigue la general: aún no copia.");
+  await expect(side(page)).toContainText("Su pausa se ha quitado, pero está puesta la general: aún no copia.");
 });
 
 test("si no se sabe si se pausó, se dice, y manda lo que muestra el estado", async ({ page, office: { settings, fake }, local }) => {
@@ -760,10 +855,18 @@ test("si el archivo se cambió a mano, el lotaje no cambia y se dice", async ({ 
   settings.problem = EDITED;
   await factor(page).fill("0,3");
   await save(page).click();
-  await expect(lotNote(page)).toHaveText(`${EDITED} No se ha cambiado nada.`);
-  await expect(factor(page)).toHaveValue("0,50");
+  // Lo escrito no se pierde, y se ve cuál es el que vale.
+  await expect(lotNote(page)).toHaveText(`${EDITED} No se ha cambiado nada. Ahora es × 0,50. Lo tuyo sigue sin guardar. Descartar`);
+  await expect(factor(page)).toHaveValue("0,3");
+  await expect(account(page, "Seguidora 2")).toContainText("lote × 0,50");
   await fits(page);
   await photo(page, "lotaje-archivo-cambiado");
+  await lotNote(page).getByRole("button", { name: "Descartar" }).click();
+  await expect(factor(page)).toHaveValue("0,50");
+  await expect(lotNote(page)).toHaveText("");
+  await factor(page).fill("0,3");
+  await save(page).click();
+  await expect(lotNote(page)).toContainText(EDITED);
   // Sigue ahí al volver de otra cuenta.
   await account(page, "Seguidora 1").click();
   await expect(lotNote(page)).toHaveText("");
