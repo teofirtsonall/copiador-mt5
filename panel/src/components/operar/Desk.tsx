@@ -13,7 +13,7 @@ import { MasterSide } from "./MasterSide";
 import { SlaveSide } from "./SlaveSide";
 import { Trades } from "./Trades";
 import { useDraft } from "./useDraft";
-import { MASTER, useOrders } from "./useOrders";
+import { useOrders } from "./useOrders";
 
 const NOTHING = { up: false, positions: [] };
 
@@ -32,14 +32,11 @@ export function Desk({ live, state, settled, onChoose }: Props) {
 
   const orders = useOrders(live);
   const arm = useArm();
-  const order = orders.of(MASTER);
-  // La maestra atiende una cada vez, la haya pedido quien la haya pedido. Cuando ya se ve en ella, puede con otra.
-  const running = state.master_order !== null || (order !== undefined && order.busy && !order.seen);
-  const blocked = stale(live) || !master?.up || master.trade_problem !== "";
-  const moving = order !== undefined && order.busy && order.asked.position === trade?.id;
   const mine = account !== undefined && account === master;
+  // La que se toca queda elegida: si se abre otra que iría antes, lo preparado no se pierde.
+  const pin = () => { if (trade && choice.trade !== trade.id) onChoose({ ...choice, trade: trade.id }); };
   // Con una seguidora elegida no se mueve nada, ni con el ratón ni con el teclado.
-  const draft = useDraft(mine ? trade : null, state, digits, orders, blocked || running || moving);
+  const draft = useDraft(mine ? trade : null, state, digits, orders, pin);
   const edit = master?.up && !needsPermission(master) ? draft : null;
   const levels = edit?.levels ?? { sl: trade?.sl ?? 0, tp: trade?.tp ?? 0 };
 
@@ -81,8 +78,8 @@ export function Desk({ live, state, settled, onChoose }: Props) {
         </div>
       </div>
       <section className="box rt" aria-label="Cuenta elegida">
-        {mine && <MasterSide {...{ state, now, account, trade, digits, levels, edit, orders, arm, running, blocked }} />}
-        {!mine && account && <SlaveSide key={account.account} {...{ state, now, account, orders, arm }} offline={stale(live)} />}
+        {mine && <MasterSide {...{ state, now, account, trade, digits, levels, edit, orders, arm }} />}
+        {!mine && account && <SlaveSide key={account.account} {...{ state, now, account, orders, arm }} />}
       </section>
     </main>
   );

@@ -58,7 +58,12 @@ test("SL a la entrada; Asegurar la mitad: entrada 3644,02 y precio 3651,10 → 3
   expect(put(none, at, "sl", halfway(at.position)).sl).toMatchObject({ value: 3647.56, text: "3.647,56" });
   // En pérdida quedaría por encima del precio: no cambia nada y lo dice.
   const losing = { ...market, position: position({ current: 3639.4 }) };
-  expect(put(none, losing, "sl", losing.position.price)).toEqual({ ...none, note: wrong });
+  const refused = put(none, losing, "sl", losing.position.price);
+  expect([note(refused, losing), refused.sl]).toEqual([wrong, undefined]);
+  // Cuando ya valdría, no se queda dicho, ni vuelve.
+  const later = advance(refused, at);
+  expect([note(later, at), note(later, losing)]).toEqual([null, null]);
+  expect(advance(refused, losing)).toBe(refused);
 });
 
 test("el lado equivocado y lo imposible se explican", () => {
@@ -99,24 +104,24 @@ test("si el SL cambia en MT5 y el campo no se ha tocado, sigue al nuevo; si se h
   const moved = position({ sl: 3641, tp: 3670 });
   const draft = put(none, market, "sl", 3640);
   expect(levels(draft, { ...market, position: moved })).toEqual({ sl: 3640, tp: 3670 });
-  expect(conflicts(draft, moved, 2)).toBe("El SL ha cambiado en MT5: ahora es 3.641,00. Tu cambio sigue sin aplicar.");
-  expect(conflicts(draft, position({ sl: 0 }), 2)).toBe("El SL ha cambiado en MT5: ahora no tiene. Tu cambio sigue sin aplicar.");
+  expect(conflicts(draft, moved, 2)).toBe("El SL ha cambiado en la cuenta: ahora es 3.641,00. Tu cambio sigue sin aplicar.");
+  expect(conflicts(draft, position({ sl: 0 }), 2)).toBe("El SL ha cambiado en la cuenta: ahora no tiene. Tu cambio sigue sin aplicar.");
   expect(conflicts(draft, gold, 2)).toBeNull();
   // Ya tiene lo que se pedía: no queda nada por aplicar.
-  expect(advance(draft, position({ sl: 3640 }))).toEqual(none);
-  expect(advance(draft, moved)).toBe(draft);
+  expect(advance(draft, { ...market, position: position({ sl: 3640 }) })).toEqual(none);
+  expect(advance(draft, { ...market, position: moved })).toBe(draft);
 });
 
 test("con otra posición, o sin ninguna, el borrador desaparece", () => {
   const draft = put(none, market, "sl", 3640);
-  expect(advance(draft, position({ id: "otra" }))).toEqual({ position: "otra" });
+  expect(advance(draft, { ...market, position: position({ id: "otra" }) })).toEqual({ position: "otra" });
   expect(advance(draft, null)).toEqual({ position: null });
 });
 
 test("al enviar, lo escrito a medias se ajusta y se enseña antes", () => {
   const rounded = start(type(none, market, "sl", "3640,123"), market);
   expect(rounded.send).toBeNull();
-  expect(note(rounded.draft)).toBe("Ajustado a 3.640,12, el precio posible más cercano. Repite para mover.");
+  expect(note(rounded.draft, market)).toBe("Ajustado a 3.640,12, el precio posible más cercano. Repite para mover.");
   expect(start(rounded.draft, market).send).toEqual({ sl: 3640.12 });
   expect(start(type(none, market, "sl", "3.644"), market).send).toEqual({ sl: 3644 });
   expect(start(type(none, market, "sl", "3655"), market).send).toBeNull();
@@ -124,6 +129,6 @@ test("al enviar, lo escrito a medias se ajusta y se enseña antes", () => {
   expect(start(none, market).send).toBeNull();
   // Lo que se avisó de otra cosa no se queda al enviar.
   const refused = put(put(none, market, "sl", 3640), market, "tp", 3600);
-  expect(note(refused)).toBe("En una compra, el TP debe quedar por encima del precio.");
-  expect(note(start(refused, market).draft)).toBeNull();
+  expect(note(refused, market)).toBe("En una compra, el TP debe quedar por encima del precio.");
+  expect(note(start(refused, market).draft, market)).toBeNull();
 });

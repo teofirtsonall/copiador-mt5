@@ -8,13 +8,9 @@ import type { Orders } from "./useOrders";
 
 const MODES = { same: "El mismo que la maestra", multiplier: "Multiplicar por un factor", proportional: "Proporcional al saldo" };
 
-type Props = {
-  state: PanelState; now: number; account: Account; orders: Orders; arm: Arm;
-  /** Sin coordinador no se puede pedir nada. */
-  offline: boolean;
-};
+type Props = { state: PanelState; now: number; account: Account; orders: Orders; arm: Arm };
 
-export function SlaveSide({ state, now, account, orders, arm, offline }: Props) {
+export function SlaveSide({ state, now, account, orders, arm }: Props) {
   const { up, lot, down_since, trade_problem } = account;
   const paused = state.paused || account.paused;
   const copy = copyOf(state, account.account);
@@ -55,7 +51,8 @@ export function SlaveSide({ state, now, account, orders, arm, offline }: Props) 
       <p className={`msg ${order?.bad ? "bad" : ""} ${order?.text ? "" : "sr"}`} role="status">{order?.text}</p>
       {copy && position && up && !trade_problem && copy.status !== "unconfirmed" && (
         <CloseButton
-          arm={arm} id={`copia ${account.account} ${position.id}`} text="Cerrar esta copia" busy={closing} off={offline}
+          arm={arm} id={`copia ${account.account} ${position.id}`} text="Cerrar esta copia" busy={closing}
+          off={!orders.can({ action: "close_copy", position: copy.master, account: account.account })}
           onClose={() => orders.ask({ action: "close_copy", position: copy.master, account: account.account })}
         />
       )}

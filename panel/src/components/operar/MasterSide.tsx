@@ -1,5 +1,5 @@
 import { listed, price, since } from "@/lib/format";
-import { closeText, matches } from "@/lib/order";
+import { closeText, matches, type Order } from "@/lib/order";
 import { copyPosition, needsPermission, protection, valueAt } from "@/lib/operar";
 import type { Account, PanelState, Position } from "@/lib/types";
 
@@ -16,16 +16,16 @@ type Props = {
   edit: Editing | null;
   orders: Orders;
   arm: Arm;
-  /** Por qué no se puede cerrar ahora: hay algo en marcha en la maestra, o algo lo impide. */
-  running: boolean;
-  blocked: boolean;
 };
 
-export function MasterSide({ state, now, account, trade, digits, levels, edit, orders, arm, running, blocked }: Props) {
+export function MasterSide({ state, now, account, trade, digits, levels, edit, orders, arm }: Props) {
   const copies = trade ? state.copies.filter((c) => c.master === trade.id && copyPosition(state, c)) : [];
   const down = state.accounts.filter((a) => !a.up && copies.some((c) => c.account === a.account)).map((a) => a.name);
   const order = orders.of(MASTER);
-  const closing = order?.asked.action === "close" && order.busy && order.asked.position === trade?.id;
+  // Lo que se le está haciendo a esta, no a otra. También si lo pidió otra pestaña.
+  const doing = !trade ? null
+    : state.master_order?.position === trade.id ? state.master_order.action
+    : order?.busy && order.asked.position === trade.id ? order.asked.action : null;
   const stop = (value: number, none: string) => <b className={account.up ? "" : "old"}>{value ? price(value, digits) : none}</b>;
   const result = (value: number) => <Money value={trade && value ? valueAt(state, trade.id, value) : null} unit=" USD" old={!account.up} />;
   return (
@@ -71,13 +71,14 @@ export function MasterSide({ state, now, account, trade, digits, levels, edit, o
           onMouseDown={(e) => e.preventDefault()} onKeyDown={(e) => { if (e.repeat) e.preventDefault(); }}
           onClick={edit.send}
         >
-          {closing || state.master_order?.action === "close" ? "Cerrando…" : running || order?.busy ? "Moviendo…" : edit.button ?? "Mueve el SL o el TP"}
+          {doing === "close" ? "Cerrando…" : doing ? "Moviendo…" : edit.button ?? "Mueve el SL o el TP"}
         </button>
       )}
-      <Message {...{ state, trade, edit, running }} order={order} />
+      <Message {...{ state, trade, edit, order }} />
       {edit && trade && (
         <CloseButton
-          arm={arm} id={`maestra ${trade.id}`} text={closeText(state, trade)} busy={closing} off={running || blocked}
+          arm={arm} id={`maestra ${trade.id}`} text={closeText(state, trade)} busy={doing === "close"}
+          off={!orders.can({ action: "close", position: trade.id })}
           onClose={() => orders.ask({ action: "close", position: trade.id })}
         />
       )}
@@ -86,22 +87,25 @@ export function MasterSide({ state, now, account, trade, digits, levels, edit, o
 }
 
 /** Lo que pasa con lo pedido o con lo que se prepara. Está siempre, para que se anuncie lo que cambie. */
-function Message({ state, trade, edit, running, order }: Pick<Props, "state" | "trade" | "edit" | "running"> & { order: ReturnType<Orders["of"]> }) {
-  const open = state.accounts.some((a) => a.role === "master" && a.positions.some((p) => p.id === order?.asked.position));
-  // De otra que sigue abierta no se habla aquí: parecería de esta.
-  // Ni de un cambio terminado que ya no es verdad: se movió después en MT5, o lo que se rechazó acabó puesto.
-  const outdated = order?.asked.action === "move" && order.over && order.asked.position === trade?.id && order.seen !== matches(order.asked, trade);
-  const own = order && !outdated && (order.asked.position === trade?.id || !open) ? order : undefined;
+function Message({ state, trade, edit, order }: Pick<Props, "state" | "trade" | "edit"> & { order: Order | undefined }) {
+  const mine = order?.asked.position === trade?.id;
+  // Un cambio terminado puede dejar de ser verdad: se movió después en la cuenta, o lo que se rechazó acabó puesto.
+  const outdated = mine && order?.asked.action === "move" && order.over && trade !== null && order.seen !== matches(order.asked, trade);
+  // De otra solo se habla si el texto la nombra: si no, parecería de esta.
+  const own = order && !outdated && (mine || order.text.startsWith(order.name)) ? order : undefined;
+  const running = state.master_order !== null || (order !== undefined && order.busy && !order.seen);
   const say = (text: string, bad = false, undo = false) => (
     <p id={MESSAGE} className={`msg ${bad ? "bad" : ""}`} role="status">
       {text}{undo && edit && !edit.locked && <> <button type="button" onClick={edit.reset}>Descartar</button></>}
     </p>
   );
-  if (own?.busy || (running && own?.bad)) return say(own.text, own.bad);
-  if (running) return say("Hay otro cambio en marcha en la maestra.");
-  if (edit?.error) return say(edit.error, true, edit.dirty);
-  if (own?.text) return say(own.text, own.bad, edit?.dirty);
-  if (edit?.conflict) return say(edit.conflict, false, true);
+  if (own?.busy && mine) return say(own.text);
+  if (running) return own && (own.busy || own.bad) ? say(own.text, own.bad) : say("Hay otro cambio en marcha en la maestra.");
+  // Que la cuenta haya cambiado se dice siempre: mover ahora lo desharía.
+  const also = edit?.conflict ? ` ${edit.conflict}` : "";
+  if (edit?.error) return say(edit.error + also, true, true);
+  if (own?.text && (mine || !edit?.dirty)) return say(own.text + also, own.bad, edit?.dirty);
+  if (also) return say(also.trim(), false, true);
   if (edit?.dirty) return say("Sin aplicar todavía.", false, true);
   return say(edit ? "Arrastra las líneas en la gráfica o escribe el precio." : "");
 }

@@ -24,7 +24,7 @@ export type Order = {
   done: boolean;
   /** Ya se ve en la cuenta a la que se le pidió. */
   seen: boolean;
-  /** No se admite otra igual. */
+  /** Falta lo que se espera pronto. Qué se admite mientras tanto lo dice `admits`. */
   busy: boolean;
   /** No hay nada más que esperar. */
   over: boolean;
@@ -36,9 +36,11 @@ export type Order = {
 const ANSWER_MS = 8000;
 /** De que la maestra lo hace a que se ve en su cuenta. */
 const SEEN_MS = 5000;
-/** Lo que se espera a las copias antes de dejar pedir otra cosa. Se siguen contando. */
+/** Lo que se espera a las copias antes de dejar mover otra vez la misma. Se siguen contando. */
 const COPIES_MS = 10_000;
 
+/** Como empieza el coordinador cuando no sabe si se hizo. */
+const UNCONFIRMED = "No se ha podido confirmar";
 const SILENT = "No se ha podido confirmar. Mira la cuenta antes de repetir.";
 const NOT_SEEN = "La maestra contestó que sí, pero su cuenta aún no lo muestra. Míralo antes de repetir.";
 
@@ -48,6 +50,27 @@ const openCopies = (state: PanelState, position: string) => state.copies.filter(
 /** Si esa posición ya tiene lo pedido. */
 export const matches = (asked: Asked, p: Position) =>
   asked.action === "move" && (asked.sl === undefined || p.sl === asked.sl) && (asked.tp === undefined || p.tp === asked.tp);
+
+/** Lo que hace falta para saber si se admite: no importa a qué precio. */
+export type Wanted = Pick<Asked, "action" | "position">;
+
+/**
+ * Si se puede pedir eso ahora, con `order` como lo último que se pidió a esa cuenta. Lo miran el botón y el envío:
+ * si no dijeran lo mismo, un clic se perdería sin explicación.
+ */
+export function admits(state: PanelState, order: Order | undefined, { action, position }: Wanted): boolean {
+  const same = order?.asked.position === position;
+  if (action === "close_copy") return !order?.busy || !same;
+  // La maestra atiende una cada vez, la haya pedido quien la haya pedido.
+  if (state.master_order) return false;
+  if (!order?.busy) return true;
+  // Mover la misma espera a sus copias. Cerrar no espera más que a que la maestra conteste.
+  if (action === "move") return order.seen && !same;
+  return (order.seen || order.done) && !(same && order.asked.action === "close");
+}
+
+/** Si al pasar el tiempo se dirá otra cosa. */
+export const pending = ({ busy, done, over, bad }: Order): boolean => busy || (done && !over && !bad);
 
 /** En cuántas cuentas conectadas se ve ya, y de cuántas. Solo cuentan sus fotos. */
 export function progress(state: PanelState, copies: Copy[], asked: Asked): { done: number; of: number } {
@@ -115,9 +138,9 @@ function followMaster(before: Order, state: PanelState, outcomes: Record<string,
   }
   if (order.seen) return master?.up ? { ...order, busy: false, over: true, bad: false, text: "" } : order;
   const outcome = order.id !== null && !order.done ? outcomes[order.id] : undefined;
-  // Si es que no se sabe, aún puede verse en la cuenta.
-  if (outcome && !outcome.ok) return failed(order, outcome.error, false);
-  if (master?.up && !own) return { ...order, busy: false, over: true, bad: true, text: "La operación se cerró antes de moverla." };
+  // Si es que no se sabe, aún puede verse en la cuenta. Lo rechazado se acabó.
+  if (outcome && !outcome.ok) return failed(order, outcome.error, outcome.error !== null && !outcome.error.startsWith(UNCONFIRMED));
+  if (master?.up && !own) return { ...order, busy: false, over: true, bad: true, text: `${order.name}: se cerró antes de moverla.` };
   if (outcome) return { ...order, done: true, bad: false, since: Math.max(order.since, now), text: counting(order, state) };
   return order;
 }

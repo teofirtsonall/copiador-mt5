@@ -295,7 +295,7 @@ test("si el SL cambia en MT5 y el campo no se ha tocado, sigue al nuevo; si se h
   state.accounts[0].positions[0] = position({ sl: 3641, tp: 3670 });
   office.show(state);
   await expect(field(page, "Take Profit")).toHaveValue("3.670,00");
-  await expect(message(page)).toHaveText("El SL ha cambiado en MT5: ahora es 3.641,00. Tu cambio sigue sin aplicar. Descartar");
+  await expect(message(page)).toHaveText("El SL ha cambiado en la cuenta: ahora es 3.641,00. Tu cambio sigue sin aplicar. Descartar");
   await expect(field(page, "Stop Loss")).toHaveValue("3640");
   await photo(page, "mover-cambiado-en-mt5");
   await message(page).getByRole("button", { name: "Descartar" }).click();
@@ -470,4 +470,103 @@ test("si falta el valor del tick no se inventa el resultado de las líneas", asy
   await field(page, "Stop Loss").fill("3640");
   await expect(page.locator(".pl.sl")).toHaveText("SL–3.640,00");
   await expect(shown(page).locator(".ch")).toContainText("Si salta el SL–");
+});
+
+for (const [what, change] of [["la maestra se desconecta", { up: false }], ["se quita el permiso", { trade_problem: "falta la autorización «Maestra: autorizo mover y cerrar desde el panel» en los parámetros del EA" }]] as const) {
+  test(`si ${what} mientras se arrastra, la línea se suelta y la gráfica también`, async ({ page, office }) => {
+    await open(page);
+    const from = await grab(page, "Stop Loss");
+    await page.mouse.move(from.x, from.y - 30);
+    await expect(go(page)).toHaveText("Mover en 3 cuentas");
+    const entry = async () => (await page.locator(".pl.ent").boundingBox())!.y;
+    const before = await entry();
+    const state = scene();
+    Object.assign(state.accounts[0], change);
+    office.show(state, [...candles(3649.5), [state.at + 60_000, 3649, 3690, 3649, 3649.5]]);
+    await expect(page.locator(".chart rect")).toHaveCount(71);
+    await expect(page.getByRole("slider")).toHaveCount(0);
+    expect.soft(Math.abs((await entry()) - before)).toBeGreaterThan(20); // la escala ya no está quieta
+    await page.mouse.up();
+    office.show(scene());
+    await expect(line(page, "Stop Loss")).toBeVisible();
+    const kept = await field(page, "Stop Loss").inputValue();
+    const box = (await line(page, "Stop Loss").boundingBox())!;
+    await page.mouse.move(box.x + 20, box.y + 10);
+    await page.mouse.move(box.x + 20, box.y - 40, { steps: 4 });
+    await expect(page.locator(".hd.held")).toHaveCount(0);
+    await expect(field(page, "Stop Loss")).toHaveValue(kept);
+    expect(office.orders.asked).toEqual([]);
+  });
+}
+
+test("si el SL cambia en la cuenta tras un rechazo, se dicen las dos cosas", async ({ page, office: { orders, fake } }) => {
+  await open(page);
+  await field(page, "Stop Loss").fill("3640");
+  await go(page).click();
+  await expect.poll(() => orders.asked.length).toBe(1);
+  orders.outcome("El bróker lo rechazó.");
+  await expect(message(page)).toHaveText("El bróker lo rechazó. Descartar");
+  const state = structuredClone(fake.state);
+  state.accounts[0].positions[0].sl = 3641;
+  fake.push(state);
+  await expect(message(page)).toHaveText("El bróker lo rechazó. El SL ha cambiado en la cuenta: ahora es 3.641,00. Tu cambio sigue sin aplicar. Descartar");
+  await fits(page);
+});
+
+test("si el SL cambia en la cuenta tras ajustar lo escrito, se dicen las dos cosas", async ({ page, office }) => {
+  await open(page);
+  await field(page, "Stop Loss").fill("3640,123");
+  await go(page).click();
+  const adjusted = "Ajustado a 3.640,12, el precio posible más cercano. Repite para mover.";
+  await expect(message(page)).toHaveText(`${adjusted} Descartar`);
+  const state = scene();
+  state.accounts[0].positions[0].sl = 3641;
+  office.show(state);
+  await expect(message(page)).toHaveText(`${adjusted} El SL ha cambiado en la cuenta: ahora es 3.641,00. Tu cambio sigue sin aplicar. Descartar`);
+  await fits(page);
+});
+
+test("el rechazo de una operación no se queda junto a otra", async ({ page, office: { orders, fake } }) => {
+  await open(page);
+  await field(page, "Stop Loss").fill("3640");
+  await go(page).click();
+  await expect.poll(() => orders.asked.length).toBe(1);
+  orders.outcome("El bróker lo rechazó.");
+  await expect(message(page)).toHaveText("El bróker lo rechazó. Descartar");
+  const state = structuredClone(fake.state);
+  state.accounts.forEach((a) => (a.positions = a.positions.filter((p) => p.id === SELL.id)));
+  state.copies = state.copies.slice(2);
+  fake.push(state);
+  await expect(shown(page).locator(".ch")).toContainText("Entrada3.651,10");
+  await expect(message(page)).toHaveText(HINT);
+});
+
+test("«SL a la entrada» en pérdida lo explica, se puede descartar y desaparece si el precio vuelve", async ({ page, office }) => {
+  office.show(priced(scene(), 3640), candles(3640));
+  await open(page);
+  const why = "En una compra, el SL debe quedar por debajo del precio. Descartar";
+  const entry = side(page).getByRole("button", { name: "SL a la entrada" });
+  await entry.click();
+  await expect(message(page)).toHaveText(why);
+  await message(page).getByRole("button").click();
+  await expect(message(page)).toHaveText(HINT);
+  await entry.click();
+  await expect(message(page)).toHaveText(why);
+  office.show(priced(scene(), 3649.5), candles(3649.5));
+  await expect(message(page)).toHaveText(HINT);
+  await expect(field(page, "Stop Loss")).toHaveValue("3.633,51");
+});
+
+test("al tocar una operación se queda elegida, aunque se abra otra que iría antes", async ({ page, office }) => {
+  const alone = scene();
+  alone.accounts.forEach((a) => (a.positions = a.positions.filter((p) => p.id === SELL.id)));
+  alone.copies = alone.copies.slice(2);
+  office.show(alone);
+  await open(page);
+  await field(page, "Stop Loss").fill("3660");
+  office.show(scene());
+  await expect(trade(page, "Compra GOLD")).toBeVisible();
+  await expect(shown(page).locator(".ch")).toContainText("Entrada3.651,10");
+  await expect(field(page, "Stop Loss")).toHaveValue("3660");
+  await expect(go(page)).toHaveText("Mover en la maestra");
 });

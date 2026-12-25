@@ -144,3 +144,84 @@ test("maestra desconectada: no se mueve, pero cada copia se cierra", async ({ pa
   }
   expect(office.orders.asked.map((m) => m.account)).toEqual(["2001", "2002"]);
 });
+
+test("mientras faltan copias por moverse se puede cerrar, y el cierre llega", async ({ page, office: { orders } }) => {
+  await open(page);
+  await side(page).getByRole("textbox", { name: "Stop Loss" }).fill("3640");
+  await page.locator(".go").click();
+  await expect.poll(() => orders.asked.length).toBe(1);
+  orders.outcome();
+  orders.master();
+  await expect(message(page)).toHaveText("Aplicado en 1 de 3 cuentas…");
+  // Mover la misma espera, y se ve; cerrarla, no.
+  await expect(page.locator(".go")).toHaveText("Moviendo…");
+  await expect(page.locator(".go")).toBeDisabled();
+  await button(page).click();
+  await expect(button(page)).toHaveText(AGAIN);
+  await fits(page);
+  await photo(page, "cerrar-armado-copias-pendientes");
+  await pause(page);
+  await button(page).click();
+  await expect.poll(() => orders.asked.map((m) => m.action)).toEqual(["move", "close"]);
+  await expect(button(page)).toHaveText("Cerrando…");
+  await expect(message(page)).toHaveText("Compra de GOLD: cerrada en 0 de 3 cuentas…");
+});
+
+test("con las copias de una cerrándose, la otra se mueve y se cierra, y no dice «Moviendo…»", async ({ page, office: { orders } }) => {
+  await open(page);
+  const go = page.locator(".go");
+  const sl = side(page).getByRole("textbox", { name: "Stop Loss" });
+  await button(page).click();
+  await pause(page);
+  await button(page).click();
+  await expect.poll(() => orders.asked.length).toBe(1);
+  orders.outcome();
+  orders.master();
+  await expect(message(page)).toHaveText("Compra de GOLD: cerrada en 1 de 3 cuentas…");
+  await expect.soft(go).toHaveText("Mueve el SL o el TP");
+  // Lo que se prepara en esta se explica aunque la otra siga.
+  await sl.fill("3640");
+  await go.click();
+  await expect.soft(message(page)).toHaveText("En una venta, el SL debe quedar por encima del precio. Descartar");
+  await sl.fill("3660");
+  await expect(go).toHaveText("Mover en la maestra");
+  await go.click();
+  await expect.poll(() => orders.asked).toMatchObject([{ action: "close", position: BUY.id }, { action: "move", position: SELL.id, sl: 3660 }]);
+  orders.outcome();
+  orders.master();
+  await expect(message(page)).toHaveText("Aplicado en la maestra.");
+  await button(page).click();
+  await pause(page);
+  await button(page).click();
+  await expect.poll(() => orders.asked.map((m) => [m.action, m.position])).toEqual([["close", BUY.id], ["move", SELL.id], ["close", SELL.id]]);
+});
+
+test("un cierre confirmado justo después de Mover no se toma por un doble clic", async ({ page, office: { orders } }) => {
+  await open(page);
+  orders.refusal = "No se puede mover.";
+  await side(page).getByRole("textbox", { name: "Stop Loss" }).fill("3640");
+  // La página se entera tarde de los clics: para ella no pasa el tiempo entre uno y otro.
+  await page.evaluate(() => { const now = Date.now(); Date.now = () => now; });
+  await page.locator(".go").click();
+  await expect(message(page)).toHaveText("No se puede mover. Descartar");
+  orders.refusal = null;
+  await button(page).click();
+  await pause(page);
+  await button(page).click();
+  await expect.poll(() => orders.asked.map((m) => m.action)).toEqual(["move", "close"]);
+});
+
+test("cerrar se libera en cuanto la maestra contesta, sin esperar a verlo", async ({ page, office: { orders } }) => {
+  await open(page);
+  await side(page).getByRole("textbox", { name: "Stop Loss" }).fill("3640");
+  await page.locator(".go").click();
+  await expect(button(page)).toBeDisabled();
+  await expect.poll(() => orders.asked.length).toBe(1);
+  orders.outcome();
+  await expect(button(page)).toBeEnabled();
+  await expect(page.locator(".go")).toBeDisabled();
+  await button(page).click();
+  await pause(page);
+  await button(page).click();
+  await expect.poll(() => orders.asked.map((m) => m.action)).toEqual(["move", "close"]);
+});

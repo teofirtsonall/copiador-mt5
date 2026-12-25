@@ -9,8 +9,8 @@ export const KINDS: Kind[] = ["sl", "tp"];
 
 /** Cero es quitarlo y `NaN`, que lo escrito no vale. `base` es el que tenía la cuenta al empezar a tocarlo. */
 type Field = { text: string; value: number; base: number; typing: boolean };
-/** Un campo que no está no se ha tocado: sigue a la cuenta. `note` es por qué no se hizo lo último. */
-export type Draft = { position: string | null; sl?: Field; tp?: Field; note?: string };
+/** Un campo que no está no se ha tocado: sigue a la cuenta. `note` es lo que falta por hacer; `refused`, lo último que no pudo ponerse. */
+export type Draft = { position: string | null; sl?: Field; tp?: Field; note?: string; refused?: { kind: Kind; value: number } };
 export type Levels = { sl: number; tp: number };
 /** Con qué se comprueba. `digits`, los decimales con que se enseñan sus precios. */
 export type Market = { position: Position; symbol: SymbolInfo | undefined; digits: number };
@@ -72,9 +72,8 @@ export function put(draft: Draft, market: Market, kind: Kind, value: number): Dr
   const next = adjust(value, market);
   const text = show(next, market);
   const before = draft[kind] ?? { value: market.position[kind], text: "" };
-  const why = wrong(kind, { value: next, text }, market);
   // Si el de antes ya era malo, porque lo cruzó el precio, se deja ir acercándolo.
-  if (why && !wrong(kind, before, market)) return { ...draft, note: why };
+  if (wrong(kind, { value: next, text }, market) && !wrong(kind, before, market)) return { ...draft, note: undefined, refused: { kind, value: next } };
   return drop(field(draft, market, kind, text, next, false), market.position);
 }
 
@@ -145,7 +144,10 @@ export function problem(draft: Draft, market: Market): string | null {
   return kind ? wrong(kind, draft[kind]!, market) : null;
 }
 
-export const note = (draft: Draft): string | null => draft.note ?? null;
+const refusal = ({ refused }: Draft, market: Market): string | null =>
+  refused ? wrong(refused.kind, { value: refused.value, text: show(refused.value, market) }, market) : null;
+
+export const note = (draft: Draft, market: Market): string | null => refusal(draft, market) ?? draft.note ?? null;
 
 /** Solo lo que cambia. */
 export function toSend(draft: Draft, position: Position): Partial<Levels> {
@@ -158,9 +160,9 @@ export function start(typed: Draft, market: Market): { draft: Draft; send: Parti
   const { draft, adjusted } = commit(typed, market);
   const send = toSend(draft, market.position);
   if (problem(draft, market) || !Object.keys(send).length) return { draft, send: null };
-  if (!adjusted) return { draft: { ...draft, note: undefined }, send };
+  if (!adjusted) return { draft: { ...draft, note: undefined, refused: undefined }, send };
   const texts = KINDS.filter((kind) => typed[kind]?.typing && draft[kind]).map((kind) => draft[kind]!.text).join(" y ");
-  return { draft: { ...draft, note: `Ajustado a ${texts}, el precio posible más cercano. Repite para mover.` }, send: null };
+  return { draft: { ...draft, refused: undefined, note: `Ajustado a ${texts}, el precio posible más cercano. Repite para mover.` }, send: null };
 }
 
 /** Los campos tocados que después han cambiado en la cuenta. */
@@ -168,11 +170,15 @@ export function conflicts(draft: Draft, position: Position, digits: number): str
   const changed = KINDS.filter((kind) => draft[kind] && draft[kind].base !== position[kind]);
   if (!changed.length) return null;
   const now = (kind: Kind) => (position[kind] ? `es ${price(position[kind], digits)}` : "no tiene");
-  return `${changed.map((kind) => `El ${name(kind)} ha cambiado en MT5: ahora ${now(kind)}.`).join(" ")} Tu cambio sigue sin aplicar.`;
+  return `${changed.map((kind) => `El ${name(kind)} ha cambiado en la cuenta: ahora ${now(kind)}.`).join(" ")} Tu cambio sigue sin aplicar.`;
 }
 
 /** Al llegar otra foto. Un borrador es de una sola posición: con otra, no queda nada. */
-export function advance(draft: Draft, position: Position | null): Draft {
-  if (draft.position !== (position?.id ?? null)) return { position: position?.id ?? null };
-  return position ? drop(draft, position) : draft;
+export function advance(draft: Draft, market: Market | null): Draft {
+  const id = market?.position.id ?? null;
+  if (draft.position !== id) return { position: id };
+  if (!market) return draft;
+  // Lo que no pudo ponerse se olvida cuando ya podría: el precio ha vuelto.
+  const { refused, ...rest } = draft;
+  return drop(refused && !refusal(draft, market) ? rest : draft, market.position);
 }

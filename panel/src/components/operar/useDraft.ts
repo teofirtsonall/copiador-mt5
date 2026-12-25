@@ -10,19 +10,21 @@ import { MASTER, type Orders } from "./useOrders";
 
 /**
  * El SL y el TP que se preparan para `position`. Solo se envían con `send`, y con otra posición, o sin ninguna, desaparecen.
- * `locked`: ahora no se pueden tocar.
+ * `onTouch`: se ha tocado algo.
  */
-export function useDraft(position: Position | null, state: PanelState, digits: number, orders: Orders, locked: boolean) {
+export function useDraft(position: Position | null, state: PanelState, digits: number, orders: Orders, onTouch: () => void) {
   const [draft, setDraft] = useState<lib.Draft>({ position: null });
-  const now = lib.advance(draft, position);
+  const market = position && { position, symbol: state.symbols.find((s) => s.name === position.symbol), digits };
+  const now = lib.advance(draft, market);
   if (now !== draft) setDraft(now);
-  if (!position) return null;
+  if (!position || !market) return null;
 
-  const market = { position, symbol: state.symbols.find((s) => s.name === position.symbol), digits };
+  const locked = !orders.can({ action: "move", position: position.id });
   const change = lib.toSend(now, position);
   const dirty = Object.keys(change).length > 0;
   const edit = (next: lib.Draft) => {
     if (locked) return;
+    onTouch();
     orders.forget(MASTER);
     setDraft(next);
   };
@@ -32,12 +34,13 @@ export function useDraft(position: Position | null, state: PanelState, digits: n
     /** Los que se dibujan. */
     levels: shown,
     dirty,
+    /** Ahora no se pueden tocar ni enviar. */
     locked,
     draft: now,
     /** El campo con ese error, si es de uno. */
     wrong: lib.faulty(now, market),
     changed: (kind: lib.Kind) => shown[kind] !== position[kind],
-    error: lib.problem(now, market) ?? lib.note(now),
+    error: lib.problem(now, market) ?? lib.note(now, market),
     conflict: lib.conflicts(now, position, digits),
     progress: order?.asked.position === position.id ? order : undefined,
     /** Lo que hará el botón. */

@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import type { PanelState } from "@/lib/types";
 
 import { BUY, copyState, scene, SELL } from "../../test/scenes";
-import { answered, type Answer, closeText, follow, moveText, type Order, place, progress } from "./order";
+import { admits, answered, type Answer, closeText, follow, moveText, type Order, pending, place, progress } from "./order";
 
 const move = { action: "move", position: BUY.id, sl: 3640 } as const;
 const close = { action: "close", position: BUY.id } as const;
@@ -80,7 +80,13 @@ test("una copia lenta no bloquea para siempre, y se sigue contando", () => {
 test("lo que se rechaza se explica y libera el botón", () => {
   expect(answered(sent(move), { id: "a", ok: false, error: BUSY }, 10)).toMatchObject({ busy: false, over: true, bad: false, text: BUSY });
   const rejected = "El bróker lo rechazó: está demasiado cerca del precio.";
-  expect(after(accepted(move), moved(0), { a: { ok: false, error: rejected } })).toMatchObject({ busy: false, bad: true, text: rejected });
+  const order = after(accepted(move), moved(0), { a: { ok: false, error: rejected } });
+  // Se sabe que no se hizo: no hay nada más que esperar.
+  expect(order).toMatchObject({ busy: false, over: true, bad: true, text: rejected });
+  // Si no se sabe, aún puede verse.
+  const unknown = after(accepted(move), moved(0), { a: { ok: false, error: "No se ha podido confirmar. Mira el SL que muestra la cuenta antes de repetir." } });
+  expect(unknown).toMatchObject({ busy: false, over: false, bad: true });
+  expect(after(unknown, moved(1)).text).toBe("Aplicado en 1 de 3 cuentas…");
 });
 
 test("el outcome puede llegar antes que la respuesta, sin ella o tras un 504 con el mismo id", () => {
@@ -115,7 +121,7 @@ test("si la maestra cambia otra vez, o la operación se cierra, deja de contarse
   const again = moved(1, (s) => (s.accounts[0].positions[0].sl = 3641));
   expect(after(order, again)).toMatchObject({ busy: false, over: true, text: "" });
   expect(after(order, closed(1))).toMatchObject({ busy: false, over: true, text: "" });
-  expect(after(accepted(move), closed(1))).toMatchObject({ busy: false, over: true, bad: true, text: "La operación se cerró antes de moverla." });
+  expect(after(accepted(move), closed(1))).toMatchObject({ busy: false, over: true, bad: true, text: "Compra de GOLD: se cerró antes de moverla." });
 });
 
 test("cerrar todo: cuenta las que ya no la tienen", () => {
@@ -173,4 +179,32 @@ test("los botones dicen qué se hará y en cuántas cuentas", () => {
   expect(closeText(state, SELL)).toBe("Cerrar en la maestra");
   state.accounts[2].up = false;
   expect(moveText(state, BUY, { sl: 3640 })).toBe("Mover en 2 cuentas");
+});
+
+test("qué se admite mientras hay algo en marcha", () => {
+  const other = { action: "move", position: SELL.id } as const;
+  const closeOther = { action: "close", position: SELL.id } as const;
+  const all = [move, close, other, closeOther];
+  const admitted = (order: Order | undefined, state = scene()) => all.map((asked) => admits(state, order, asked));
+  expect(admitted(undefined)).toEqual([true, true, true, true]);
+  // La de otra pestaña.
+  expect(admitted(undefined, { ...scene(), master_order: { action: "close", position: BUY.id } })).toEqual([false, false, false, false]);
+  expect(admitted(accepted(move))).toEqual([false, false, false, false]);
+  // La maestra ya contestó: cerrar no espera a verlo.
+  expect(admitted(after(accepted(move), moved(0), { a: yes }))).toEqual([false, true, false, true]);
+  // Ya se ve en la maestra, y faltan copias.
+  expect(admitted(after(accepted(move), moved(1)))).toEqual([false, true, true, true]);
+  expect(admitted(after(accepted(close), scene(), { a: yes }))).toEqual([false, false, false, true]);
+  expect(admitted(after(accepted(close), closed(1)))).toEqual([false, false, true, true]);
+  // Una copia: solo espera a la suya.
+  expect(admits(scene(), accepted(closeCopy), closeCopy)).toBe(false);
+  expect(admits(scene(), accepted(closeCopy), { ...closeCopy, position: SELL.id })).toBe(true);
+});
+
+test("el reloj solo hace falta si al pasar el tiempo se dirá otra cosa", () => {
+  const no = after(accepted(move), moved(0), { a: { ok: false, error: "No." } });
+  const lost = answered(sent(move), { id: "a", ok: false, error: LOST, unknown: true }, 5000);
+  const slow = after(after(accepted(move), moved(2)), moved(2), {}, 60_000);
+  expect([no, lost, slow].map(pending)).toEqual([false, false, false]);
+  expect([accepted(move), after(accepted(move), moved(1)), after(lost, moved(0), { a: yes })].map(pending)).toEqual([true, true, true]);
 });

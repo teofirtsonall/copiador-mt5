@@ -33,10 +33,11 @@ export function StopLine({ kind, value, result, digits, range, style, old, edit,
   const drag = useRef<Drag | null>(null);
   const [dragging, setDragging] = useState(false);
 
+  // Sin nada que editar no hay arrastre, aunque el botón siga pulsado: al volver, la línea no va detrás del ratón.
+  if (dragging && !edit) setDragging(false);
   const end = () => {
     drag.current = null;
     setDragging(false);
-    onHold(null);
   };
   const cancel = useEffectEvent((e: KeyboardEvent) => {
     if (e.key !== "Escape" || !drag.current) return;
@@ -51,7 +52,9 @@ export function StopLine({ kind, value, result, digits, range, style, old, edit,
     window.addEventListener("keydown", listen, true);
     return () => {
       window.removeEventListener("keydown", listen, true);
-      onHold(null); // la línea puede desaparecer a medias
+      // También si se acaba sin soltar, o la línea desaparece a medias.
+      drag.current = null;
+      onHold(null);
     };
   }, [dragging, onHold]);
 
@@ -63,6 +66,7 @@ export function StopLine({ kind, value, result, digits, range, style, old, edit,
   const inside = (v: number) => Math.min(range.hi, Math.max(range.lo, v));
   const move = (e: React.PointerEvent) => {
     const now = drag.current;
+    if (now && !e.buttons) return end(); // se soltó sin que llegara el aviso
     if (!now || !edit || edit.locked || (!now.moved && Math.abs(e.clientY - now.y) < STILL_PX)) return;
     now.moved = true;
     const { below, at: limit } = edit.limit(kind);
@@ -82,13 +86,12 @@ export function StopLine({ kind, value, result, digits, range, style, old, edit,
       setDragging(true);
       onHold(range);
     },
-    onPointerMove: move,
-    onPointerUp: end,
-    onLostPointerCapture: end,
   } as const;
+  // Siempre: se puede soltar cuando ya no hay nada que editar.
+  const release = { onPointerMove: move, onPointerUp: end, onPointerCancel: end, onLostPointerCapture: end };
   return (
     <div ref={line} className={`pl ${kind} ${old ? "old" : ""} ${edit?.changed(kind) ? "chg" : ""}`} style={style}>
-      <div className={`hd ${free ? "free" : ""} ${dragging ? "held" : ""}`} {...handle}>
+      <div className={`hd ${free ? "free" : ""} ${dragging ? "held" : ""}`} {...handle} {...release}>
         <span>{kind.toUpperCase()}</span><span>{money(result)}{result !== null && " USD"}</span>
       </div>
       <b>{price(value, digits)}</b>
