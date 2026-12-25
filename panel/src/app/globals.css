@@ -83,6 +83,9 @@ h3 { font-weight: 600; padding: 0 14px 6px; }
 .hd { position: absolute; left: 12px; top: -13px; height: 26px; display: flex; align-items: stretch; background: var(--cb); border: 1px solid var(--c); border-radius: var(--rs); overflow: hidden; font-size: 12px; white-space: nowrap; }
 .hd span { padding: 0 9px; display: flex; align-items: center; }
 .hd span:first-child { background: var(--c); color: var(--ct); font-weight: 600; }
+.hd.free { cursor: ns-resize; user-select: none; touch-action: none; }
+.hd.held { cursor: grabbing; }
+.pl.chg { border-top-style: solid; border-top-width: 2px; }
 /* El punto queda sobre su vela; el texto, a un lado o centrado, debajo si se copió y encima si no. */
 .mk { position: absolute; font-size: 12px; white-space: nowrap; display: flex; gap: 8px; align-items: center; color: var(--c); z-index: 1; translate: -4px 0; }
 .mk.up { --c: var(--up); }
@@ -117,10 +120,33 @@ td button:focus-visible::after { outline: 2px solid var(--ac); outline-offset: -
 .rt h2 { font-size: 18px; font-weight: 600; }
 .tk { display: grid; gap: 14px; align-content: start; }
 .fld { display: grid; gap: 5px; }
-.fld span { color: var(--mu); font-size: 12.5px; }
+.fld :is(span, label) { color: var(--mu); font-size: 12.5px; }
 .fld b { font-size: 16px; font-weight: 500; }
 .rk { display: grid; gap: 6px; }
 .rk div { display: flex; justify-content: space-between; gap: 12px; }
+
+.stp { display: grid; grid-template-columns: 32px 1fr 32px; border: 1px solid var(--ln); border-radius: var(--rs); background: var(--in); }
+.stp:focus-within { border-color: var(--ac); }
+.stp:has([aria-invalid=true]) { border-color: var(--dn); }
+.stp input { min-width: 0; height: 40px; padding: 0; background: none; border: 0; outline: 0; text-align: center; font-size: 16px; font-weight: 500; }
+.stp input::placeholder { color: var(--mu); opacity: 1; }
+.stp button { color: var(--mu); }
+.stp button:hover { color: var(--tx); }
+.chips { display: flex; gap: 6px; }
+.chips button { flex: 1; height: 30px; border: 1px solid var(--ln); border-radius: var(--rs); font-size: 12.5px; }
+.chips button:not([aria-disabled=true]):hover { border-color: var(--mu); }
+:is(.stp, .chips) button[aria-disabled=true] { cursor: default; opacity: .5; }
+.go { width: 100%; min-height: 46px; padding: 4px 10px; border-radius: var(--rs); background: var(--ac); color: var(--at); font-weight: 600; transition: filter .15s; }
+.go:not([aria-disabled=true]):hover { filter: brightness(1.12); }
+.go[aria-disabled=true] { background: var(--ln); color: var(--mu); cursor: default; }
+.cl { width: 100%; height: 36px; border: 1px solid color-mix(in srgb, var(--dn) 55%, transparent); border-radius: var(--rs); color: var(--dn); font-weight: 500; }
+.cl:not([aria-disabled=true]):hover, .armed { background: var(--dn) !important; border-color: var(--dn) !important; color: #1a0509 !important; }
+.cl[aria-disabled=true] { border-color: var(--ln); color: var(--mu); cursor: default; }
+.msg { min-height: 34px; color: var(--mu); font-size: 12.5px; }
+.msg.sr { min-height: 0; }
+.msg.bad { color: var(--dn); }
+.msg button { text-decoration: underline; }
+.ban ol { margin: 8px 0; padding-left: 18px; display: grid; gap: 6px; }
 
 /* Historial */
 .sq { grid-row: span 2; width: 12px; height: 12px; border-radius: 3px; justify-self: center; }

@@ -5,6 +5,7 @@ import type { Candle, Operation, PanelState } from "@/lib/types";
 
 import { CONTROL, PORT } from "./e2e-config";
 import { FakeCoordinator } from "./fake-coordinator";
+import { FakeOrders } from "./fake-orders";
 import { answered, HISTORY, OPEN } from "./history";
 import { candles as usual, scene } from "./scenes";
 
@@ -14,6 +15,8 @@ type Office = {
   show: (state: PanelState, candles?: Candle[] | Record<string, Candle[]>) => void;
   /** El registro del coordinador, y los días de cada consulta que ha atendido. */
   history: Operation[];
+  /** Lo que se pide a las cuentas, y cómo contestan. */
+  orders: FakeOrders;
   asked: number[];
 };
 /** Errores de la consola que la prueba provoca. */
@@ -37,7 +40,9 @@ export const test = base.extend<{ office: Office; local: Local }, { fake: FakeCo
       }
     };
     const reply = { type: "reply", ok: true, error: null, data: null };
-    fake.answer = ({ id, action, symbols, from, to }) => {
+    fake.answer = (request, panel) => {
+      const { id, action, symbols, from, to } = request;
+      if (["move", "close", "close_copy"].includes(action)) return office.orders.receive(request, panel);
       if (action === "chart") draw(symbols);
       if (action !== "history") return { ...reply, id };
       office.asked.push(Math.round((to - from) / 86_400_000));
@@ -49,7 +54,7 @@ export const test = base.extend<{ office: Office; local: Local }, { fake: FakeCo
       fake.panel()?.send({ ...state, type: "state" });
       draw(state.symbols.map((s) => s.name));
     };
-    const office: Office = { fake, show, history: [...OPEN, ...HISTORY], asked: [] };
+    const office: Office = { fake, show, history: [...OPEN, ...HISTORY], asked: [], orders: new FakeOrders(fake) };
     show(scene());
     await use(office);
     // Una prueba puede haberlo parado o hecho rechazar.

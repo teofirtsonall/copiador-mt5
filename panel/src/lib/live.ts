@@ -1,6 +1,7 @@
 import type { Candle, Connection, LiveMessage, PanelState } from "@/lib/types";
 
 const CANDLES_KEPT = 120;
+const OUTCOMES_KEPT = 20;
 
 /** Lo que sabe una pestaña. El último estado se conserva al perder la conexión. */
 export type Live = {
@@ -12,11 +13,13 @@ export type Live = {
   chart: { symbol: string; candles: Candle[]; problem: string | null; old: boolean } | null;
   /** Cuenta y posición de lo que estaba abierto y ya no está -> cuándo se vio: su resultado puede tardar. */
   gone: Record<string, number>;
+  /** Cómo acabaron las últimas peticiones a la maestra, de cualquier pestaña. Puede llegar antes que su respuesta. */
+  outcomes: Record<string, { ok: boolean; error: string | null }>;
   /** Se cortó el flujo y desde entonces no ha llegado nada. */
   cut: boolean;
 };
 
-export const START: Live = { connection: { status: "connecting", reason: null }, state: null, now: 0, chart: null, gone: {}, cut: false };
+export const START: Live = { connection: { status: "connecting", reason: null }, state: null, now: 0, chart: null, gone: {}, outcomes: {}, cut: false };
 
 /** Se cortó el flujo entre la pestaña y el panel. */
 export const LOST = { type: "lost" } as const;
@@ -52,6 +55,10 @@ export function receive(before: Live, message: LiveMessage | typeof LOST | Clock
     }
     case "no_chart":
       return { ...live, chart: { symbol: message.symbol, candles: [], problem: message.reason, old: false } };
+    case "outcome": {
+      const { id, ok, error } = message;
+      return { ...live, outcomes: Object.fromEntries([...Object.entries(live.outcomes), [id, { ok, error }]].slice(-OUTCOMES_KEPT)) };
+    }
     case "lost":
       // El panel corta tras decir un fallo de configuración, y lo repite en cada intento: ese motivo vale
       // hasta que un intento acabe sin nada.

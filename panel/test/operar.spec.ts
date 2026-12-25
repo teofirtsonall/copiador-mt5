@@ -2,25 +2,8 @@ import { get } from "node:http";
 import type { Page } from "@playwright/test";
 
 import { expect, photo, server, test } from "./e2e";
+import { account, alert, fits, open, shown, side, trade } from "./operar";
 import { BUY, candles, position, priced, scene, SELL } from "./scenes";
-
-const account = (page: Page, name: string) => page.getByRole("region", { name: "Cuentas" }).getByRole("button", { name });
-const trade = (page: Page, name: string) => page.getByRole("row", { name });
-const shown = (page: Page) => page.getByRole("region", { name: "Operación mostrada" });
-const side = (page: Page) => page.getByRole("region", { name: "Cuenta elegida" });
-const alert = (page: Page) => page.locator("p[role=alert]");
-
-async function open(page: Page, bars = 70): Promise<void> {
-  await page.goto("/");
-  await expect(page.locator(".chart rect")).toHaveCount(bars);
-}
-
-/** Ni la página ni lo que haya en `boxes` necesitan desplazarse. */
-async function fits(page: Page, boxes = ".list, .cb, .rt, .two .box:first-child"): Promise<void> {
-  const over = await page.evaluate((boxes) => [document.documentElement, ...document.querySelectorAll(boxes)]
-    .filter((e) => e.scrollHeight > e.clientHeight || e.scrollWidth > e.clientWidth).map((e) => e.className || e.tagName), boxes);
-  expect(over).toEqual([]);
-}
 
 test("cabe sin desplazamiento", async ({ page, office }) => {
   const state = scene();
@@ -34,8 +17,8 @@ test("cabe sin desplazamiento", async ({ page, office }) => {
   await photo(page, "cifras-largas-120-velas");
   await fits(page);
   await expect(page.getByRole("link")).toHaveText(["Operar", "Historial", "Ajustes"]);
-  // Solo ver: nada que parezca un mando apagado.
-  await expect(page.locator("input, select, [role=switch], button:disabled")).toHaveCount(0);
+  // Pausa, lotaje y símbolos aún no se cambian aquí: nada que parezca un mando apagado.
+  await expect(page.locator("select, [role=switch], button:disabled")).toHaveCount(0);
 });
 
 test("ganancia", async ({ page }) => {
@@ -51,7 +34,9 @@ test("ganancia", async ({ page }) => {
   await expect(trade(page, "Venta GOLD")).toContainText("0,02No copiada+3,20");
   await expect(page.locator(".feed p")).toHaveCount(3);
   await expect(page.locator(".feed p").first()).toHaveText("10:51La venta de GOLD no se copió: las seguidoras no estaban libres.");
-  await expect(side(page)).toContainText("Take Profit3.660,00Stop Loss3.633,51");
+  await expect(side(page).getByRole("textbox")).toHaveCount(2);
+  await expect(side(page).getByRole("textbox", { name: "Take Profit" })).toHaveValue("3.660,00");
+  await expect(side(page).getByRole("textbox", { name: "Stop Loss" })).toHaveValue("3.633,51");
   await expect(page.getByText("Copia en marcha")).toBeVisible();
   await expect(alert(page)).toHaveCount(0);
   expect(await page.evaluate(() => [...document.fonts].some((f) => f.status === "loaded" && /onest/i.test(f.family)))).toBe(true);

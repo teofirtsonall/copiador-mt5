@@ -3,10 +3,18 @@ import { copyOf, copyPosition, digitsOf, example, foreign, statusText } from "@/
 import type { Account, PanelState } from "@/lib/types";
 
 import { Money, Row } from "./bits";
+import { type Arm, CloseButton } from "./CloseButton";
+import type { Orders } from "./useOrders";
 
 const MODES = { same: "El mismo que la maestra", multiplier: "Multiplicar por un factor", proportional: "Proporcional al saldo" };
 
-export function SlaveSide({ state, now, account }: { state: PanelState; now: number; account: Account }) {
+type Props = {
+  state: PanelState; now: number; account: Account; orders: Orders; arm: Arm;
+  /** Sin coordinador no se puede pedir nada. */
+  offline: boolean;
+};
+
+export function SlaveSide({ state, now, account, orders, arm, offline }: Props) {
   const { up, lot, down_since, trade_problem } = account;
   const paused = state.paused || account.paused;
   const copy = copyOf(state, account.account);
@@ -20,6 +28,10 @@ export function SlaveSide({ state, now, account }: { state: PanelState; now: num
   );
   let status = copy ? statusText(copy) : others.length ? "Ocupada" : "Libre";
   if (!up && (!copy || copy.status === "same")) status = "Sin conexión";
+  // Lo que se dijo de una copia no vale para la siguiente.
+  const last = orders.of(account.account);
+  const order = !copy || copy.master === last?.asked.position ? last : undefined;
+  const closing = copy?.status === "closing" || (order?.busy ?? false);
   return (
     <div className="tk">
       <h2>{account.name}</h2>
@@ -40,6 +52,13 @@ export function SlaveSide({ state, now, account }: { state: PanelState; now: num
         <Row name="Take Profit">{stop(position?.tp, "Sin TP")}</Row>
         <Row name="Estado"><span>{status}</span></Row>
       </div>
+      <p className={`msg ${order?.bad ? "bad" : ""} ${order?.text ? "" : "sr"}`} role="status">{order?.text}</p>
+      {copy && position && up && !trade_problem && copy.status !== "unconfirmed" && (
+        <CloseButton
+          arm={arm} id={`copia ${account.account} ${position.id}`} text="Cerrar esta copia" busy={closing} off={offline}
+          onClose={() => orders.ask({ action: "close_copy", position: copy.master, account: account.account })}
+        />
+      )}
       {others.length > 0 && (
         <div className="rk">
           <b>{others.length > 1 ? "Posiciones ajenas" : "Posición ajena"}</b>

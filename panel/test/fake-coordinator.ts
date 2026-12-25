@@ -77,7 +77,12 @@ export class FakeCoordinator {
 
   /** Guarda resultados: `results` crece, y se avisa a los paneles. */
   stored(change: Partial<PanelState> = {}): void {
-    this.state = { ...this.state, results: this.state.results + 1, ...change };
+    this.push({ results: this.state.results + 1, ...change });
+  }
+
+  /** Manda el estado con esos cambios. */
+  push(change: Partial<PanelState>): void {
+    this.state = { ...this.state, ...change };
     this.#admitted.forEach((p) => p.send({ ...this.state, type: "state" }));
   }
 

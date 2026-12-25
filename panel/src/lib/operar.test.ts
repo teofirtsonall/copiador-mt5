@@ -3,7 +3,7 @@ import { expect, test } from "vitest";
 import type { Copy, Position } from "@/lib/types";
 
 import { copyState, position, scene, SELL } from "../../test/scenes";
-import { accountNote, chartSymbol, copyOf, copySummary, digitsOf, example, foreign, protection, shown, statusText, total, valueAt } from "./operar";
+import { accountNote, chartSymbol, copyOf, copySummary, digitsOf, example, foreign, needsPermission, protection, shown, statusText, total, valueAt } from "./operar";
 
 const MASTER = "1001";
 const [S1, S2] = ["2001", "2002"];
@@ -186,4 +186,10 @@ test("con la maestra caída se dice la protección que tiene de verdad cada copi
     state.copies[0].status = status;
     expect(texts(), status).toEqual([]);
   }
+});
+
+test("solo falta el permiso si es eso lo que dice el EA de la maestra", () => {
+  const says = (trade_problem: string) => needsPermission({ ...scene().accounts[0], trade_problem });
+  expect(says("falta la autorización «Maestra: autorizo mover y cerrar desde el panel» en los parámetros del EA")).toBe(true);
+  expect([says(""), says("el trading algorítmico está desactivado")]).toEqual([false, false]);
 });

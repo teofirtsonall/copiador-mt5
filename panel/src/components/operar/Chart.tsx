@@ -1,9 +1,12 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 
 import { markPlace, type Scale, scale, ticks, timeLabels } from "@/lib/chart";
-import { hour, money, price } from "@/lib/format";
+import { hour, price } from "@/lib/format";
 import { copySummary, valueAt } from "@/lib/operar";
 import type { Candle, PanelState, Position } from "@/lib/types";
+
+import { StopLine } from "./StopLine";
+import type { Editing } from "./useDraft";
 
 type Props = {
   state: PanelState;
@@ -13,6 +16,10 @@ type Props = {
   /** Lo que se dice si no hay velas. */
   message: string;
   trade: Position | null;
+  /** El SL y el TP que se dibujan: los de la cuenta o los que se preparan. */
+  levels: { sl: number; tp: number };
+  /** Nada si las líneas solo se miran. */
+  edit: Editing | null;
   /** Las de la maestra en este símbolo. */
   positions: Position[];
   current: number | null;
@@ -24,27 +31,24 @@ type Props = {
   old: boolean;
 };
 
-export function Chart({ state, symbol, digits, candles, message, trade, positions, current, live, fresh, old }: Props) {
+export function Chart({ state, symbol, digits, candles, message, trade, levels, edit, positions, current, live, fresh, old }: Props) {
+  // Al arrastrar, la escala no se mueve aunque lleguen velas: el precio bajo el puntero sería otro.
+  const [held, setHeld] = useState<Scale | null>(null);
   const slots = candles.length + Math.max(8, Math.round(candles.length * 0.1));
-  const stops = trade ? [trade.sl, trade.tp].filter(Boolean) : [];
-  const range = scale(candles, [...(current === null ? [] : [current]), ...(trade ? [trade.price] : []), ...stops]);
+  const stops = trade ? [levels.sl, levels.tp].filter(Boolean) : [];
+  const range = held ?? scale(candles, [...(current === null ? [] : [current]), ...(trade ? [trade.price] : []), ...stops]);
   const y = (v: number) => (range ? ((range.hi - v) / (range.hi - range.lo)) * 100 : 0);
   const left = (index: number) => `calc((100% - var(--ax)) * ${(index + 0.5) / slots})`;
   // Lo que no cabe en la escala se queda en el borde, a la vista.
   const edge = (v: number) => ({ top: `clamp(13px, ${y(v)}%, calc(100% - 13px))` });
   const lines = [current, trade?.price, ...stops].filter((v) => v != null);
   const free = (v: number) => lines.every((l) => Math.abs(Math.min(100, Math.max(0, y(l))) - y(v)) > 4.8);
-  const stop = (kind: "sl" | "tp") => {
-    const value = trade?.[kind];
-    if (!trade || !value) return null;
-    const result = valueAt(state, trade.id, value);
-    return (
-      <div className={`pl ${kind} ${live ? "" : "old"}`} style={edge(value)}>
-        <div className="hd"><span>{kind.toUpperCase()}</span><span>{money(result)}{result !== null && " USD"}</span></div>
-        <b>{price(value, digits)}</b>
-      </div>
-    );
-  };
+  const stop = (kind: "sl" | "tp") => trade && range && levels[kind] !== 0 && (
+    <StopLine
+      key={`${trade.id} ${kind}`} kind={kind} value={levels[kind]} result={valueAt(state, trade.id, levels[kind])} digits={digits}
+      range={range} style={edge(levels[kind])} old={!live} edit={edit} onHold={setHeld}
+    />
+  );
   return (
     <div className="chart" role="group" aria-label={`Gráfica de ${symbol ?? "precios"}, velas de 1 minuto`}>
       <div className="plot">

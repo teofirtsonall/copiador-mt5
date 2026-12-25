@@ -32,13 +32,13 @@ La primera vez y después de cada actualización, con el panel cerrado y en la c
 
 El panel lee el puerto y la clave local de `config.toml`: si los cambias, reinicia el coordinador y el panel. No se puede abrir desde otro equipo ni desde el móvil.
 
-De momento **solo enseña**:
+Enseña lo que pasa y permite mover y cerrar:
 
-- **Operar:** resultado abierto de cada cuenta, la gráfica con el SL y el TP, y si cada copia está igual que la maestra.
+- **Operar:** resultado abierto de cada cuenta, la gráfica con el SL y el TP, y si cada copia está igual que la maestra. Con botones para mover el SL y el TP de la maestra, que las copias siguen; cerrarla con todas sus copias, o cerrar una sola copia. Solo dice que algo está hecho cuando lo enseña la cuenta.
 - **Historial:** qué ganó cada cuenta, cuánto tardó cada copia o por qué no se copió. Al principio recupera de MT5 los últimos 30 días.
 - **Ajustes:** número, conexión y saldo de cada cuenta, los símbolos que se copian y en qué cuenta falta alguno.
 
-Todavía no tiene botones para mover el SL ni el TP ni cerrar operaciones, que se hace en MT5; cambiar lotajes o símbolos, que se hace en `config.toml` y reiniciando el coordinador; ni pausar la copia. Abrir operaciones se hará siempre en MT5.
+Todavía no tiene botones para cambiar lotajes o símbolos, que se hace en `config.toml` y reiniciando el coordinador; ni pausar la copia. Abrir operaciones se hará siempre en MT5.
 
 ## EA `CopyAgent`
 
@@ -47,9 +47,10 @@ En **cada** terminal, maestra y seguidoras:
 1. Copiar `ea/CopyAgent.mq5` y `ea/Json.mqh` a `MQL5/Experts` y compilar `CopyAgent.mq5` en MetaEditor.
 2. Herramientas > Opciones > Asesores Expertos: añadir `127.0.0.1` a WebRequest.
 3. Ponerlo en un solo gráfico, con su papel, el número de cuenta y la misma clave local que en `config.toml`.
-4. Solo en las seguidoras: activar el trading algorítmico y el parámetro que autoriza copiar órdenes.
+4. En las seguidoras: activar el trading algorítmico y el parámetro que autoriza copiar órdenes.
+5. En la maestra, solo si quieres mover y cerrar desde el panel: activar el trading algorítmico y poner en `true` el parámetro «Maestra: autorizo mover y cerrar desde el panel» (`InpManage`), con F7 sobre su gráfico. Sin él se copia igual.
 
-Si algo falta, el gráfico y la pestaña Expertos dicen qué es. El EA de la maestra nunca abre posiciones. Su parámetro «Maestra: autorizo mover y cerrar desde el panel» aún no sirve de nada, porque el panel todavía no tiene los botones: déjalo desactivado.
+Si algo falta, el gráfico y la pestaña Expertos dicen qué es. El EA de la maestra nunca abre posiciones.
 
 El EA y el coordinador deben ser de la misma versión: al actualizar uno, compila y pon también el otro en todas las terminales.
 

@@ -76,6 +76,9 @@ export function valueAt(state: PanelState, position: string, price: number): num
   return counted.reduce((sum, p) => sum + points(p) * tick_value * p.volume, 0);
 }
 
+/** El EA de la maestra no mueve ni cierra hasta que el usuario lo autoriza en sus parámetros. */
+export const needsPermission = ({ trade_problem }: Account): boolean => trade_problem.includes("autorizo mover y cerrar");
+
 const STATUS: Record<CopyStatus, string> = {
   same: "Igual que la maestra",
   changing: "Cambiando…",
