@@ -257,7 +257,8 @@ fn read(data: &str, path: &Path) -> Result<Trade> {
         // Un estado o un motivo que aquí no existe.
         text if text.starts_with("unknown variant") => format!(
             "el registro tiene una operación que este programa no entiende: la guardó una versión más nueva del programa. \
-             No se ha cambiado nada en {}. Usa esa versión, o repón el registro que guardaste antes de instalarla",
+             No se ha cambiado nada en {}. Usa esa versión. Reponer el registro que guardaste antes \
+             de instalarla solo vale sin copias abiertas: las abiertas desde entonces se tomarían por ajenas y dejarían de seguirse",
             path.display()
         )
         .into(),

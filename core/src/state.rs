@@ -16,9 +16,9 @@ pub struct State {
     late_closes: BTreeMap<Magic, Retry>,
     /// Posiciones ajenas de las que ya se avisó: cuenta y posición.
     foreign: BTreeSet<(AccountId, PositionId)>,
-    /// Cuándo se reanudó cada seguidora, hasta que se mira una foto de la maestra hecha después.
+    /// Cuándo se reanudó cada seguidora, y si falta por mirar una foto de la maestra hecha después.
     /// No se guarda: tras un reinicio, lo ya abierto se ignora.
-    pub(crate) resumed: BTreeMap<AccountId, u64>,
+    pub(crate) resumed: BTreeMap<AccountId, (u64, bool)>,
     /// Hora del primer suceso, para avisar de las terminales que no llegan a conectar.
     started: Option<u64>,
 }
@@ -87,7 +87,7 @@ impl State {
         }
         for (old, new) in self.config.slaves.iter().zip(&config.slaves) {
             if self.config.pauses(old) && !config.pauses(new) {
-                self.resumed.insert(new.account, now);
+                self.resumed.insert(new.account, (now, true));
             }
         }
         self.config = config;

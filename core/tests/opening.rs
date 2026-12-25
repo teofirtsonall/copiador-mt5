@@ -415,6 +415,57 @@ fn copying_resumes_after_the_first_photo() {
     }
 }
 
+/// Una foto cada 100 ms en todas las cuentas, hasta `until`. Los precios van `ahead` por delante.
+fn photos_until(w: &mut World, until: u64, ahead: u64) -> Vec<Action> {
+    let mut actions = Vec::new();
+    while w.now < until {
+        w.now += 100;
+        [A, B].into_iter().for_each(|account| _ = w.snap(account));
+        actions.extend(photo(w, w.now, w.now + ahead));
+    }
+    actions
+}
+
+#[test]
+fn a_trade_opened_during_a_pause_that_reaches_the_terminal_late_is_not_copied() {
+    // Abierta al empezar, por ejemplo desde el móvil. Cuándo se reanuda, cuándo aparece y si se copia: la
+    // primera es el caso aceptado, en el que la hora del bróker no basta para saberlo.
+    let cases = [(300, 700, true), (900, 1_300, false), (1_200, 1_700, false), (1_500, 2_000, false), (2_000, 2_500, false), (2_400, 2_900, false)];
+    for account in [None, Some(A)] {
+        for (resumed, appears, copied) in cases {
+            let mut w = paused(account);
+            let start = w.now;
+            photos_until(&mut w, start + resumed, 0);
+            w.pause(account, false);
+            assert_eq!(photos_until(&mut w, start + appears - 100, 0), []); // en estas no sale
+            opens_at(&mut w, 100, start);
+            let actions = photos_until(&mut w, start + appears, 0);
+            let copies = if copied { vec![A, B] } else if account.is_none() { vec![] } else { vec![B] };
+            let case = format!("{account:?} {resumed} {appears}");
+            assert_eq!(openings(&actions).iter().map(|o| o.0).collect::<Vec<_>>(), copies, "{case}");
+            let reasons: Vec<_> = not_copied(&actions).into_iter().map(|n| n.1).collect();
+            assert_eq!(reasons, if copied { vec![] } else { vec![Reason::Paused] }, "{case}");
+        }
+    }
+}
+
+#[test]
+fn what_opens_after_resuming_is_copied_soon_or_much_later() {
+    // También con la hora del bróker adelantada: solo podría confundir con la pausa lo de los primeros segundos.
+    for (after, ahead) in [(150, 0), (900, 0), (3_100, 1_500), (60_000, 0), (60_000, 1_500), (3_600_000, 0)] {
+        for account in [None, Some(A)] {
+            let mut w = paused(account);
+            w.pause(account, false);
+            let opened = w.now + after;
+            photos_until(&mut w, opened - 50, ahead);
+            opens_at(&mut w, 100, opened);
+            w.now = opened + 100;
+            let actions = photo(&mut w, opened + 100, opened + 100 + ahead);
+            assert_eq!(openings(&actions).iter().map(|o| o.0).collect::<Vec<_>>(), [A, B], "{account:?} {after} {ahead}");
+        }
+    }
+}
+
 #[test]
 fn a_photo_that_arrives_too_late_to_be_used_does_not_end_the_wait() {
     let mut w = paused(None);

@@ -97,7 +97,7 @@ struct Counts {
     skipped_by_pause: AtomicUsize,
     /// De esas, las vistas ya sin pausa.
     skipped_after_resuming: AtomicUsize,
-    /// Abiertas en pausa que una lista vacía ocultó al reanudar: solo a estas no se les exige.
+    /// Abiertas en pausa y copiadas: una lista vacía las ocultó al reanudar, y su hora no lo desmentía.
     hidden_after_resuming: AtomicUsize,
     followed_in_pause: AtomicUsize,
     closed_in_pause: AtomicUsize,
@@ -133,6 +133,7 @@ struct Sim {
     now: u64,
     /// Hora del último precio, y hasta cuándo no llega otro.
     last_price: i64,
+    last_price_at: u64,
     quiet_until: u64,
     /// Cuándo se conectó la maestra o mandó una foto no válida: lo que aparece en 5 s no se copia.
     master_broken_at: u64,
@@ -149,6 +150,9 @@ struct Sim {
     disturbed: BTreeSet<Magic>,
     /// Lo que se abrió en la maestra con cada seguidora en pausa.
     opened_in_pause: BTreeSet<(PositionId, AccountId)>,
+    /// De esas, las que faltaron en una foto válida ya sin pausa.
+    hidden: BTreeSet<(PositionId, AccountId)>,
+    resumed_at: BTreeMap<AccountId, u64>,
     /// Copias abiertas que el usuario mandó cerrar.
     user_closed: BTreeSet<TradeId>,
     /// El lotaje con el que se abrió cada copia.
@@ -179,6 +183,7 @@ impl Sim {
             disk: BTreeMap::new(),
             now: 10_000,
             last_price: 0,
+            last_price_at: 0,
             quiet_until: 0,
             master_broken_at: 0,
             entropy: 0,
@@ -190,6 +195,8 @@ impl Sim {
             seen: BTreeSet::new(),
             disturbed: BTreeSet::new(),
             opened_in_pause: BTreeSet::new(),
+            hidden: BTreeSet::new(),
+            resumed_at: BTreeMap::new(),
             user_closed: BTreeSet::new(),
             lots: BTreeMap::new(),
             copied: 0,
@@ -281,7 +288,15 @@ impl Sim {
         match &order.command {
             Command::Open(open) => {
                 assert!(!paused, "apertura en pausa");
-                assert!(!self.opened_in_pause.contains(&(trade.id.position, account)), "se copió lo abierto en pausa");
+                let key = (trade.id.position, account);
+                if self.opened_in_pause.contains(&key) {
+                    // Riesgo conocido: faltó en una foto posterior a reanudar, y por la hora del bróker, que
+                    // nunca va por delante, pudo abrirse después. Con una de las dos señales, no se copia.
+                    let age = master.as_ref().map_or(0, |p| (self.last_price - p.opened_at).max(0) as u64);
+                    let could_be_later = now - age > self.resumed_at[&account];
+                    assert!(self.hidden.contains(&key) && could_be_later, "se copió lo abierto en pausa");
+                    count(&COUNTS.hidden_after_resuming);
+                }
                 let percent = if let LotMode::Multiplier(factor) = lot { factor / (UNIT / 100) } else { 100 };
                 let step = lots(0.01).0;
                 let expected = self.initial[&trade.id.position].0 / step * percent / 100 * step;
@@ -294,6 +309,8 @@ impl Sim {
                     // Con la hora del bróker, que es la única que hay: la real puede pasar del límite en menos de un
                     // segundo por el redondeo, y en lo que lleve sin llegar un precio.
                     assert!(self.last_price - master.opened_at <= 3_000, "apertura tardía");
+                    let (real, quiet) = (BROKER + now as i64 - master.opened_at, (now - self.last_price_at) as i64);
+                    assert!(real <= 3_000 + 1_000 + quiet, "apertura tardía en tiempo real");
                     if self.last_price < master.opened_at {
                         count(&COUNTS.copied_with_old_price);
                     }
@@ -423,6 +440,7 @@ impl Sim {
         // Como el EA: la del último precio, en segundos enteros. Las posiciones llevan milisegundos.
         if self.now >= self.quiet_until {
             self.last_price = (BROKER + self.now as i64) / 1_000 * 1_000;
+            self.last_price_at = self.now;
         }
         let (now, server_time) = (self.now, self.last_price);
         let t = self.t(account);
@@ -456,13 +474,9 @@ impl Sim {
             self.master_broken_at = now;
         }
         if account == MASTER && snapshot.valid && !complete && now >= self.master_broken_at + 5_000 {
-            // Riesgo conocido: un corte con el bróker que ninguna foto vio y, ya reanudado, una lista vacía
-            // dada por buena. Lo abierto en pausa que falta en ella no se distingue de algo posterior.
-            let hidden: Vec<_> = self.opened_in_pause.iter().filter(|(p, a)| !self.seen.contains(p) && !self.paused(*a)).copied().collect();
-            for entry in hidden {
-                self.opened_in_pause.remove(&entry);
-                count(&COUNTS.hidden_after_resuming);
-            }
+            // Un corte con el bróker que ninguna foto vio y, ya reanudado, una lista vacía dada por buena.
+            let hidden = self.opened_in_pause.iter().filter(|(p, a)| !self.seen.contains(p) && !self.paused(*a));
+            self.hidden.extend(hidden.copied().collect::<Vec<_>>());
         }
         if account == MASTER {
             for p in &snapshot.positions {
@@ -594,9 +608,13 @@ impl Sim {
                 count(&COUNTS.quiet);
             }
             Op::Pause(account, paused) => {
+                let before = [A, B].map(|a| (a, self.paused(a)));
                 match account {
                     None => self.config.paused = paused,
                     Some(account) => self.config.slaves.iter_mut().filter(|s| s.account == account).for_each(|s| s.paused = paused),
+                }
+                for account in before.into_iter().filter(|(a, before)| *before && !self.paused(*a)).map(|b| b.0).collect::<Vec<_>>() {
+                    self.resumed_at.insert(account, now);
                 }
                 self.input(Input::Configure { config: self.config.clone() });
             }

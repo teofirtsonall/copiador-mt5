@@ -741,7 +741,7 @@ fn a_record_from_a_newer_version_says_so() {
     let before = data();
     let error = Store::open(&path).err().unwrap().to_string();
     assert!(error.contains("la guardó una versión más nueva del programa. No se ha cambiado nada"), "{error}");
-    assert!(error.contains(&path.display().to_string()) && error.contains("Usa esa versión"), "{error}");
+    assert!(error.contains(&path.display().to_string()) && error.contains("Usa esa versión") && error.contains("sin copias abiertas"), "{error}");
     assert!(!error.contains("variant") && !error.contains("expected"), "{error}");
     assert_eq!(data(), before);
     // Un registro dañado es otra cosa.
