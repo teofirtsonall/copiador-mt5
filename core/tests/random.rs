@@ -615,6 +615,7 @@ impl Sim {
                 }
                 for account in before.into_iter().filter(|(a, before)| *before && !self.paused(*a)).map(|b| b.0).collect::<Vec<_>>() {
                     self.resumed_at.insert(account, now);
+                    self.hidden.retain(|(_, hidden)| *hidden != account); // lo de una reanudación anterior no vale para esta
                 }
                 self.input(Input::Configure { config: self.config.clone() });
             }
