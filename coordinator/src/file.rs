@@ -96,7 +96,7 @@ impl SettingsFile {
         let settings = Settings { rules: change.over(&self.settings.rules)?, ..self.settings.clone() };
         let failed = |e: io::Error| format!("No se ha podido guardar config.toml ({e}).");
         if settings == self.settings {
-            return if insist(|| self.untouched()).map_err(failed)? { Ok(settings) } else { Err(EDITED.into()) };
+            return if insist(INSIST, || self.untouched()).map_err(failed)? { Ok(settings) } else { Err(EDITED.into()) };
         }
         // Se vuelve a leer como al arrancar: debe salir justo lo que se va a aplicar, con las mismas cuentas.
         let text = edit(&self.text, &self.settings.rules, &settings.rules).ok_or(UNKNOWN_FORM)?;
@@ -110,7 +110,7 @@ impl SettingsFile {
         let mut new = self.path.clone().into_os_string();
         new.push(".nuevo");
         let new = PathBuf::from(new);
-        let replaced = insist(|| self.replace(&new, &text));
+        let replaced = insist(INSIST, || self.replace(&new, &text));
         if !matches!(replaced, Ok(true)) {
             let _ = fs::remove_file(&new); // lleva la clave
         }
@@ -141,20 +141,21 @@ impl SettingsFile {
     }
 }
 
-/// Lo que dice el archivo ahora, o por qué no se sabe. Como `apply`, puede insistir un segundo.
-pub fn look(path: &Path) -> std::result::Result<Config, String> {
-    let mut text = String::new();
-    let read = insist(|| fs::read_to_string(path).map(|read| (text = read, true).1));
-    read.map_err(|e| format!("config.toml no se puede leer ({e})."))?;
-    let settings = Settings::parse(&text);
-    settings.map(|s| s.rules).map_err(|e| format!("Tiene un error, y el coordinador no arrancará hasta corregirlo: {e}."))
+/// Lo que dice el archivo ahora, o por qué no se sabe. `patient`: como `apply`, insiste un segundo, también si está a
+/// medio escribir.
+pub fn look(path: &Path, patient: bool) -> std::result::Result<Config, String> {
+    insist(if patient { INSIST } else { Duration::ZERO }, || {
+        let text = fs::read_to_string(path).map_err(|e| format!("config.toml no se puede leer ({e})."))?;
+        let settings = Settings::parse(&text);
+        settings.map(|s| s.rules).map_err(|e| format!("Tiene un error, y el coordinador no arrancará hasta corregirlo: {e}."))
+    })
 }
 
-fn insist(mut attempt: impl FnMut() -> io::Result<bool>) -> io::Result<bool> {
+fn insist<T, E>(limit: Duration, mut attempt: impl FnMut() -> std::result::Result<T, E>) -> std::result::Result<T, E> {
     let started = Instant::now();
     loop {
         let result = attempt();
-        if result.is_ok() || started.elapsed() >= INSIST {
+        if result.is_ok() || started.elapsed() >= limit {
             return result;
         }
         thread::sleep(INSIST_EVERY);

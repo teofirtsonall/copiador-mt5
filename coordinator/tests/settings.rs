@@ -765,6 +765,51 @@ fn a_pause_stops_copying_before_it_is_saved() {
     assert_eq!(notices(&office, "opiado en pausa:"), ["Copiado en pausa: no se copian operaciones nuevas."]);
 }
 
+/// El panel espera 5 s: pasados, no sabría si se hizo.
+#[test]
+fn no_reply_takes_longer_than_the_panel_waits() {
+    let office = Office::open();
+    let _held = OpenOptions::new().read(true).share_mode(0).open(office.config()).unwrap(); // ni leerlo se puede
+    // Pausar y reanudar deja a quien guarda mirando el archivo: los siguientes empiezan más tarde aún.
+    office.change(pause(None, true)).unwrap_err();
+    office.change(pause(None, false)).unwrap();
+    thread::scope(|scope| {
+        let changes = [symbol("GOLD", 0.5, &[]), pause(A, true), lot(A, multiplier(0.5)), pause(None, true), lot(B, LotMode::Proportional), pause(A, false)];
+        let answers = changes.map(|change| {
+            let office = &office;
+            let answer = scope.spawn(move || {
+                let started = Instant::now();
+                (office.change(change), started.elapsed())
+            });
+            sleep(Duration::from_millis(20)); // en ese orden
+            answer
+        });
+        let answers = answers.map(|a| a.join().unwrap());
+        assert!(answers.iter().all(|(_, took)| *took < Duration::from_millis(4_800)), "{answers:#?}");
+        // De lo que no llegó a empezar se sabe que no se ha hecho.
+        let errors = answers.each_ref().map(|(result, _)| result.clone().err().unwrap_or_default());
+        assert!([0, 2, 4].iter().all(|n: &usize| errors[*n].contains("No se ha cambiado nada")), "{errors:#?}");
+        assert!([1, 3].iter().all(|n: &usize| errors[*n].contains("está en pausa, pero no se ha guardado")), "{errors:#?}");
+        assert_eq!(errors[5], ""); // quitar una pausa que no está en el archivo no lo necesita
+    });
+    assert!(state(&office).paused && !state(&office).accounts[1].paused);
+}
+
+/// Un editor puede dejarlo a medias un momento.
+#[test]
+fn a_file_half_written_is_looked_at_again() {
+    let office = Office::open();
+    let text = fs::read_to_string(office.config()).unwrap();
+    fs::write(office.config(), format!("# nota\n{text}")).unwrap();
+    office.change(pause(None, true)).unwrap_err();
+    fs::write(office.config(), "pausada = tr").unwrap();
+    office.change(pause(None, false)).unwrap();
+    sleep(Duration::from_millis(300));
+    fs::write(office.config(), format!("pausada = true\n{text}")).unwrap();
+    eventually("se avisa", || notices(&office, "config.toml dice que está en pausa").len() == 1);
+    assert!(notices(&office, "no se ha podido comprobar").is_empty() && state(&office).pause_unsaved);
+}
+
 #[test]
 fn the_port_is_not_free_until_the_change_in_flight_is_saved() {
     let mut office = Office::open();

@@ -86,7 +86,7 @@ impl Coordinator {
         thread::spawn(move || {
             let _writing = writing; // se suelta al terminar
             let path = file.path().to_path_buf();
-            write(jobs, &saved, |change| file.apply(change), || file::look(&path));
+            write(jobs, &saved, |change| file.apply(change), |patient| file::look(&path, patient));
         });
         let engine = thread::spawn(move || run(engine, rx, &written, &stopped, address));
         Ok(Coordinator { console: Console(tx), engine, printer })
@@ -125,18 +125,18 @@ fn write(
     jobs: Receiver<Job>,
     saved: &Sender<Message>,
     mut apply: impl FnMut(&Change) -> std::result::Result<Settings, String>,
-    look: impl Fn() -> std::result::Result<Config, String>,
+    look: impl Fn(bool) -> std::result::Result<Config, String>,
 ) {
-    let look = || catch_unwind(AssertUnwindSafe(&look)).unwrap_or_else(|_| Err("Fallo interno al leer config.toml.".into()));
+    let look = |patient| catch_unwind(AssertUnwindSafe(|| look(patient))).unwrap_or_else(|_| Err("Fallo interno al leer config.toml.".into()));
     for job in jobs {
         let message = match job {
             Job::Save(change) => {
                 let result = catch_unwind(AssertUnwindSafe(|| apply(&change))).ok();
-                // Si no se guardó, importa lo que haya: el usuario puede haberlo escrito a mano.
-                let found = if matches!(result, Some(Ok(_))) { None } else { look().ok() };
+                // Si no se guardó, importa lo que haya: el usuario puede haberlo escrito a mano. Ya se insistió.
+                let found = if matches!(result, Some(Ok(_))) { None } else { look(false).ok() };
                 Message::Saved(result, found)
             }
-            Job::Look(account) => Message::Found(account, look()),
+            Job::Look(account) => Message::Found(account, look(true)),
         };
         if saved.send(message).is_err() {
             return;
@@ -314,6 +314,8 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
 
     #[test]
@@ -326,7 +328,9 @@ mod tests {
             Change::Pause { paused: true, .. } => panic!("fallo de la prueba"),
             _ => Err("el segundo".into()),
         };
-        write(jobs, &saved, apply, || Err("no se lee".into()));
+        let looks = RefCell::new(Vec::new());
+        write(jobs, &saved, apply, |patient| (looks.borrow_mut().push(patient), Err("no se lee".into())).1);
+        assert_eq!(looks.into_inner(), [false, false]); // `apply` ya insistió
         let next = || match results.try_recv() {
             Ok(Message::Saved(result, None)) => result.map(|r| r.unwrap_err()),
             _ => panic!("falta una respuesta"),

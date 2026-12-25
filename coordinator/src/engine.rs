@@ -24,6 +24,8 @@ use crate::view::{self, Account};
 const TICK: Duration = Duration::from_millis(100);
 /// Pasado este tiempo se contesta que no se sabe si el cambio se guardó. El panel espera 5 s.
 pub const SAVE_LIMIT: Duration = Duration::from_secs(3);
+/// Y lo que espera un cambio a que se guarde el anterior. Los dos plazos juntos no llegan a esos 5 s.
+const WAIT_LIMIT: Duration = Duration::from_millis(1_500);
 /// Sin fotos válidas en este tiempo, otra terminal puede ocupar su sitio.
 const REPLACEABLE_MS: u64 = 3_000;
 /// Los avisos que ve el panel.
@@ -68,13 +70,14 @@ pub struct Engine {
     /// Las pausas que mandan sobre las del archivo, por cuenta; la general, sin ella.
     pauses: BTreeMap<Option<AccountId>, Held>,
     /// Los cambios de ajustes que esperan a que se guarde el anterior.
-    changes: VecDeque<(u64, Change, Answer)>,
+    changes: VecDeque<Waiting>,
     /// Cuántos se han pedido: es el número de cada uno.
     asked: u64,
     /// El que se está guardando, en otro hilo: el disco no frena la copia.
     saving: Option<Saving>,
     save: Sender<Job>,
     save_limit: Duration,
+    wait_limit: Duration,
     /// Solo está vacío mientras `step` lo usa.
     state: Option<State>,
     store: Store,
@@ -108,6 +111,13 @@ struct Held {
     number: u64,
     /// El archivo no dice lo mismo, y ya se avisó.
     told: bool,
+}
+
+struct Waiting {
+    number: u64,
+    change: Change,
+    answer: Answer,
+    since: Instant,
 }
 
 struct Saving {
@@ -151,6 +161,7 @@ impl Engine {
             saving: None,
             save,
             save_limit: SAVE_LIMIT,
+            wait_limit: WAIT_LIMIT,
             state: Some(state),
             store,
             clock,
@@ -394,14 +405,16 @@ impl Engine {
             self.pauses.insert(account, Held { paused: true, number, told });
             self.refresh(&change)?;
         }
-        self.changes.push_back((number, change, answer));
+        self.changes.push_back(Waiting { number, change, answer, since: Instant::now() });
         self.save_next()
     }
 
     fn save_next(&mut self) -> Result<()> {
+        // Mientras se guarda uno solo sale de la cola el que ya no puede esperar más.
         while self.saving.as_ref().is_none_or(|s| s.answer.is_none())
-            && let Some((number, change, answer)) = self.changes.pop_front()
+            || self.changes.front().is_some_and(|c| c.since.elapsed() >= self.wait_limit)
         {
+            let Some(Waiting { number, change, answer, .. }) = self.changes.pop_front() else { return Ok(()) };
             // Una pausa que el archivo no tiene se quita sin necesitarlo.
             if let Change::Pause { account, paused: false } = change
                 && !pauses(&self.filed, account)
@@ -430,10 +443,12 @@ impl Engine {
     }
 
     fn check_saving(&mut self) -> Result<()> {
-        let Some(saving) = self.saving.as_mut().filter(|s| s.since.elapsed() >= self.save_limit) else { return Ok(()) };
-        let Some(answer) = saving.answer.take() else { return Ok(()) };
-        let change = saving.change.clone();
-        self.refuse(&change, answer, "config.toml tarda demasiado en guardarse. Si termina, habrá un aviso.", true, None)?;
+        if let Some(saving) = self.saving.as_mut().filter(|s| s.since.elapsed() >= self.save_limit)
+            && let Some(answer) = saving.answer.take()
+        {
+            let change = saving.change.clone();
+            self.refuse(&change, answer, "config.toml tarda demasiado en guardarse. Si termina, habrá un aviso.", true, None)?;
+        }
         self.save_next()
     }
 
@@ -475,7 +490,7 @@ impl Engine {
         for account in std::iter::once(None).chain(slaves).collect::<Vec<_>>() {
             let paused = pauses(&self.settings.rules, account);
             let same = pauses(found, account) == paused;
-            let waiting = self.changes.iter().map(|(_, change, _)| change).chain(self.saving.as_ref().map(|s| &s.change));
+            let waiting = self.changes.iter().map(|c| &c.change).chain(self.saving.as_ref().map(|s| &s.change));
             let waiting = waiting.into_iter().any(|c| matches!(c, Change::Pause { account: a, .. } if *a == account));
             if !same && waiting {
                 continue; // aún puede guardarse, y entonces se dirá
@@ -511,19 +526,19 @@ impl Engine {
     /// Olvida las pausas que el archivo ya dice. `late`: ya se había contestado que no se sabía.
     fn settle(&mut self, number: u64, change: &Change, late: bool) -> Result<()> {
         if let Change::Pause { account, paused: true } = *change
-            && late
             && !pauses(&self.settings.rules, account)
         {
-            // Mientras tardaba, el usuario la quitó: hay que quitarla también del archivo.
+            // Mientras tanto, el usuario la quitó: hay que quitarla también del archivo.
             self.asked += 1;
             self.pauses.insert(account, Held { paused: false, number: self.asked, told: false });
-            self.changes.push_front((self.asked, Change::Pause { account, paused: false }, Box::new(|_| ())));
+            let (number, change) = (self.asked, Change::Pause { account, paused: false });
+            self.changes.push_front(Waiting { number, change, answer: Box::new(|_| ()), since: Instant::now() });
             return Ok(());
         }
         let mut saved = Vec::new();
         self.pauses.retain(|account, held| {
             let about = |c: &Change| matches!(c, Change::Pause { account: a, .. } if a == account);
-            let waiting = self.changes.iter().any(|(_, change, _)| about(change));
+            let waiting = self.changes.iter().any(|c| about(&c.change));
             let same = pauses(&self.filed, *account) == held.paused;
             let done = (about(change) && held.number <= number) || (same && !waiting);
             if done && same && held.paused && (held.told || (late && about(change))) {
@@ -938,7 +953,7 @@ mod tests {
             let ((print, lines), (save, saving), (tx, rx)) = (channel(), channel(), channel());
             let db = dir.path().join("r.sqlite");
             let mut engine = Engine::new(settings(false), &db, Arc::new(|| 1), print, save).unwrap();
-            engine.save_limit = limit;
+            (engine.save_limit, engine.wait_limit) = (limit, limit);
             Desk { engine: thread::spawn(move || engine.run(rx)), tx, saving, lines, answers: channel(), _dir: dir }
         }
 
@@ -1046,7 +1061,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let ((print, lines), (save, saving)) = (channel(), channel());
             let mut engine = Engine::new(settings(false), &dir.path().join("r.sqlite"), Arc::new(|| 1), print, save).unwrap();
-            engine.save_limit = LONG;
+            (engine.save_limit, engine.wait_limit) = (LONG, LONG);
             Bench { engine, saving, lines, answers: channel(), _dir: dir }
         }
 
@@ -1061,9 +1076,17 @@ mod tests {
         }
 
         fn late(&mut self) {
-            self.engine.save_limit = Duration::ZERO;
+            (self.engine.save_limit, self.engine.wait_limit) = (Duration::ZERO, Duration::ZERO);
             self.engine.check_saving().unwrap();
-            self.engine.save_limit = LONG;
+            (self.engine.save_limit, self.engine.wait_limit) = (LONG, LONG);
+            self.agrees();
+        }
+
+        /// Pasa el tiempo que un cambio puede esperar a que se guarde el anterior.
+        fn waited(&mut self) {
+            self.engine.wait_limit = Duration::ZERO;
+            self.engine.check_saving().unwrap();
+            self.engine.wait_limit = LONG;
             self.agrees();
         }
 
@@ -1217,8 +1240,9 @@ mod tests {
         assert!(!bench.logged("no se ha podido comprobar"));
     }
 
-    /// Guardados que salen bien, fallan, se interrumpen o tardan al azar; un usuario que pulsa sin parar y, a veces,
-    /// escribe o borra una pausa a mano. Tras cada paso, lo que se dice es verdad.
+    /// Guardados que salen bien, fallan, se interrumpen o tardan al azar, y cuya respuesta puede llegar cuando el
+    /// archivo ya es otro; un usuario que pulsa sin parar y, a veces, escribe o borra una pausa a mano. Tras cada paso,
+    /// lo que se dice es verdad.
     #[test]
     fn whatever_is_pressed_or_written_by_hand_what_is_said_is_true() {
         let mut seed = 7_u64;
@@ -1232,16 +1256,21 @@ mod tests {
             // Lo que hay en el archivo, y lo que cree quien guarda.
             let (mut file, mut known) = (settings(false), settings(false));
             let mut pressed = [false; 2];
+            let mut refused = [false; 2]; // se le dijo que la última reanudación no se pudo hacer
+            let by_hand = round % 2 == 0;
             let mut jobs = VecDeque::new();
+            // Lo hecho por quien guarda que el motor aún no sabe, y las pausas que vio en el archivo, si pudo leerlo.
+            let mut answers: VecDeque<(Message, Option<[bool; 2]>)> = VecDeque::new();
+            let mut touched = false; // a mano, desde que se miró por última vez
             let mut trace = Vec::new();
             for _ in 0..40 {
                 let before = both(&bench.engine.settings.rules);
-                let mut looked = false; // el motor acaba de saber lo que dice el archivo
-                match dice(9) {
+                let mut found = None; // lo que el motor acaba de saber del archivo
+                match dice(12) {
                     n @ 0..=3 => {
                         let who = n as usize % 2;
                         let (account, paused) = ([None, Some(AccountId(2001))][who], dice(2) == 0);
-                        pressed[who] = paused;
+                        (pressed[who], refused[who]) = (paused, false);
                         trace.push(format!("pulsa {who} {paused}"));
                         bench.send(["general", "suya"][who], Change::Pause { account, paused });
                     }
@@ -1254,15 +1283,20 @@ mod tests {
                         trace.push("tarda".into());
                         bench.late();
                     }
-                    6 if round % 2 == 0 && dice(3) == 0 => {
+                    6 => {
+                        trace.push("espera demasiado".into());
+                        bench.waited();
+                    }
+                    7 if by_hand && dice(3) == 0 => {
                         let paused = match dice(2) {
                             0 => &mut file.rules.paused,
                             _ => &mut file.rules.slaves[0].paused,
                         };
                         *paused = !*paused;
+                        touched = true;
                         trace.push(format!("a mano {:?}", both(&file.rules)));
                     }
-                    _ => match jobs.pop_front() {
+                    7..=9 => match jobs.pop_front() {
                         Some(Job::Save(change)) => {
                             let how = dice(5);
                             let result = match how {
@@ -1280,25 +1314,37 @@ mod tests {
                                 3 => Some(Err(DISK.into())),
                                 _ => None,
                             };
-                            trace.push(format!("{change:?}: {how}"));
-                            let read = dice(4) > 0;
-                            looked = read || matches!(result, Some(Ok(_)));
-                            let found = (read && !matches!(result, Some(Ok(_)))).then(|| file.rules.clone());
-                            bench.engine.settings_saved(result, found).unwrap();
+                            let (saved, read) = (matches!(result, Some(Ok(_))), dice(4) > 0);
+                            trace.push(format!("{change:?}: {how}, lee {read}"));
+                            let rules = (read && !saved).then(|| file.rules.clone());
+                            answers.push_back((Message::Saved(result, rules), (read || saved).then(|| both(&file.rules))));
+                            touched = false;
                         }
                         Some(Job::Look(account)) => {
-                            looked = dice(4) > 0;
-                            trace.push(format!("mira {account:?} {looked}"));
-                            let found = if looked { Ok(file.rules.clone()) } else { Err("no se lee".into()) };
-                            bench.engine.pause_checked(account, found).unwrap();
+                            let read = dice(4) > 0;
+                            trace.push(format!("mira {account:?} {read}"));
+                            let rules = if read { Ok(file.rules.clone()) } else { Err("no se lee".into()) };
+                            answers.push_back((Message::Found(account, rules), read.then(|| both(&file.rules))));
+                            touched = false;
                         }
                         None => continue,
                     },
+                    _ => {
+                        let Some((message, seen)) = answers.pop_front() else { continue };
+                        trace.push("llega".into());
+                        found = seen;
+                        match message {
+                            Message::Saved(result, found) => bench.engine.settings_saved(result, found).unwrap(),
+                            Message::Found(account, found) => bench.engine.pause_checked(account, found).unwrap(),
+                            _ => unreachable!(),
+                        }
+                    }
                 }
                 bench.agrees();
                 jobs.extend(bench.saving.try_iter());
                 let (now, written) = (both(&bench.engine.settings.rules), both(&file.rules));
-                let idle = bench.engine.saving.is_none() && bench.engine.changes.is_empty() && jobs.is_empty();
+                let busy = bench.engine.saving.is_some() || !bench.engine.changes.is_empty();
+                let idle = !busy && jobs.is_empty() && answers.is_empty();
                 for who in 0..2 {
                     assert!(!pressed[who] || now[who], "no está en pausa tras pulsarla: {trace:?}");
                     assert!(before[who] || !now[who] || pressed[who], "se pausa sin pedirlo: {trace:?}");
@@ -1306,17 +1352,26 @@ mod tests {
                 for (name, result) in bench.answers.1.try_iter().filter(|(name, _)| *name != "lote") {
                     let who = usize::from(name == "suya");
                     match result {
-                        Ok(()) => assert!(!idle || now[who] == pressed[who], "se contestó que sí: {trace:?}"),
+                        Ok(()) => assert!(!idle || now[who] == (pressed[who] || refused[who]), "se contestó que sí: {trace:?}"),
                         Err(text) => {
+                            refused[who] |= text.contains("sigue en pausa");
                             // Al contestar una pausa puede tocarle, en el mismo paso, a la reanudación que esperaba.
                             let says = ["está en pausa, pero", "está en pausa. Ya", "sigue en pausa"].iter().any(|s| text.contains(s));
                             assert!(!says || text.contains("no está en pausa") || before[who] || now[who], "{text} {trace:?}");
-                            assert!(!(looked && text.contains("se perderá") && written[who]), "{text} {trace:?}");
+                            assert!(!(text.contains("se perderá") && found.is_some_and(|f| f[who])), "{text} {trace:?}");
                         }
                     }
                 }
-                if idle && looked {
-                    assert_eq!(bench.engine.pause_unsaved(), now != written, "{now:?} {written:?} {trace:?}");
+                if !idle {
+                    continue;
+                }
+                if !by_hand {
+                    assert_eq!(both(&bench.engine.filed), written, "{trace:?}");
+                }
+                if !by_hand || (!touched && found.is_some()) {
+                    let (says, differs) = (bench.engine.pause_unsaved(), now != written);
+                    // Solo puede sobrar, y si no se pudo leer el archivo tras un guardado fallido.
+                    assert!(says == differs || (says && found.is_none()), "{says} {now:?} {written:?} {trace:?}");
                 }
             }
         }
