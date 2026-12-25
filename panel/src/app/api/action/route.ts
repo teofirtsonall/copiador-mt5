@@ -1,8 +1,8 @@
 import { z } from "zod";
 
+import { validSymbol } from "@/lib/setting";
 import { send } from "@/server/command";
 import { failed, PanelError, refuse } from "@/server/error";
-import { validSymbol } from "@/server/link";
 
 const MAX_BODY = 8 * 1024;
 

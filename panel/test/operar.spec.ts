@@ -2,6 +2,7 @@ import { get } from "node:http";
 import type { Page } from "@playwright/test";
 
 import { expect, photo, server, test } from "./e2e";
+import { EDITED, unsaved } from "./fake-settings";
 import { account, alert, fits, open, shown, side, trade } from "./operar";
 import { BUY, candles, position, priced, scene, SELL } from "./scenes";
 
@@ -17,8 +18,8 @@ test("cabe sin desplazamiento", async ({ page, office }) => {
   await photo(page, "cifras-largas-120-velas");
   await fits(page);
   await expect(page.getByRole("link")).toHaveText(["Operar", "Historial", "Ajustes"]);
-  // Pausa, lotaje y símbolos aún no se cambian aquí: nada que parezca un mando apagado.
-  await expect(page.locator("select, [role=switch], button:disabled")).toHaveCount(0);
+  // Nada que parezca un mando apagado.
+  await expect(page.locator("main button:disabled, header :disabled, select:disabled")).toHaveCount(0);
 });
 
 test("ganancia", async ({ page }) => {
@@ -46,7 +47,7 @@ test("ganancia", async ({ page }) => {
   await expect(side(page)).toHaveText(/Seguidora 1.*El mismo que la maestra.*se abrirán 0,10\..*EstadoIgual que la maestra/);
   await photo(page, "ganancia-seguidora1");
   await account(page, "Seguidora 2").click();
-  await expect(side(page)).toHaveText(/Factor0,50.*se abrirán 0,05\./);
+  await expect(side(page)).toHaveText(/Factor.*se abrirán 0,05\./);
   await photo(page, "ganancia-seguidora2");
 });
 
@@ -439,4 +440,333 @@ test("coordinador congelado: a los 6 s se dice y se atenúa", async ({ page, off
     office.fake.beats = office.fake.greets = true;
   }
   await expect(alert(page)).toHaveCount(0, { timeout: 10_000 });
+});
+
+// --- Pausas y lotaje ---
+
+const pauseAll = (page: Page) => page.locator(".top button");
+const notes = (page: Page) => page.locator(".notes");
+const toggle = (page: Page) => side(page).getByRole("switch");
+const mode = (page: Page) => side(page).getByRole("combobox", { name: "Lotaje" });
+const factor = (page: Page) => side(page).getByRole("textbox", { name: "Factor" });
+const lotNote = (page: Page) => side(page).locator(".lot .msg");
+const save = (page: Page) => side(page).getByRole("button", { name: "Guardar" });
+const PAUSED = "En pausa: lo que abras en la maestra no se copia, tampoco al reanudar. Las copias abiertas la siguen igual, también al cerrar.";
+const RESUMED = "Copia reanudada: se copia lo que abras a partir de ahora. Lo abierto en pausa, o justo al reanudar, no.";
+const INVALID = "El factor debe ser un número mayor que 0 y como mucho 100.";
+/** Más que lo que dura ocupado un botón de pausa: el segundo clic de un doble clic. */
+const calm = (page: Page) => page.waitForTimeout(900);
+
+test("pausar todo y reanudar", async ({ page, office: { settings, fake } }) => {
+  await open(page);
+  await expect(pauseAll(page)).toHaveText("Pausar la copia");
+  settings.quick = false;
+  await pauseAll(page).click();
+  // Vale en cuanto se ve en el estado, aunque aún se esté guardando.
+  await expect(page.getByText("Copia en pausa")).toBeVisible();
+  await expect(notes(page)).toHaveText(PAUSED);
+  await expect(pauseAll(page)).toHaveText("Reanudar la copia");
+  await expect(pauseAll(page)).toBeFocused();
+  await settings.finish();
+  await fits(page);
+  await photo(page, "pausa-general");
+  await account(page, "Seguidora 1").click();
+  await expect(account(page, "Seguidora 1")).toContainText("En pausa");
+  await expect(side(page)).toContainText("En pausa: no copia operaciones nuevas. Es la pausa general: la suya no está puesta.");
+  await expect(toggle(page)).toHaveAttribute("aria-checked", "true");
+  await fits(page);
+  await photo(page, "pausa-general-seguidora");
+  // Reanudar no vale hasta que está guardado: mientras, sigue en pausa y no se puede pulsar otra vez.
+  await calm(page);
+  await pauseAll(page).click();
+  await expect(pauseAll(page)).toHaveText("Reanudando…");
+  await expect(pauseAll(page)).toBeDisabled();
+  await pauseAll(page).click({ force: true });
+  await expect(page.getByText("Copia en pausa")).toBeVisible();
+  await photo(page, "pausa-reanudando");
+  await settings.finish();
+  await expect(page.getByText("Copia en marcha")).toBeVisible();
+  await expect(notes(page)).toHaveText(RESUMED);
+  await expect(pauseAll(page)).toHaveText("Pausar la copia");
+  await photo(page, "pausa-reanudada");
+  const pause = { type: "request", id: expect.any(String), action: "pause", account: null };
+  expect(settings.asked).toEqual([{ ...pause, paused: true }, { ...pause, paused: false }]);
+  // Si otra pestaña la vuelve a poner, lo que se dijo ya no vale. Y al rato se quita solo.
+  fake.push({ paused: true });
+  await expect(notes(page)).toHaveText(PAUSED);
+});
+
+test("una pausa que no se puede guardar vale igual, y se dice", async ({ page, office: { settings } }) => {
+  await open(page);
+  const reason = "config.toml es de solo lectura.";
+  settings.problem = reason;
+  await pauseAll(page).click();
+  await expect(page.getByText("Copia en pausa")).toBeVisible();
+  await expect(notes(page)).toContainText(PAUSED);
+  await expect(notes(page)).toContainText(unsaved("El copiado", "al principio", reason));
+  await fits(page);
+  await photo(page, "pausa-sin-guardar");
+  // Ya leído, queda lo que sigue siendo verdad, también en las demás pantallas.
+  await notes(page).getByRole("button", { name: "Entendido" }).click();
+  await expect(notes(page)).not.toContainText("Motivo:");
+  await expect(notes(page)).toContainText("Las pausas de ahora no son las que dice config.toml: al reiniciar el coordinador cambiarían.");
+  await page.getByRole("link", { name: "Ajustes" }).click();
+  await expect(notes(page)).toContainText("al reiniciar el coordinador cambiarían");
+  await calm(page);
+  // Pedirla otra vez la guarda, sin dejar de estar en pausa.
+  settings.problem = null;
+  await notes(page).getByRole("button", { name: "Guardar la pausa" }).click();
+  await expect(notes(page)).toHaveText(`${PAUSED}La pausa está guardada en config.toml.`);
+  expect(settings.asked.map((a) => a.paused)).toEqual([true, true]);
+});
+
+test("la pausa de una cuenta que no se puede guardar se dice arriba, entera, y se puede guardar después", async ({ page, office: { settings } }) => {
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  settings.problem = "config.toml es de solo lectura.";
+  await toggle(page).click();
+  await expect(toggle(page)).toHaveAttribute("aria-checked", "false");
+  await expect(notes(page)).toHaveText(`${unsaved("Seguidora 2", "debajo de su cuenta", settings.problem)} Entendido`);
+  await fits(page);
+  await photo(page, "pausa-una-cuenta-sin-guardar");
+  await calm(page);
+  settings.problem = null;
+  await side(page).getByRole("button", { name: "Guardar su pausa" }).click();
+  await expect(side(page)).toContainText("La pausa está guardada en config.toml.");
+  await expect(notes(page)).toHaveText("");
+  await expect(toggle(page)).toHaveAttribute("aria-checked", "false");
+});
+
+test("un doble clic en Pausar, o Intro pulsado, no la quita", async ({ page, office: { settings } }) => {
+  await open(page);
+  await pauseAll(page).dblclick();
+  await expect(page.getByText("Copia en pausa")).toBeVisible();
+  await calm(page);
+  expect(settings.asked).toHaveLength(1);
+  await pauseAll(page).focus();
+  await page.keyboard.down("Enter");
+  for (let i = 0; i < 12; i++) { await page.keyboard.down("Enter"); await page.waitForTimeout(100); }
+  await expect(page.getByText("Copia en marcha")).toBeVisible();
+  expect(settings.asked).toHaveLength(2);
+});
+
+test("un clic de más en Pausar no se come el siguiente", async ({ page, office: { settings } }) => {
+  await open(page);
+  // Los tres en la página, para que no dependan de lo que tarde la prueba.
+  await pauseAll(page).evaluate(async (button: HTMLElement) => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    button.click();
+    await wait(400);
+    button.click();
+    while (button.ariaDisabled !== "false") await wait(10);
+    button.click();
+  });
+  await expect(page.getByText("Copia en marcha")).toBeVisible();
+  expect(settings.asked).toHaveLength(2);
+});
+
+test("reanudar con config.toml cambiado: sigue en pausa y pide reiniciar", async ({ page, office }) => {
+  office.show({ ...scene(), paused: true });
+  office.settings.problem = EDITED;
+  await open(page);
+  await pauseAll(page).click();
+  await expect(notes(page)).toContainText(`${EDITED} El copiado sigue en pausa.`);
+  await expect(page.getByText("Copia en pausa")).toBeVisible();
+  await expect(pauseAll(page)).toHaveText("Reanudar la copia");
+  await fits(page);
+  await photo(page, "pausa-reanudar-rechazado");
+  // Deja de decirlo cuando ya no es verdad.
+  office.fake.push({ paused: false });
+  await expect(notes(page)).not.toContainText("sigue en pausa");
+});
+
+test("pausar una cuenta", async ({ page, office: { settings, fake } }) => {
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  await expect(toggle(page)).toHaveAccessibleName("Copiar en Seguidora 2");
+  await expect(toggle(page)).toHaveAttribute("aria-checked", "true");
+  settings.quick = false;
+  await toggle(page).click();
+  await expect(toggle(page)).toHaveAttribute("aria-checked", "false");
+  await expect(side(page)).toContainText("En pausa: no copia operaciones nuevas. Su copia abierta sigue a la maestra, también al cerrar.");
+  await expect(account(page, "Seguidora 2")).toContainText("En pausa");
+  await expect(account(page, "Seguidora 1")).not.toContainText("En pausa");
+  await expect(page.getByText("Copia en marcha, menos en Seguidora 2")).toBeVisible();
+  await settings.finish();
+  await fits(page);
+  await photo(page, "pausa-una-cuenta");
+  await calm(page);
+  await toggle(page).press("Space");
+  await expect(side(page).locator(".tk > .msg").first()).toHaveText("Reanudando…");
+  await expect(toggle(page)).toHaveAttribute("aria-checked", "false");
+  await expect(toggle(page)).toBeDisabled();
+  await settings.finish();
+  await expect(toggle(page)).toHaveAttribute("aria-checked", "true");
+  await expect(side(page)).toContainText("Copia lo que abras a partir de ahora. Lo abierto en pausa, o justo al reanudar, no.");
+  const pause = { type: "request", id: expect.any(String), action: "pause", account: "2002" };
+  expect(settings.asked).toEqual([{ ...pause, paused: true }, { ...pause, paused: false }]);
+  // Con la general puesta, quitar la suya no la hace copiar.
+  const state = structuredClone(fake.state);
+  state.paused = state.accounts[2].paused = true;
+  fake.push(state);
+  await expect(side(page)).toContainText("Están puestas la pausa general y la suya.");
+  await calm(page);
+  await toggle(page).click();
+  await settings.finish();
+  await expect(side(page)).toContainText("Su pausa se ha quitado, pero sigue la general: aún no copia.");
+});
+
+test("si no se sabe si se pausó, se dice, y manda lo que muestra el estado", async ({ page, office: { settings, fake }, local }) => {
+  local.expected = /50[34]/;
+  await open(page);
+  fake.answer = () => null; // ni contesta ni lo hace
+  await pauseAll(page).click();
+  await expect(pauseAll(page)).toHaveText("Pausando…");
+  await expect(notes(page)).toContainText("El coordinador no ha respondido. No se sabe si lo ha hecho.", { timeout: 8000 });
+  await expect(page.getByText("Copia en marcha")).toBeVisible();
+  await expect(pauseAll(page)).toHaveText("Pausar la copia");
+  await expect(pauseAll(page)).toBeEnabled();
+  await photo(page, "pausa-no-se-sabe");
+  // Sí lo hizo: ya no hay duda.
+  fake.push({ paused: true });
+  await expect(notes(page)).toHaveText(PAUSED);
+  expect(settings.asked).toEqual([]);
+});
+
+test("sin coordinador no se puede pausar ni cambiar el lotaje, y se ve", async ({ page, office: { settings, fake } }) => {
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  await factor(page).fill("0,3");
+  await fake.stop();
+  await expect(pauseAll(page)).toBeDisabled();
+  await expect(toggle(page)).toBeDisabled();
+  await expect(save(page)).toBeDisabled();
+  await pauseAll(page).click({ force: true });
+  await toggle(page).click({ force: true });
+  await factor(page).press("Enter");
+  await fits(page);
+  await photo(page, "lotaje-sin-coordinador");
+  await fake.listen();
+  await expect(pauseAll(page)).toBeEnabled();
+  await expect(factor(page)).toHaveValue("0,3");
+  expect(settings.asked).toEqual([]);
+});
+
+test("lotaje con ejemplo: 0,10 × 0,50 → 0,05", async ({ page, office: { settings } }) => {
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  await expect(mode(page)).toHaveValue("multiplier");
+  await expect(factor(page)).toHaveValue("0,50");
+  await expect(side(page)).toContainText("Si abres 0,10 en la maestra, aquí se abrirán 0,05.");
+  await expect(save(page)).toHaveCount(0);
+  await fits(page);
+  await photo(page, "lotaje");
+  // Mientras se escribe se ve lo que pasaría, y no se envía nada: ni al salir del campo.
+  await factor(page).fill("0,79");
+  await expect(side(page)).toContainText("Con este lotaje, si abres 0,10 en la maestra, aquí se abrirán 0,07.");
+  await expect(lotNote(page)).toHaveText("Sin guardar todavía. Descartar");
+  await factor(page).blur();
+  await fits(page);
+  await photo(page, "lotaje-sin-guardar");
+  expect(settings.asked).toEqual([]);
+  // El valor nuevo se ve cuando llega en el estado.
+  settings.quick = false;
+  await save(page).dblclick();
+  await expect(lotNote(page)).toHaveText("Guardando…");
+  await expect(factor(page)).toHaveValue("0,50");
+  await expect(factor(page)).toHaveAttribute("readonly");
+  await expect(side(page)).toContainText("Si abres 0,10 en la maestra, aquí se abrirán 0,05.");
+  await photo(page, "lotaje-guardando");
+  await settings.finish();
+  await expect(factor(page)).toHaveValue("0,79");
+  await expect(lotNote(page)).toHaveText("Guardado. Vale para las siguientes operaciones; las abiertas no cambian.");
+  await expect(account(page, "Seguidora 2")).toContainText("lote × 0,79");
+  await photo(page, "lotaje-guardado");
+  expect(settings.asked).toEqual([{ type: "request", id: expect.any(String), action: "lot", account: "2002", mode: "multiplier", factor: 0.79 }]);
+  // Los otros dos modos, sin factor. Y de vuelta a un factor.
+  settings.quick = true;
+  await mode(page).selectOption("proportional");
+  await expect(factor(page)).toHaveCount(0);
+  await expect(side(page)).toContainText("Con este lotaje, si abres 0,10 en la maestra, aquí se abrirán 0,09.");
+  await save(page).click();
+  await expect(account(page, "Seguidora 2")).toContainText("proporcional al saldo");
+  await mode(page).selectOption("same");
+  await save(page).click();
+  await expect(account(page, "Seguidora 2")).toContainText("mismo lote");
+  await mode(page).selectOption("multiplier");
+  await expect(factor(page)).toHaveValue("1,00");
+  await factor(page).fill("0.125");
+  await factor(page).press("Enter");
+  await expect(factor(page)).toHaveValue("0,125"); // sin redondear a dos decimales
+  expect(settings.asked.slice(1).map(({ mode, factor }) => [mode, factor])).toEqual([["proportional", undefined], ["same", undefined], ["multiplier", 0.125]]);
+});
+
+test("el ejemplo respeta el mínimo", async ({ page }) => {
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  // El copiador no sube al mínimo: no copia.
+  await factor(page).fill("0,09");
+  await expect(side(page)).toContainText("Con este lotaje, si abres 0,10 en la maestra, aquí no se copiará: saldrían menos de 0,01, el mínimo habitual.");
+  await expect(side(page).locator(".lot .wa")).toHaveCount(1);
+  await fits(page);
+  await photo(page, "lotaje-bajo-el-minimo");
+  await factor(page).fill("0,1");
+  await expect(side(page)).toContainText("aquí se abrirán 0,01.");
+});
+
+test("un factor no válido se explica y vuelve al anterior", async ({ page, office: { settings } }) => {
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  for (const text of ["hola", "0", "", "-1", "100,5", "0,000000001"]) {
+    await factor(page).fill(text);
+    await factor(page).press("Enter");
+    await expect(lotNote(page)).toHaveText(`${INVALID} Vuelve a 0,50.`);
+    await expect(lotNote(page)).toHaveClass(/bad/);
+    await expect(factor(page)).toHaveValue("0,50");
+  }
+  await fits(page);
+  await photo(page, "lotaje-factor-no-valido");
+  await factor(page).fill("0,3");
+  await expect(lotNote(page)).toHaveText("Sin guardar todavía. Descartar");
+  await factor(page).press("Escape");
+  await expect(factor(page)).toHaveValue("0,50");
+  await expect(lotNote(page)).toHaveText("");
+  expect(settings.asked).toEqual([]);
+});
+
+test("si el lotaje cambia en otra pestaña mientras se edita, se avisa", async ({ page, office: { settings } }) => {
+  const other = await page.context().newPage();
+  for (const p of [page, other]) {
+    await open(p);
+    await account(p, "Seguidora 2").click();
+  }
+  await factor(page).fill("0,3");
+  await factor(other).fill("2");
+  await factor(other).press("Enter");
+  await expect(factor(other)).toHaveValue("2,00");
+  await expect(lotNote(page)).toHaveText("El lotaje ha cambiado mientras lo editabas: ahora es × 2,00. Lo tuyo sigue sin guardar. Descartar");
+  await expect(factor(page)).toHaveValue("0,3");
+  await fits(page);
+  await photo(page, "lotaje-cambiado-en-otra-pestana");
+  await lotNote(page).getByRole("button", { name: "Descartar" }).click();
+  await expect(factor(page)).toHaveValue("2,00");
+  expect(settings.asked).toHaveLength(1);
+  await other.close();
+});
+
+test("si el archivo se cambió a mano, el lotaje no cambia y se dice", async ({ page, office: { settings } }) => {
+  await open(page);
+  await account(page, "Seguidora 2").click();
+  settings.problem = EDITED;
+  await factor(page).fill("0,3");
+  await save(page).click();
+  await expect(lotNote(page)).toHaveText(`${EDITED} No se ha cambiado nada.`);
+  await expect(factor(page)).toHaveValue("0,50");
+  await fits(page);
+  await photo(page, "lotaje-archivo-cambiado");
+  // Sigue ahí al volver de otra cuenta.
+  await account(page, "Seguidora 1").click();
+  await expect(lotNote(page)).toHaveText("");
+  await account(page, "Seguidora 2").click();
+  await expect(lotNote(page)).toHaveText(`${EDITED} No se ha cambiado nada.`);
 });

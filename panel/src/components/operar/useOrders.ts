@@ -3,10 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 
 import { type Live, stale } from "@/lib/live";
-import { admits, answered, type Asked, follow, type Order, pending, place, type Reply, type Wanted } from "@/lib/order";
+import { admits, answered, type Asked, follow, type Order, pending, place, type Wanted } from "@/lib/order";
+import { post } from "@/lib/post";
 
-/** Lo que se espera al panel. Él contesta antes: espera 5 s a tener conexión y 5 s al coordinador. */
-const REPLY_MS = 12_000;
 const CLOCK_MS = 500;
 /** El segundo clic de un doble clic en Mover, si lo primero ya se contestó: Windows los junta hasta 500 ms. */
 const SAME_CLICK_MS = 500;
@@ -17,19 +16,6 @@ type Target = (Wanted & { action: "move" | "close" }) | (Wanted & { action: "clo
 /** Lo pedido a la maestra, y a cada seguidora por su cuenta. */
 export const MASTER = "maestra";
 const keyOf = (asked: Target) => (asked.action === "close_copy" ? asked.account : MASTER);
-
-/** No se repite nunca: sin respuesta no se sabe si se hizo. */
-async function post(asked: Asked): Promise<Reply> {
-  try {
-    const response = await fetch("/api/action", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(asked), signal: AbortSignal.timeout(REPLY_MS),
-    });
-    const { id, ok, error } = await response.json();
-    return { id: typeof id === "string" ? id : null, ok: ok === true, error, unknown: response.status >= 500 && response.status !== 503 };
-  } catch {
-    return { id: null, ok: false, error: "El panel no responde y no se sabe si se ha hecho. Mira la cuenta antes de repetir.", unknown: true };
-  }
-}
 
 export type Orders = {
   of: (key: string) => Order | undefined;
@@ -83,7 +69,7 @@ export function useOrders(live: Live): Orders {
         last.current = now;
       }
       setOrders((all) => ({ ...all, [key]: place(state, asked, now) }));
-      const reply = await post(asked);
+      const reply = await post(asked, " Mira la cuenta antes de repetir.");
       // Puede haber otra más nueva: esta respuesta no es suya.
       setOrders((all) => (all[key]?.asked === asked ? { ...all, [key]: answered(all[key], reply, Date.now()) } : all));
     },

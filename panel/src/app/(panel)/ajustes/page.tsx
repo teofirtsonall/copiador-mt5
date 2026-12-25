@@ -6,7 +6,6 @@ import { Symbols } from "@/components/ajustes/Symbols";
 import { useLive } from "@/components/useLive";
 import { stale } from "@/lib/live";
 
-/** De momento, solo para ver. */
 export default function Ajustes() {
   const live = useLive();
   const { state, now } = live;

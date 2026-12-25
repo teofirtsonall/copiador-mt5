@@ -2,11 +2,20 @@ import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 
 import { expect, photo, test } from "./e2e";
+import { EDITED } from "./fake-settings";
 import { scene } from "./scenes";
 
 const box = (page: Page, name: string) => page.getByRole("region", { name });
 const account = (page: Page, name: string) => box(page, "Conexiones").getByRole("row", { name });
 const symbol = (page: Page, name: string) => box(page, "Símbolos que se copian").getByRole("row", { name });
+const deviation = (page: Page, name: string) => symbol(page, name).getByRole("textbox", { name: "Diferencia máxima" });
+const alias = (page: Page, name: string, account: string) => symbol(page, name).getByRole("textbox", { name: `Nombre en ${account}` });
+const save = (page: Page, name: string) => symbol(page, name).getByRole("button", { name: "Guardar" });
+const note = (page: Page, name: string) => symbol(page, name).locator(".msg");
+const adding = (page: Page) => page.getByRole("form", { name: "Añadir un símbolo" });
+const NAME = "Nombre en la maestra";
+const SAVED = "Guardado. Vale para las siguientes operaciones; las abiertas no cambian.";
+const WRONG = "La diferencia máxima debe ser un número mayor que 0 y como mucho 1.000.000.";
 const alert = (page: Page) => page.locator("p[role=alert]");
 
 async function open(page: Page): Promise<void> {
@@ -21,12 +30,13 @@ async function fits(page: Page, down = false): Promise<void> {
   expect(over).toEqual([]);
 }
 
-test("cabe, y nada parece un mando", async ({ page }) => {
+test("cabe, y nada parece un mando apagado", async ({ page }) => {
   await open(page);
   await fits(page);
   await expect(page.getByRole("link")).toHaveText(["Operar", "Historial", "Ajustes"]);
   await expect(page.getByRole("link", { name: "Ajustes" })).toHaveAttribute("aria-current", "page");
-  await expect(page.locator("main").locator("button, input, select, [role=switch]")).toHaveCount(0);
+  await expect(page.locator("main :disabled, main [aria-disabled=true]")).toHaveCount(0);
+  await expect(box(page, "Símbolos que se copian")).toContainText("Los cambios valen para las siguientes operaciones, sin reiniciar nada; las abiertas no cambian.");
   await photo(page, "ajustes");
 });
 
@@ -57,7 +67,8 @@ test("un símbolo que falta en una cuenta lo dice", async ({ page, office }) => 
   const state = scene();
   const [gold] = state.symbols;
   await open(page);
-  await expect(symbol(page, "GOLD")).toHaveText("GOLD0,50");
+  await expect(symbol(page, "GOLD")).toHaveText("GOLD");
+  await expect(deviation(page, "GOLD")).toHaveValue("0,50");
   state.symbols = [
     { ...gold, name: "EURUSD", max_deviation: 0.00025, digits: null, aliases: { "2001": "EURUSD.a", "2002": "EURUSD.b" }, missing_in: ["2002"] },
     { ...gold, missing_in: ["2001", "2002"] },
@@ -66,11 +77,16 @@ test("un símbolo que falta en una cuenta lo dice", async ({ page, office }) => 
   ];
   office.show(state);
   await expect(box(page, "Símbolos que se copian").locator("tbody tr")).toHaveCount(3);
-  await expect(symbol(page, "EURUSD")).toHaveText("EURUSD0,00025En Seguidora 1 es EURUSD.a.Falta EURUSD.b en Seguidora 2: ahí no se copia.");
-  await expect(symbol(page, "GOLD")).toHaveText("GOLD0,50Falta en Seguidora 1 y Seguidora 2: ahí no se copia.");
-  await expect(symbol(page, "US500")).toHaveText("US5001.234,50Falta en Maestra: no se copia.");
+  await expect(deviation(page, "EURUSD")).toHaveValue("0,00025");
+  await expect(symbol(page, "EURUSD")).toContainText("Falta EURUSD.b en Seguidora 2: ahí no se copia.");
+  await expect(alias(page, "EURUSD", "Seguidora 1")).toHaveValue("EURUSD.a");
+  await expect(alias(page, "EURUSD", "Seguidora 2")).toHaveValue("EURUSD.b");
+  await expect(symbol(page, "GOLD")).toContainText("Falta en Seguidora 1 y Seguidora 2: ahí no se copia.");
+  // En la maestra manda el nombre de la lista: no hay otro que escribir.
+  await expect(symbol(page, "US500")).toHaveText("US500Falta en Maestra: no se copia.");
+  await expect(deviation(page, "US500")).toHaveValue("1.234,50");
   await expect(symbol(page, "GOLD").locator(".wa")).toHaveCount(1);
-  await fits(page);
+  await fits(page, true);
   await photo(page, "ajustes-simbolo-que-falta");
 });
 
@@ -119,4 +135,159 @@ test("sin coordinador: aviso, y lo último atenuado", async ({ page, office }) =
   await office.fake.listen();
   await expect(table).toHaveCSS("opacity", "1");
   await expect(alert(page)).toHaveCount(0);
+});
+
+// --- Cambiar los símbolos ---
+
+test("cambia la diferencia máxima", async ({ page, office: { settings, fake } }) => {
+  const state = scene();
+  Object.assign(state.symbols[0], { aliases: { "2002": "XAUUSD" } });
+  fake.push(state);
+  await open(page);
+  await expect(save(page, "GOLD")).toHaveCount(0);
+  await deviation(page, "GOLD").fill("0,3");
+  await expect(note(page, "GOLD")).toHaveText("Sin guardar todavía. Descartar");
+  await deviation(page, "GOLD").blur();
+  await photo(page, "simbolo-sin-guardar");
+  settings.quick = false;
+  await save(page, "GOLD").dblclick();
+  await expect(note(page, "GOLD")).toHaveText("Guardando…");
+  await expect(deviation(page, "GOLD")).toHaveValue("0,50");
+  await expect(deviation(page, "GOLD")).toHaveAttribute("readonly");
+  await settings.finish();
+  await expect(deviation(page, "GOLD")).toHaveValue("0,30");
+  await expect(note(page, "GOLD")).toHaveText(SAVED);
+  await fits(page);
+  await photo(page, "simbolo-guardado");
+  // Sus otros nombres viajan siempre: lo que no va, se borra.
+  expect(settings.asked).toEqual([{ type: "request", id: expect.any(String), action: "symbol", name: "GOLD", max_deviation: 0.3, aliases: { "2002": "XAUUSD" } }]);
+  // Lo que no vale se explica y vuelve al anterior. Un punto que puede ser de miles o decimal no se adivina.
+  for (const [text, error] of [["0", WRONG], ["", WRONG], ["hola", WRONG], ["2000000", WRONG], ["1.500", "«1.500» puede leerse de dos formas. Escribe 1,50 o 1500."]]) {
+    await deviation(page, "GOLD").fill(text);
+    await deviation(page, "GOLD").press("Enter");
+    await expect(note(page, "GOLD")).toHaveText(`${error} Vuelve a 0,30.`);
+    await expect(deviation(page, "GOLD")).toHaveValue("0,30");
+  }
+  await photo(page, "simbolo-diferencia-no-valida");
+  // Un cero delante no puede ser de miles.
+  settings.quick = true;
+  await deviation(page, "GOLD").fill("0.250");
+  await deviation(page, "GOLD").press("Enter");
+  await expect(deviation(page, "GOLD")).toHaveValue("0,25");
+  expect(settings.asked).toHaveLength(2);
+});
+
+test("añadir un símbolo sin diferencia no se puede", async ({ page, office: { settings } }) => {
+  await open(page);
+  const [name, difference] = [adding(page).getByRole("textbox", { name: NAME }), adding(page).getByRole("textbox", { name: "Diferencia máxima" })];
+  const add = adding(page).getByRole("button", { name: "Añadir" });
+  await add.click();
+  await expect(adding(page).locator(".msg")).toHaveText("Escribe el nombre del símbolo, como sale en el MT5 de la maestra.");
+  await name.fill("EURUSD");
+  await add.click();
+  await expect(adding(page).locator(".msg")).toHaveText("Escribe también su diferencia máxima, en su propio precio: 0,50 sirve para el oro, pero en EURUSD sería no tener límite.");
+  await expect(difference).toBeFocused();
+  await photo(page, "simbolo-sin-diferencia");
+  // Uno que ya está perdería sus otros nombres.
+  await name.fill("GOLD");
+  await difference.fill("0,4");
+  await difference.press("Enter");
+  await expect(adding(page).locator(".msg")).toHaveText("GOLD ya está en la lista. Cámbialo en su fila.");
+  expect(settings.asked).toEqual([]);
+  await name.fill("EURUSD");
+  await difference.fill("0,00025");
+  settings.quick = false;
+  await add.dblclick();
+  await expect(adding(page).locator(".msg")).toHaveText("Guardando…");
+  await expect(symbol(page, "EURUSD")).toHaveCount(0);
+  await settings.finish();
+  await expect(deviation(page, "EURUSD")).toHaveValue("0,00025");
+  await expect(name).toHaveValue("");
+  await expect(adding(page).locator(".msg")).toHaveText("EURUSD añadido. Se copia en las siguientes operaciones.");
+  expect(settings.asked).toHaveLength(1);
+  await fits(page);
+  await photo(page, "simbolo-anadido");
+});
+
+test("conserva mayúsculas y minúsculas: XAUUSD.a", async ({ page, office: { settings } }) => {
+  await open(page);
+  await adding(page).getByRole("textbox", { name: NAME }).fill(" XAUUSD.a ");
+  await adding(page).getByRole("textbox", { name: "Diferencia máxima" }).fill("0,5");
+  await adding(page).getByRole("button", { name: "Añadir" }).click();
+  await expect(symbol(page, "XAUUSD.a").locator("b")).toHaveText("XAUUSD.a");
+  expect(settings.asked).toEqual([{ type: "request", id: expect.any(String), action: "symbol", name: "XAUUSD.a", max_deviation: 0.5, aliases: {} }]);
+});
+
+test("si falta en una cuenta, pide su nombre allí", async ({ page, office }) => {
+  const { settings } = office;
+  settings.has = (account, name) => account !== "2002" || name === "Gold.b";
+  const state = scene();
+  Object.assign(state.symbols[0], { aliases: { "2001": "XAUUSD" }, missing_in: ["2002"] });
+  office.show(state);
+  await open(page);
+  await expect(symbol(page, "GOLD")).toContainText("Falta en Seguidora 2: ahí no se copia.");
+  await expect(alias(page, "GOLD", "Seguidora 2")).toHaveValue("");
+  await photo(page, "simbolo-pide-nombre");
+  // Un nombre que tampoco existe se guarda, y sigue faltando.
+  await alias(page, "GOLD", "Seguidora 2").fill("gold.b");
+  await alias(page, "GOLD", "Seguidora 2").press("Enter");
+  await expect(note(page, "GOLD")).toHaveText(SAVED);
+  await expect(symbol(page, "GOLD")).toContainText("Comprobando si está en Seguidora 2…");
+  await expect(symbol(page, "GOLD")).toContainText("Falta gold.b en Seguidora 2: ahí no se copia.", { timeout: 14_000 });
+  await alias(page, "GOLD", "Seguidora 2").fill("Gold.b");
+  await save(page, "GOLD").click();
+  await expect(symbol(page, "GOLD").locator(".wa")).toHaveCount(0);
+  await expect(alias(page, "GOLD", "Seguidora 2")).toHaveValue("Gold.b");
+  // El de la otra cuenta no se pierde. Vaciarlo es llamarse igual.
+  await alias(page, "GOLD", "Seguidora 1").fill("");
+  await save(page, "GOLD").click();
+  await expect(alias(page, "GOLD", "Seguidora 1")).toHaveCount(0);
+  expect(settings.asked.map((a) => a.aliases)).toEqual([
+    { "2001": "XAUUSD", "2002": "gold.b" }, { "2001": "XAUUSD", "2002": "Gold.b" }, { "2002": "Gold.b" },
+  ]);
+  expect(settings.asked.every((a) => a.max_deviation === 0.5)).toBe(true);
+});
+
+test("si el archivo se cambió a mano, muestra el aviso", async ({ page, office: { settings } }) => {
+  await open(page);
+  settings.problem = EDITED;
+  await deviation(page, "GOLD").fill("0,3");
+  await save(page, "GOLD").click();
+  await expect(note(page, "GOLD")).toHaveText(`${EDITED} No se ha cambiado nada.`);
+  await expect(deviation(page, "GOLD")).toHaveValue("0,50");
+  await adding(page).getByRole("textbox", { name: NAME }).fill("EURUSD");
+  await adding(page).getByRole("textbox", { name: "Diferencia máxima" }).fill("0,0002");
+  await adding(page).getByRole("button", { name: "Añadir" }).click();
+  await expect(adding(page).locator(".msg")).toHaveText(`${EDITED} No se ha cambiado nada.`);
+  await expect(adding(page).getByRole("textbox", { name: NAME })).toHaveValue("EURUSD");
+  await fits(page);
+  await photo(page, "simbolo-archivo-cambiado");
+});
+
+test("si un símbolo cambia en otra pestaña mientras se edita, se avisa", async ({ page, office }) => {
+  await open(page);
+  await deviation(page, "GOLD").fill("0,3");
+  const state = scene();
+  Object.assign(state.symbols[0], { max_deviation: 0.4, aliases: { "2001": "XAUUSD" } });
+  office.show(state);
+  await expect(note(page, "GOLD")).toHaveText("Ha cambiado mientras lo editabas: la diferencia máxima ahora es 0,40. Lo tuyo sigue sin guardar. Descartar");
+  await photo(page, "simbolo-cambiado-en-otra-pestana");
+  // Lo que no se ha tocado va como está ahora, no como estaba.
+  await save(page, "GOLD").click();
+  await expect(deviation(page, "GOLD")).toHaveValue("0,30");
+  expect(office.settings.asked[0]).toMatchObject({ max_deviation: 0.3, aliases: { "2001": "XAUUSD" } });
+});
+
+test("sin coordinador no se cambia ningún símbolo", async ({ page, office: { settings, fake } }) => {
+  await open(page);
+  await deviation(page, "GOLD").fill("0,3");
+  await fake.stop();
+  await expect(save(page, "GOLD")).toBeDisabled();
+  await expect(adding(page).getByRole("button", { name: "Añadir" })).toBeDisabled();
+  await deviation(page, "GOLD").press("Enter");
+  await save(page, "GOLD").click({ force: true });
+  await adding(page).getByRole("button", { name: "Añadir" }).click({ force: true });
+  await fake.listen();
+  await expect(save(page, "GOLD")).toBeEnabled();
+  expect(settings.asked).toEqual([]);
 });

@@ -6,6 +6,7 @@ import type { Candle, Operation, PanelState } from "@/lib/types";
 import { CONTROL, PORT } from "./e2e-config";
 import { FakeCoordinator } from "./fake-coordinator";
 import { FakeOrders } from "./fake-orders";
+import { FakeSettings } from "./fake-settings";
 import { answered, HISTORY, OPEN } from "./history";
 import { candles as usual, scene } from "./scenes";
 
@@ -17,6 +18,8 @@ type Office = {
   history: Operation[];
   /** Lo que se pide a las cuentas, y cómo contestan. */
   orders: FakeOrders;
+  /** Las pausas, los lotajes y los símbolos que se cambian. */
+  settings: FakeSettings;
   asked: number[];
 };
 /** Errores de la consola que la prueba provoca. */
@@ -43,6 +46,7 @@ export const test = base.extend<{ office: Office; local: Local }, { fake: FakeCo
     fake.answer = (request, panel) => {
       const { id, action, symbols, from, to } = request;
       if (["move", "close", "close_copy"].includes(action)) return office.orders.receive(request, panel);
+      if (["pause", "lot", "symbol"].includes(action)) return office.settings.receive(request, panel);
       if (action === "chart") draw(symbols);
       if (action !== "history") return { ...reply, id };
       office.asked.push(Math.round((to - from) / 86_400_000));
@@ -54,7 +58,7 @@ export const test = base.extend<{ office: Office; local: Local }, { fake: FakeCo
       fake.panel()?.send({ ...state, type: "state" });
       draw(state.symbols.map((s) => s.name));
     };
-    const office: Office = { fake, show, history: [...OPEN, ...HISTORY], asked: [], orders: new FakeOrders(fake) };
+    const office: Office = { fake, show, history: [...OPEN, ...HISTORY], asked: [], orders: new FakeOrders(fake), settings: new FakeSettings(fake) };
     show(scene());
     await use(office);
     // Una prueba puede haberlo parado o hecho rechazar.

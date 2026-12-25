@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 
 import { Shell } from "@/components/Shell";
 import { LiveProvider } from "@/components/useLive";
+import { SettingsProvider } from "@/components/useSettings";
 
 import "../globals.css";
 
@@ -15,7 +16,9 @@ export default function PanelLayout({ children }: Readonly<{ children: React.Rea
     <html lang="es">
       <body className={onest.className}>
         <LiveProvider>
-          <Shell>{children}</Shell>
+          <SettingsProvider>
+            <Shell>{children}</Shell>
+          </SettingsProvider>
         </LiveProvider>
       </body>
     </html>

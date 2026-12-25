@@ -1,12 +1,12 @@
 import { lots, price, since } from "@/lib/format";
-import { copyOf, copyPosition, digitsOf, example, foreign, statusText } from "@/lib/operar";
+import { copyOf, copyPosition, digitsOf, foreign, statusText } from "@/lib/operar";
 import type { Account, PanelState } from "@/lib/types";
 
+import { PauseButton, PauseNote } from "../Pause";
 import { Money, Row } from "./bits";
 import { type Arm, CloseButton } from "./CloseButton";
+import { LotForm } from "./LotForm";
 import type { Orders } from "./useOrders";
-
-const MODES = { same: "El mismo que la maestra", multiplier: "Multiplicar por un factor", proportional: "Proporcional al saldo" };
 
 type Props = { state: PanelState; now: number; account: Account; orders: Orders; arm: Arm };
 
@@ -18,10 +18,11 @@ export function SlaveSide({ state, now, account, orders, arm }: Props) {
   const others = foreign(state, account);
   const source = state.accounts.flatMap((a) => a.positions).find((p) => p.id === copy?.master);
   const digits = position ? digitsOf(state, source?.symbol, [position.price, position.sl, position.tp]) : 2;
-  const opens = example(state, account);
   const stop = (value: number | undefined, none: string) => (
     <b className={up ? "" : "old"}>{value === undefined ? "–" : value ? price(value, digits) : none}</b>
   );
+  const why = state.paused ? ` ${account.paused ? "Están puestas la pausa general y la suya." : "Es la pausa general: la suya no está puesta."}`
+    : up && !trade_problem && position ? " Su copia abierta sigue a la maestra, también al cerrar." : "";
   let status = copy ? statusText(copy) : others.length ? "Ocupada" : "Libre";
   if (!up && (!copy || copy.status === "same")) status = "Sin conexión";
   // Lo que se dijo de una copia no vale para la siguiente.
@@ -30,19 +31,17 @@ export function SlaveSide({ state, now, account, orders, arm }: Props) {
   const closing = copy?.status === "closing" || (order?.busy ?? false);
   return (
     <div className="tk">
-      <h2>{account.name}</h2>
+      <div className="who2">
+        <h2>{account.name}</h2>
+        <PauseButton state={state} account={account} />
+      </div>
       {!up && <p className="ban">Sin conexión{down_since !== null && ` ${since(down_since, now)}`}. Mientras tanto no recibe operaciones nuevas.</p>}
       {up && trade_problem && <p className="ban">No puede operar: {trade_problem}. Mientras tanto no recibe operaciones ni cambios.</p>}
       <p className="mu">
-        {paused ? "En pausa: no copia operaciones nuevas." : !up ? "Volverá a copiar cuando se conecte." : trade_problem ? "Volverá a copiar cuando se arregle." : "Copia las operaciones nuevas."}
+        {paused ? `En pausa: no copia operaciones nuevas.${why}` : !up ? "Volverá a copiar cuando se conecte." : trade_problem ? "Volverá a copiar cuando se arregle." : "Copia las operaciones nuevas."}
       </p>
-      {lot && <div className="fld"><span>Lotaje</span><b>{MODES[lot.mode]}</b></div>}
-      {lot?.mode === "multiplier" && <div className="fld"><span>Factor</span><b>{lots(lot.factor)}</b></div>}
-      {opens !== null && (
-        <p className="mu">
-          {opens > 0 ? `Si abres 0,10 en la maestra, aquí se abrirán ${lots(opens)}.` : "Si abres 0,10 en la maestra, aquí sale menos de 0,01."}
-        </p>
-      )}
+      <PauseNote state={state} account={account} />
+      {lot && <LotForm state={state} account={account} lot={lot} />}
       <div className="rk">
         <Row name="Stop Loss">{stop(position?.sl, "Sin SL")}</Row>
         <Row name="Take Profit">{stop(position?.tp, "Sin TP")}</Row>

@@ -1,9 +1,9 @@
 import type { NextRequest } from "next/server";
 
+import { validSymbol } from "@/lib/setting";
 import type { LiveMessage } from "@/lib/types";
 import { live } from "@/server/command";
 import { PanelError, refuse } from "@/server/error";
-import { validSymbol } from "@/server/link";
 
 /** Lo que puede acumular una pestaña que no lee. Al pasarse se corta: al volver, el navegador reconecta. */
 const MAX_WAITING = 1024 * 1024;

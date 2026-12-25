@@ -5,7 +5,7 @@ import { account, fits, open, side, trade } from "./operar";
 import { BUY, scene, SELL } from "./scenes";
 
 const button = (page: Page) => side(page).locator(".cl");
-const message = (page: Page) => side(page).locator(".msg");
+const message = (page: Page) => side(page).locator(".tk > .msg").last();
 const AGAIN = "Pulsa otra vez para cerrar";
 /** Más que el doble clic. */
 const pause = (page: Page) => page.waitForTimeout(600);

@@ -41,4 +41,7 @@ export const since = (at: number, now: number): string => {
   return text === hour(at) ? `desde las ${text}` : `desde el ${text} a las ${hour(at)}`;
 };
 
+/** Un texto del coordinador puede venir sin punto. */
+export const sentence = (text: string): string => (/[.…]$/.test(text) ? text : `${text}.`);
+
 export const listed = (names: string[]): string => LIST.format(names);

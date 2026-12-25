@@ -1,10 +1,11 @@
 import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { validSymbol } from "@/lib/setting";
 import type { Account, Action, Candle, Copy, LiveMessage, Operation, OperationSide, PanelState, Position, SymbolInfo } from "@/lib/types";
 
 import { examples, FakeCoordinator, STATE } from "../../test/fake-coordinator";
-import { Link, validSymbol } from "./link";
+import { Link } from "./link";
 
 const KEY = "clave-muy-secreta";
 let fake: FakeCoordinator;

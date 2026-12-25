@@ -32,13 +32,15 @@ La primera vez y después de cada actualización, con el panel cerrado y en la c
 
 El panel lee el puerto y la clave local de `config.toml`: si los cambias, reinicia el coordinador y el panel. No se puede abrir desde otro equipo ni desde el móvil.
 
-Enseña lo que pasa y permite mover y cerrar:
+Enseña lo que pasa y permite mover, cerrar, pausar y cambiar ajustes:
 
-- **Operar:** resultado abierto de cada cuenta, la gráfica con el SL y el TP, y si cada copia está igual que la maestra. Con botones para mover el SL y el TP de la maestra, que las copias siguen; cerrarla con todas sus copias, o cerrar una sola copia. Solo dice que algo está hecho cuando lo enseña la cuenta.
+- **Operar:** resultado abierto de cada cuenta, la gráfica con el SL y el TP, y si cada copia está igual que la maestra. Con botones para mover el SL y el TP de la maestra, que las copias siguen; cerrarla con todas sus copias, o cerrar una sola copia; para pausar la copia, entera o en una seguidora; y para cambiar el lotaje de cada una. Solo dice que algo está hecho cuando lo enseña la cuenta.
 - **Historial:** qué ganó cada cuenta, cuánto tardó cada copia o por qué no se copió. Al principio recupera de MT5 los últimos 30 días.
-- **Ajustes:** número, conexión y saldo de cada cuenta, los símbolos que se copian y en qué cuenta falta alguno.
+- **Ajustes:** número, conexión y saldo de cada cuenta, los símbolos que se copian y en qué cuenta falta alguno. Ahí se cambia la diferencia máxima de cada símbolo, se añaden otros y se escribe cómo se llaman en cada seguidora.
 
-Todavía no tiene botones para cambiar lotajes o símbolos, que se hace en `config.toml` y reiniciando el coordinador; ni pausar la copia. Abrir operaciones se hará siempre en MT5.
+Pausas, lotajes y símbolos valen para las operaciones siguientes, sin reiniciar nada, y se guardan en `config.toml`. Lo abierto sigue igual: en pausa, las copias abiertas siguen a la maestra, también al cerrar. Lo que abras en pausa no se copia al reanudar. Si no se puede guardar, pausar vale igual hasta que se reinicie el coordinador, y el panel lo avisa.
+
+Quitar un símbolo, o añadir y quitar cuentas, se hace en `config.toml` y reiniciando el coordinador. Si cambias ese archivo a mano con el coordinador en marcha, hasta reiniciarlo el panel no podrá guardar ajustes. Abrir operaciones se hace siempre en MT5.
 
 ## EA `CopyAgent`
 

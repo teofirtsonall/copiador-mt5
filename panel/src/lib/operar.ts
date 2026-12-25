@@ -1,6 +1,6 @@
-import type { Account, Copy, CopyStatus, PanelState, Position, SymbolInfo } from "@/lib/types";
+import type { Account, Copy, CopyStatus, Lot, PanelState, Position, SymbolInfo } from "@/lib/types";
 
-import { listed, lots } from "./format";
+import { exact, listed, lots } from "./format";
 
 const master = (state: PanelState) => state.accounts.find((a) => a.role === "master");
 
@@ -47,16 +47,18 @@ export function total(state: PanelState): { value: number; counted: number; of: 
 
 const symbolInfo = (state: PanelState, name: string): SymbolInfo | undefined => state.symbols.find((s) => s.name === name);
 
-/** Con qué otro nombre se copia en cada seguidora, y en qué cuentas no existe con el que se busca. */
-export function symbolNotes(state: PanelState, { name, aliases, missing_in }: SymbolInfo): { text: string; warn: boolean }[] {
-  const nameOf = (account: string) => state.accounts.find((a) => a.account === account)?.name ?? "otra cuenta";
-  const notes = Object.entries(aliases).filter(([account]) => !missing_in.includes(account))
-    .map(([account, alias]) => ({ text: `En ${nameOf(account)} es ${alias}.`, warn: false }));
+/** En qué cuentas no existe un símbolo con el nombre con que se busca. `checking`: acaba de cambiar, y aún no han contestado. */
+export function symbolNotes(state: PanelState, { name, aliases, missing_in }: SymbolInfo, checking: boolean): { text: string; warn: boolean }[] {
+  const notes: { text: string; warn: boolean }[] = [];
+  const missing = state.accounts.filter((a) => missing_in.includes(a.account));
+  if (checking && missing.length) return [{ text: `Comprobando si está en ${listed(missing.map((a) => a.name))}…`, warn: false }];
   const lacking = new Map<string, string[]>();
-  for (const account of missing_in) {
+  for (const { account, name: owner, role, up } of missing) {
+    // Lo que se sabe de ella es de antes de caerse: puede que el nombre haya cambiado después.
+    if (!up) notes.push({ text: `${owner} no está conectada: al volver se sabrá si lo tiene.`, warn: false });
     // Sin él en la maestra no se puede ni abrir.
-    if (account === master(state)?.account) notes.push({ text: `Falta en ${nameOf(account)}: no se copia.`, warn: true });
-    else lacking.set(aliases[account] ?? name, [...(lacking.get(aliases[account] ?? name) ?? []), nameOf(account)]);
+    else if (role === "master") notes.push({ text: `Falta en ${owner}: no se copia.`, warn: true });
+    else lacking.set(aliases[account] ?? name, [...(lacking.get(aliases[account] ?? name) ?? []), owner]);
   }
   for (const [wanted, names] of lacking) notes.push({ text: `Falta ${wanted === name ? "" : `${wanted} `}en ${listed(names)}: ahí no se copia.`, warn: true });
   return notes;
@@ -106,7 +108,7 @@ export function copySummary(state: PanelState, position: string): { text: string
 }
 
 export function lotText(account: Account): string {
-  if (account.lot?.mode === "multiplier") return `lote × ${lots(account.lot.factor)}`;
+  if (account.lot?.mode === "multiplier") return `lote × ${exact(account.lot.factor)}`;
   return account.lot?.mode === "proportional" ? "proporcional al saldo" : "mismo lote";
 }
 
@@ -124,16 +126,33 @@ export function accountNote(state: PanelState, account: Account): { text: string
   return { text: `Copia: ${lotText(account)}`, warn: false };
 }
 
-/** Lo que abriría una seguidora con 0,10 en la maestra, a la baja como el copiador. Nada si falta un saldo. */
-export function example(state: PanelState, account: Account): number | null {
+const UNIT = 1e8;
+const whole = (value: number, unit: number) => BigInt(Math.max(0, Math.round(value * unit)));
+
+/**
+ * Lo que abriría una seguidora con 0,10 en la maestra, con las cuentas de `prepare` (`core/src/opening.rs`): a la baja
+ * y sin subir nunca al mínimo; cero es que no se copia. El paso, el mínimo y el máximo de su bróker no llegan al
+ * panel: se cuenta con 0,01, el habitual. Nada si falta un saldo.
+ */
+export function example(state: PanelState, account: Account, lot: Lot | null = account.lot): number | null {
   const [own, reference] = [account.balance, master(state)?.balance];
-  let volume = 0.1;
-  if (account.lot?.mode === "multiplier") volume *= account.lot.factor;
-  if (account.lot?.mode === "proportional") {
-    if (own === null || !reference) return null;
-    volume *= own / reference;
+  let [part, of] = [BigInt(1), BigInt(1)];
+  if (lot?.mode === "multiplier") [part, of] = [whole(lot.factor, UNIT), BigInt(UNIT)];
+  if (lot?.mode === "proportional") {
+    if (own === null || !reference || reference < 0) return null;
+    [part, of] = [whole(own, 100), whole(reference, 100)];
   }
-  return Math.floor(volume * 100 + 1e-6) / 100;
+  const volume = (whole(0.1, UNIT) * part) / of;
+  return Number(volume / whole(0.01, UNIT)) / 100;
+}
+
+/** El ejemplo, en palabras. `edited`: con un lotaje que aún no está guardado. */
+export function exampleText(state: PanelState, account: Account, lot: Lot, edited: boolean): { text: string; warn: boolean } {
+  const opens = example(state, account, lot);
+  if (opens === null) return { text: "Para dar un ejemplo falta saber el saldo de las dos cuentas.", warn: false };
+  const start = edited ? "Con este lotaje, si abres" : "Si abres";
+  if (!opens) return { text: `${start} 0,10 en la maestra, aquí no se copiará: saldrían menos de 0,01, el mínimo habitual.`, warn: true };
+  return { text: `${start} 0,10 en la maestra, aquí se abrirán ${lots(opens)}.`, warn: false };
 }
 
 /** El de la operación; sin ninguna, el último que se vio o, al abrir la página, el primero configurado. */

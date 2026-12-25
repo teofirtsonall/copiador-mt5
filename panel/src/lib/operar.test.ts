@@ -126,6 +126,8 @@ test("bajo el nombre de cada cuenta va lo que más importa", () => {
   const state = scene();
   const note = (i: number) => accountNote(state, state.accounts[i]);
   expect([0, 1, 2].map((i) => note(i).text)).toEqual(["Aquí operas tú", "Copia: mismo lote", "Copia: lote × 0,50"]);
+  state.accounts[2].lot = { mode: "multiplier", factor: 0.125 };
+  expect(note(2).text).toBe("Copia: lote × 0,125");
   state.accounts[1].lot = { mode: "proportional" };
   expect(note(1)).toEqual({ text: "Copia: proporcional al saldo", warn: false });
   state.paused = true;
@@ -151,6 +153,9 @@ test("lo que se abriría con 0,10 en la maestra", () => {
   expect(example(state, state.accounts[1])).toBeCloseTo(0.09);
   state.accounts[0].balance = null;
   expect(example(state, state.accounts[1])).toBeNull();
+  // Como `prepare` en core/src/opening.rs: a la baja, sin errores de decimales, y nunca sube al mínimo.
+  const by = (factor: number) => example(state, state.accounts[1], { mode: "multiplier", factor });
+  expect([0.1, 0.09, 0.0999, 0.7, 0.79999999, 1.1, 100].map(by)).toEqual([0.01, 0, 0, 0.07, 0.07, 0.11, 10]);
 });
 
 test("símbolo y decimales de la gráfica", () => {

@@ -1,6 +1,6 @@
 import type { Action, Answer, Copy, PanelState, Position } from "@/lib/types";
 
-import { listed } from "./format";
+import { listed, sentence } from "./format";
 import { copyPosition } from "./operar";
 
 /** Seguir lo que se ha pedido hasta que lo enseñan las cuentas. Lo que se conteste no basta para darlo por hecho. */
@@ -98,10 +98,8 @@ export function place(state: PanelState, asked: Asked, now: number): Order {
   return { ...order, text: counting(order, state) };
 }
 
-/** Un texto del coordinador puede venir sin punto. */
-const sentence = (text: string | null) => (!text ? SILENT : /[.…]$/.test(text) ? text : `${text}.`);
 const failed = (order: Order, error: string | null, over: boolean): Order =>
-  ({ ...order, busy: false, over, bad: error !== WAIT, text: sentence(error) });
+  ({ ...order, busy: false, over, bad: error !== WAIT, text: error ? sentence(error) : SILENT });
 
 /** Lo que contestó el coordinador al pedirlo. */
 export function answered(order: Order, { id, ok, error, unknown = false }: Reply, now: number): Order {

@@ -13,6 +13,7 @@ const wrong = "En una compra, el SL debe quedar por debajo del precio.";
 test("lee los precios como se escriben en España", () => {
   const two = (text: string) => read(text, 2);
   expect(["3.644,02", "3644,02", "3644.02", " 3644 ", "3.644", "3644,"].map(two)).toEqual([3644.02, 3644.02, 3644.02, 3644, 3644, 3644]);
+  expect(two("0.250")).toBe(0.25);
   // Con 3 decimales o más, un solo punto es el decimal: 156.123 no son 156 mil.
   expect([read("156.123", 3), read("1.085", 5), read("1.234.567", 5), read("1,08534", 5)]).toEqual([156.123, 1.085, 1234567, 1.08534]);
 });

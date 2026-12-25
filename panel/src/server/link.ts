@@ -17,7 +17,6 @@ const STATE_MS = 6000;
 /** Los límites del coordinador. */
 const MAX_LINE = 16 * 1024;
 const MAX_SYMBOLS = 8;
-const MAX_NAME = 31;
 const CANDLES_KEPT = 120;
 
 const SILENT = "El coordinador no responde";
@@ -28,12 +27,6 @@ const NO_ROOM = `Ya hay ${MAX_SYMBOLS} símbolos con la gráfica abierta. Cierra
 
 type Listener = { send: (m: LiveMessage) => void; symbol?: string };
 type Pending = { action: Action["action"]; resolve: (r: Reply) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
-
-/** Lo que admite el coordinador como símbolo: un solo nombre malo le haría rechazar la lista entera. */
-export function validSymbol(name: string): boolean {
-  const length = [...name].length;
-  return length >= 1 && length <= MAX_NAME && name.isWellFormed() && !/\p{Cc}/u.test(name);
-}
 
 /**
  * Una conexión con el coordinador, que se rehace sola. Los campos son privados de verdad (`#`)
