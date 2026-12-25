@@ -45,13 +45,33 @@ fn close_copy(id: &str, position: u64, account: u64) -> String {
     request(id, &format!(r#""close_copy","position":"{position}","account":"{account}""#))
 }
 
+/// Lo manda hasta que se acepta. Con el disco cargado el motor se atrasa guardando copias, y rechaza sin enviar nada:
+/// a cinco veces la velocidad, su foto es vieja a los 0,6 s y la petición, a 1 s.
+fn accepted(panel: &Panel, id: &str, request: impl Fn(&str) -> String) -> String {
+    let mut tries = 0;
+    let mut wanted = String::new();
+    eventually("se acepta", || {
+        tries += 1;
+        wanted = format!("{id}{tries}");
+        panel.send(&request(&wanted));
+        let (ok, error) = panel.reply(&wanted);
+        assert!(ok || error == DOWN || error == manage::TOO_LATE, "{error}");
+        ok
+    });
+    wanted
+}
+
 /// La operación 1 abierta en las tres cuentas, y un panel.
 fn copied() -> (Office, [Terminal; 3], Panel) {
     let office = Office::open();
     let terminals = office.staffed();
     let panel = Panel::open(&office, false);
     terminals[0].open(1, 0.5);
-    eventually("se copia", || office.state(1) == "Open");
+    eventually("se copia", || {
+        let state = office.state(1);
+        assert!(!state.contains("Ignored") && !state.contains("Discarded"), "no se copió: {:?}", office.log.lock().unwrap());
+        state == "Open"
+    });
     eventually("se ve", || panel.shows(|s| s.accounts.iter().all(|a| a.positions.len() == 1)));
     (office, terminals, panel)
 }
@@ -268,21 +288,23 @@ fn the_user_can_close_it_in_mt5_at_the_same_time() {
     let (office, [master, ..], panel) = copied();
     // Antes de llegar al EA, y después de llegar al bróker.
     master.with(|t| t.frozen = true);
-    panel.send(&close("c", 1));
+    let c = accepted(&panel, "c", |id| close(id, 1));
     eventually("llega", || !manages(&master).is_empty());
     master.close(1);
     master.with(|t| t.frozen = false);
     let late = manages(&master).remove(0);
     let answer = master.with(|t| t.manage(late.clone(), 0));
     master.send(line(&FromTerminal::Managed(answer)).trim_end());
-    assert_eq!(panel.outcome("c"), no("Esa posición ya no está abierta en la maestra."));
+    assert_eq!(panel.outcome(&c), no("Esa posición ya no está abierta en la maestra."));
     eventually("se cierran", || office.state(1) == "Closed");
 
     master.open(2, 0.5);
     eventually("se ve", || panel.shows(|s| s.accounts[0].positions.iter().any(|p| p.id == Id(2))));
+    // Que el motor no esté guardando sus copias cuando llegue la respuesta.
+    eventually("se copia", || !office.state(2).is_empty() && !office.state(2).contains("Sent"));
     master.with(|t| t.rejection = Some((10036, "Position closed".into())));
-    panel.send(&close("d", 2));
-    assert_eq!(panel.outcome("d"), no("Esa posición ya no está abierta en la maestra."));
+    let d = accepted(&panel, "d", |id| close(id, 2));
+    assert_eq!(panel.outcome(&d), no("Esa posición ya no está abierta en la maestra."));
     assert_eq!(manages(&master).len(), 2);
 }
 

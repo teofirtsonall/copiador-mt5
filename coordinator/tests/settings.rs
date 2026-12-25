@@ -706,7 +706,8 @@ fn resuming_says_so_if_the_file_still_holds_a_pause_written_by_hand() {
 
 #[test]
 fn a_file_that_cannot_be_checked_does_not_undo_a_resume() {
-    for (spoiled, says) in [(None, "no se puede leer"), (Some("pausada = quizá\n"), "no arrancará")] {
+    let twice = config(&[(A, "modo = \"mismo\""), (A, "modo = \"mismo\"")], "GOLD"); // su error lleva el número de cuenta
+    for (spoiled, says) in [(None, "no se puede leer"), (Some("pausada = quizá\n"), "no arrancará"), (Some(&*twice), "no arrancará")] {
         let office = Office::open();
         fs::write(office.config(), "# nota\n").unwrap();
         office.change(pause(A, true)).unwrap_err();
@@ -718,6 +719,7 @@ fn a_file_that_cannot_be_checked_does_not_undo_a_resume() {
         eventually("se avisa", || notices(&office, "no se ha podido comprobar").len() == 1);
         let notice = notices(&office, "no se ha podido comprobar").remove(0);
         assert!(notice.contains("Seguidora 1") && notice.contains(says) && !notice.contains("quizá"), "{notice}");
+        assert!(!notice.contains(&A.to_string()), "{notice}");
         assert!(!state(&office).accounts[1].paused);
     }
 }

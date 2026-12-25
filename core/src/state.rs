@@ -154,7 +154,7 @@ impl State {
                     false => Notice::TerminalDown { account },
                 }));
             }
-            // La maestra no necesita permiso: solo informa.
+            // El de la maestra solo hace falta para moverla o cerrarla desde el panel: sin él se copia igual.
             if let Some(allowed) = link.view(now).map(|v| v.trading_allowed).filter(|_| account != self.config.master) {
                 if !allowed && !link.trading_off {
                     out.push(Action::Notify(Notice::TradingOff { account }));

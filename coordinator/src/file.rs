@@ -147,7 +147,8 @@ pub fn look(path: &Path, patient: bool) -> std::result::Result<Config, String> {
     insist(if patient { INSIST } else { Duration::ZERO }, || {
         let text = fs::read_to_string(path).map_err(|e| format!("config.toml no se puede leer ({e})."))?;
         let settings = Settings::parse(&text);
-        settings.map(|s| s.rules).map_err(|e| format!("Tiene un error, y el coordinador no arrancará hasta corregirlo: {e}."))
+        // Sin el motivo, que puede llevar un número de cuenta: esto acaba en los avisos del panel. Al arrancar se dice.
+        settings.map(|s| s.rules).map_err(|_| "Tiene un error, y el coordinador no arrancará hasta corregirlo.".into())
     })
 }
 

@@ -23,6 +23,7 @@ void command(const string& line) {
     else if (name == "reduce") { ulong id = (ulong)num(); std::cout << broker_reduce(id, num(), 0) << std::endl; }
     else if (name == "deal") { ulong id = (ulong)num(); double v = num(), profit = num(), commission = num(); std::cout << broker_reduce(id, v, 0, profit, commission, (int)num()) << std::endl; }
     else if (name == "sltp") { Pos* p = position((ulong)num()); p->sl = num(); p->tp = num(); std::cout << 1 << std::endl; }
+    else if (name == "cross") { Pos *a = position((ulong)num()), *b = position((ulong)num()); a->ticket = b->id; b->ticket = a->id; std::cout << 1 << std::endl; }
     else if (name == "set") { string key; in >> key; broker.set.at(key) = num(); std::cout << 1 << std::endl; return; }
     else if (name == "restart") { OnDeinit(0); std::cout << OnInit() << std::endl; }
     else if (name == "parse") { JsonObject o; string rest; std::getline(in >> std::ws, rest); std::cout << (o.Parse(rest) ? 1 : 0) << std::endl; }

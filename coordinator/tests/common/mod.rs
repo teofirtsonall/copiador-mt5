@@ -589,8 +589,10 @@ impl Panel {
         })
     }
 
-    /// Lo que respondió la maestra a esa petición.
+    /// Lo que respondió la maestra a esa petición. Si se rechazó sin enviarla, no llegará nunca: se dice por qué.
     pub fn outcome(&self, wanted: &str) -> (bool, String) {
+        let (accepted, error) = self.reply(wanted);
+        assert!(accepted, "{wanted} no se envió: {error}");
         eventually("se sabe cómo acabó", || !self.outcomes(wanted).is_empty());
         self.outcomes(wanted).remove(0)
     }

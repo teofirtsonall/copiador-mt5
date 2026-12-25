@@ -102,10 +102,12 @@ inline long server_ms() {
     return (long)((((ulong)t.dwHighDateTime << 32) + t.dwLowDateTime) / 10000 - 11644473600000ULL) + 7200000;
 }
 inline Pos* position(ulong id) { for (auto& p : broker.positions) if (p.id == id) return &p; return nullptr; }
+// Las órdenes van por ticket, que en MT5 puede dejar de ser el identificador. Aquí nunca lo es.
+inline Pos* by_ticket(ulong ticket) { for (auto& p : broker.positions) if (p.ticket == ticket) return &p; return nullptr; }
 
 inline ulong broker_open(const string& s, int type, double v, double sl, double tp, ulong magic) {
     ulong id = ++broker.next; double price = broker.set["price"] + (type ? 0 : 0.2);
-    broker.positions.push_back({id, id, magic, s, type, v, price, sl, tp, server_ms()});
+    broker.positions.push_back({++broker.next, id, magic, s, type, v, price, sl, tp, server_ms()});
     broker.deals.push_back({++broker.next, id, magic, DEAL_ENTRY_IN, v, server_ms(), s, type, price, 0, 0, broker.set["commission"], 0, magic ? DEAL_REASON_EXPERT : DEAL_REASON_CLIENT});
     return id;
 }
@@ -125,8 +127,8 @@ inline void broker_cash() {
 }
 inline uint broker_execute(const MqlTradeRequest& r) {
     if (broker.on("code")) return (uint)broker.set["code"];
-    if (r.action == TRADE_ACTION_SLTP) { Pos* p = position(r.position); if (!p) return 10036; if (p->sl == r.sl && p->tp == r.tp) return 10025; p->sl = r.sl; p->tp = r.tp; return 10009; }
-    if (r.position) return broker_reduce(r.position, r.volume, r.magic) ? 10009 : 10036;
+    if (r.action == TRADE_ACTION_SLTP) { Pos* p = by_ticket(r.position); if (!p) return 10036; if (p->sl == r.sl && p->tp == r.tp) return 10025; p->sl = r.sl; p->tp = r.tp; return 10009; }
+    if (r.position) { Pos* p = by_ticket(r.position); return p && broker_reduce(p->id, r.volume, r.magic) ? 10009 : 10036; }
     double ask = broker.set["price"] + 0.2;
     if (r.type == ORDER_TYPE_BUY && r.sl > ask) return 10016;
     broker_open(r.symbol, r.type, NormalizeDouble(r.volume * broker.set["fill"], 2), r.sl, r.tp, r.magic);

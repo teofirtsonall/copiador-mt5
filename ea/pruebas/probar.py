@@ -882,6 +882,37 @@ def un_cambio_cada_vez(office):
     assert levels() == (0.004, 0.004)
 
 
+def ticket_de_otra(office):
+    """El ticket de cada posición es el identificador de la otra: usar uno por otro movería o cerraría la que no es."""
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    levels = lambda t: {p["id"]: (p["volume"], p["sl"], p["tp"]) for p in t.positions}
+    def crossed(t, magics=(0, 0)):
+        ids = [t.open(magic=m) for m in magics]
+        assert t.ask(f"cross {ids[0]} {ids[1]}") == "1"
+        eventually("la foto lleva los identificadores", lambda: [p["id"] for p in fake.last("snapshot")["positions"]] == [str(i) for i in ids])
+        return ids
+    m = office.terminal(MASTER, manage=True)
+    eventually("conecta", lambda: fake.all("snapshot"))
+    time.sleep(0.3)
+    id, other = crossed(m)
+    assert fake.manage(1, "change", id, sl=3595.0)["retcode"] == 10009
+    assert levels(m) == {id: (0.5, 3595, 3620), other: (0.5, 3590, 3620)}
+    assert fake.manage(2, "close", id)["retcode"] == 10009 and levels(m) == {other: (0.5, 3590, 3620)}
+    m.process.kill()
+
+    a = office.terminal(A)
+    eventually("conecta la seguidora", lambda: fake.last("snapshot")["account"] == str(A))
+    time.sleep(0.3)
+    id, other = crossed(a, (77, 88))
+    fake.order(77, "change", 1, position=str(id), sl=3595.0)
+    assert fake.result(77, 1)[0]["retcode"] == 10009 and levels(a) == {id: (0.5, 3595, 3620), other: (0.5, 3590, 3620)}
+    fake.order(77, "reduce", 2, position=str(id), remaining=0.2)
+    assert fake.result(77, 2)[0]["retcode"] == 10009 and levels(a) == {id: (0.2, 3595, 3620), other: (0.5, 3590, 3620)}
+    fake.order(77, "close", 3, position=str(id))
+    assert fake.result(77, 3)[0]["retcode"] == 10009 and levels(a) == {other: (0.5, 3590, 3620)}
+
+
 class Panel:
     """Un panel conectado al coordinador real."""
     def __init__(self, office, version=2):
@@ -1034,7 +1065,8 @@ TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrad
          respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
          reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas, ceros_en_las_copias,
          informa_para_el_panel, cerradas, velas, velas_sin_descargar, velas_lentas,
-         maestra_gestionada, maestra_sin_permiso, gestion_sin_respuesta, un_cambio_cada_vez, panel_gestiona, panel_sin_permiso, cambios_seguidos]
+         maestra_gestionada, maestra_sin_permiso, gestion_sin_respuesta, un_cambio_cada_vez, panel_gestiona, panel_sin_permiso, cambios_seguidos,
+         ticket_de_otra]
 
 
 def run(item):
