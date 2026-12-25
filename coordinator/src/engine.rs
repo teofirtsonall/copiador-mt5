@@ -484,7 +484,7 @@ impl Engine {
         position: protocol::Id,
         change: Option<(Option<f64>, Option<f64>)>,
     ) -> std::result::Result<(ManageAction, String), String> {
-        self.orders.check_free()?;
+        self.orders.check_free(change.is_some())?;
         if (self.clock)() > at + manage::LIMIT_MS {
             return Err(manage::TOO_LATE.into());
         }
@@ -499,6 +499,7 @@ impl Engine {
         let action = match change {
             None => ManageAction::Close { position: position.id },
             Some((sl, tp)) => {
+                self.orders.check_shown(position, (self.clock)())?;
                 let spec = master.symbols.iter().flatten().find(|s| s.name == position.symbol);
                 manage::change(position, spec, sl, tp)?
             }
@@ -513,10 +514,14 @@ impl Engine {
         }
         let Managed { request, sent, retcode, reason } = answer;
         let detail = if *sent { format!("código {retcode} {reason}") } else { format!("no enviada, {reason}") };
-        match self.orders.answered(*request, (self.clock)()) {
+        let now = (self.clock)();
+        match self.orders.answered(*request, now) {
             Answered::Now(order) => {
                 self.log(&format!("Maestra: petición {request}: {detail}"))?;
                 let result = manage::outcome(&order.message.action, answer);
+                if result.is_ok() {
+                    self.orders.done(&order.message.action, now);
+                }
                 let notice = order.notice(&result);
                 order.link.push(&ToPanel::Outcome { id: order.id, ok: result.is_ok(), error: result.err() });
                 self.say(notice)
@@ -524,6 +529,9 @@ impl Engine {
             Answered::Late(order) => {
                 self.log(&format!("Maestra: petición {request}: {detail}"))?;
                 let result = manage::outcome(&order.message.action, answer);
+                if result.is_ok() {
+                    self.orders.done(&order.message.action, now);
+                }
                 let known = result != Err(manage::unconfirmed(&order.message.action));
                 if known || !order.told { self.say(order.late_notice(&result)) } else { Ok(()) } // eso ya se avisó
             }

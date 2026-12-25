@@ -14,6 +14,8 @@ use coordinator::protocol::{FromTerminal, Id, Manage, ManageAction, Position, Sy
 const BUSY: &str = "Espera a que termine el cambio anterior.";
 const UNCONFIRMED: &str = "No se ha podido confirmar. Mira el SL que muestra la cuenta antes de repetir.";
 const UNCONFIRMED_CLOSE: &str = "No se ha podido confirmar. Mira si la posición sigue abierta en la cuenta antes de repetir.";
+const WAITING: &str = "La maestra aún espera la respuesta del bróker a la petición anterior, y otro cambio podría deshacerla. \
+                       No se ha enviado nada. Espera hasta un minuto para moverla. Cerrarla sí puedes.";
 const DOWN: &str = "La maestra no responde. No se ha enviado nada.";
 const REPEATED: &str = "Esa petición ya se recibió: no se repite.";
 const NO_MANAGE: &str = "falta la autorización «Maestra: autorizo mover y cerrar desde el panel» en los parámetros del EA";
@@ -427,6 +429,7 @@ fn no_answer_in_five_seconds_is_reported_and_not_repeated() {
     assert_eq!((answer.sent, answer.reason.as_str(), levels(&master)), (false, "la petición llegó caducada", vec![(3590.0, 3620.0)]));
 
     // La respuesta que llega tarde solo deja un aviso.
+    master.with(|t| t.positions[0].sl = 3595.0);
     master.send(&format!(r#"{{"type":"managed","request":{},"sent":true,"retcode":10009,"reason":""}}"#, sent[0].request));
     let late = "Compra de GOLD: la maestra contestó tarde al cambio que no se pudo confirmar. Se hizo.";
     eventually("se avisa", || notices(&panel).contains(&late.to_string()));
@@ -504,9 +507,108 @@ fn a_change_waits_for_the_broker_to_answer_the_last_order() {
     let number = manages(&master)[0].request;
     let reason = "hay otra petición sin resultado"; // como lo dice el EA
     master.send(&format!(r#"{{"type":"managed","request":{number},"sent":false,"retcode":0,"reason":"{reason}"}}"#));
-    let expected = "La maestra aún espera la respuesta del bróker a la petición anterior, y otro cambio podría deshacerla. \
-                    No se ha enviado nada. Espera hasta un minuto para moverla. Cerrarla sí puedes.";
-    assert_eq!(panel.outcome("m"), no(expected));
+    assert_eq!(panel.outcome("m"), no(WAITING));
+}
+
+#[test]
+fn a_move_waits_for_the_answer_of_an_unconfirmed_order_but_a_close_does_not() {
+    for (first, code) in [(change("m", 1, r#""sl":3595.0"#), 10016), (close("m", 1), 10018)] {
+        let (_office, [master, ..], panel) = copied();
+        master.with(|t| t.frozen = true);
+        panel.send(&first);
+        assert!(panel.outcome("m").1.starts_with("No se ha podido confirmar."));
+        next_photo();
+        panel.send(&change("n", 1, r#""tp":3630.0"#));
+        assert_eq!(panel.reply("n"), no(WAITING));
+        let number = manages(&master)[0].request;
+        master.send(&format!(r#"{{"type":"managed","request":{number},"sent":true,"retcode":{code},"reason":""}}"#));
+        master.with(|t| t.frozen = false);
+        next_photo();
+        panel.send(&change("o", 1, r#""tp":3630.0"#));
+        assert_eq!(panel.outcome("o"), ok());
+        assert_eq!(manages(&master).len(), 2); // «n» no se envió
+    }
+    let (_office, [master, ..], panel) = copied();
+    master.with(|t| t.frozen = true);
+    panel.send(&change("m", 1, r#""sl":3595.0"#));
+    assert_eq!(panel.outcome("m"), no(UNCONFIRMED));
+    master.with(|t| t.frozen = false);
+    next_photo();
+    panel.send(&close("c", 1));
+    assert_eq!(panel.outcome("c"), ok());
+}
+
+#[test]
+fn after_an_order_given_up_for_lost_it_can_be_moved_again() {
+    let (office, [master, ..], panel) = copied();
+    master.with(|t| t.frozen = true);
+    panel.send(&change("m", 1, r#""sl":3595.0"#));
+    assert_eq!(panel.outcome("m"), no(UNCONFIRMED));
+    master.with(|t| t.frozen = false);
+    let expires_at = manages(&master)[0].expires_at;
+    while (office.clock)() < expires_at + 66_000 {
+        sleep(Duration::from_millis(50));
+    }
+    eventually("se avisa", || told(&panel) == ["no se sabe si se hizo el cambio pedido en la maestra. Míralo en la cuenta."]);
+    panel.send(&change("n", 1, r#""tp":3630.0"#));
+    assert_eq!(panel.outcome("n"), ok());
+}
+
+/// Un cambio que el bróker da por hecho y la terminal aún no enseña.
+fn done_but_not_shown() -> (Office, [Terminal; 3], Panel) {
+    let (office, terminals, panel) = copied();
+    terminals[0].with(|t| t.frozen = true);
+    panel.send(&change("m", 1, r#""sl":3595.0"#));
+    eventually("llega", || !manages(&terminals[0]).is_empty());
+    let number = manages(&terminals[0])[0].request;
+    terminals[0].send(&format!(r#"{{"type":"managed","request":{number},"sent":true,"retcode":10009,"reason":""}}"#));
+    assert_eq!(panel.outcome("m"), ok());
+    terminals[0].with(|t| t.frozen = false);
+    next_photo();
+    (office, terminals, panel)
+}
+
+#[test]
+fn the_next_move_waits_until_the_photo_shows_the_last_one() {
+    let (_office, [master, ..], panel) = done_but_not_shown();
+    // El EA mandaría el SL viejo con el TP nuevo, y desharía el primero.
+    panel.send(&change("n", 1, r#""tp":3630.0"#));
+    assert_eq!(panel.reply("n"), no(BUSY));
+    master.with(|t| t.positions[0].sl = 3595.0);
+    next_photo();
+    panel.send(&change("o", 1, r#""tp":3630.0"#));
+    assert_eq!((panel.outcome("o"), levels(&master)), (ok(), vec![(3595.0, 3630.0)]));
+}
+
+#[test]
+fn a_change_never_shown_as_asked_blocks_three_seconds_and_no_close_nor_other_position() {
+    // El bróker lo redondeó, o el usuario lo movió a mano: la foto nunca enseñará lo pedido.
+    let (office, [master, ..], panel) = done_but_not_shown();
+    let since = (office.clock)();
+    master.with(|t| t.positions[0].sl = 3595.5);
+    next_photo();
+    panel.send(&change("n", 1, r#""tp":3630.0"#));
+    assert_eq!(panel.reply("n"), no(BUSY));
+    while (office.clock)() <= since + 3_000 {
+        sleep(Duration::from_millis(10));
+    }
+    next_photo();
+    panel.send(&change("o", 1, r#""tp":3630.0"#));
+    assert_eq!((panel.outcome("o"), levels(&master)), (ok(), vec![(3595.5, 3630.0)]));
+
+    let (_office, [master, ..], panel) = done_but_not_shown();
+    master.open(2, 0.5);
+    next_photo();
+    panel.send(&change("otra", 2, r#""tp":3630.0"#));
+    assert_eq!(panel.outcome("otra"), ok());
+    next_photo();
+    panel.send(&change("n", 1, r#""tp":3630.0"#)); // y mover la otra no hace olvidar que falta esta
+    assert_eq!(panel.reply("n"), no(BUSY));
+
+    let (_office, [master, ..], panel) = done_but_not_shown();
+    panel.send(&close("c", 1));
+    assert_eq!(panel.outcome("c"), ok());
+    assert!(master.with(|t| t.positions.is_empty()));
 }
 
 #[test]
@@ -635,8 +737,8 @@ fn a_master_that_leaves_with_the_order_is_not_asked_again() {
     let master = back();
     master.send(&format!(r#"{{"type":"managed","request":{number},"sent":true,"retcode":10009,"reason":""}}"#));
     assert_eq!(panel.outcome("m"), ok());
+    master.with(|t| (t.positions[0].sl, t.frozen) = (3595.0, true));
     a_moment();
-    master.with(|t| t.frozen = true);
     panel.send(&change("n", 1, r#""sl":3596.0"#));
     assert_eq!(panel.reply("n"), ok());
     eventually("llega", || !manages(&master).is_empty());

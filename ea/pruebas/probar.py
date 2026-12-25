@@ -450,6 +450,37 @@ def defensas(office):
     assert a.state["opens"] == 1
 
 
+def ceros_en_las_copias(office):
+    """Un SL o un TP que al redondearlo quedaría en cero no se envía: sería no tenerlo. Un cero de verdad, sí."""
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    a = office.terminal(A)
+    eventually("conecta", lambda: any(m["type"] == "snapshot" for m in fake.messages))
+    office.settle(a)
+    cases = [(2, 0.004, False), (0, 0.4, False), (5, 0.004, True), (0, 3590.0, True), (2, 0.0, True)]
+    for n, (digits, price, sent) in enumerate(cases):
+        a.set("digits", digits)
+        for field in ("sl", "tp"):
+            magic, before = 100 + 2 * n + (field == "tp"), a.state
+            fake.order(magic, "open", **{"sl": 0.0, "tp": 0.0, field: price})
+            answer, = fake.result(magic)
+            assert answer["sent"] == sent and (sent or "no es un precio posible" in answer["reason"]), (digits, field, answer)
+            if not sent:
+                assert a.state["opens"] == before["opens"] and not a.copy
+                continue
+            assert a.copy[field] == price, (digits, field, a.copy)
+            id = str(a.copy["id"])
+            for request, (value, moves) in enumerate([(0.4 if digits == 0 else 0.004, digits == 5), (0.0, True)], 2):
+                changes = a.state["changes"]
+                fake.order(magic, "change", request, position=id, **{field: value})
+                answer, = fake.result(magic, request)
+                assert answer["sent"] == moves and (moves or "no es un precio posible" in answer["reason"]), (digits, field, answer)
+                assert a.state["changes"] == changes + moves and a.copy[field] == (value if moves else price)
+            fake.order(magic, "close", 4, position=id)
+            fake.result(magic, 4)
+            eventually("se cierra", lambda: not a.positions)
+
+
 def informa_para_el_panel(office):
     office.kill()
     fake = FakeCoordinator(office.port)
@@ -980,8 +1011,8 @@ def cambios_seguidos(office):
     assert panel.ask("close", id) == (True, None) and not m.positions  # cerrar siempre se puede
     eventually("se avisa", lambda: said("se hizo el cierre pedido en la maestra.") == 1)
     eventually("el cambio llega sin posición", lambda: said("la maestra contestó tarde al cambio que no se pudo confirmar. Esa posición ya no está abierta en la maestra.") == 1)
-    assert said("no se hizo el cambio pedido en la maestra. " + WAITING) == 3
-    assert len([n for n in panel.state["notices"] if "en la maestra" in n["text"] or "la maestra contestó" in n["text"]]) == 9, panel.state["notices"]
+    assert said("no se hizo el cambio pedido en la maestra. " + WAITING) == 0  # lo dice el coordinador, sin enviarla
+    assert len([n for n in panel.state["notices"] if "en la maestra" in n["text"] or "la maestra contestó" in n["text"]]) == 6, panel.state["notices"]
 
 
 def panel_sin_permiso(office):
@@ -1001,7 +1032,7 @@ def panel_sin_permiso(office):
 LOTS = {A: '{ modo = "multiplicador", factor = 0.5 }', B: '{ modo = "proporcional" }'}
 TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrada_durante_la_caida, respuestas_perdidas,
          respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
-         reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas,
+         reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas, ceros_en_las_copias,
          informa_para_el_panel, cerradas, velas, velas_sin_descargar, velas_lentas,
          maestra_gestionada, maestra_sin_permiso, gestion_sin_respuesta, un_cambio_cada_vez, panel_gestiona, panel_sin_permiso, cambios_seguidos]
 

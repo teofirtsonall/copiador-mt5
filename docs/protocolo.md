@@ -67,7 +67,7 @@ Lo que no se puede evitar, porque el EA solo sabe lo que le enseña su terminal:
 
 - Un cambio que el bróker aplique más de 60 segundos después de enviarlo, cuando ya se dio por perdido (10012). El usuario ha visto «No se ha podido confirmar. Mira el SL que muestra la cuenta antes de repetir.» y el aviso «la maestra contestó tarde al cambio que no se pudo confirmar. Sigue sin saberse si se hizo.» Si después mueve el otro, uno puede deshacer el otro.
 - Lo mismo si se quita el EA, se recompila o se cierra MT5 con un cambio en el bróker: al volver no lo recuerda. El usuario ha visto el mismo «No se ha podido confirmar…» y, un minuto después, el aviso «no se sabe si se hizo el cambio pedido en la maestra. Míralo en la cuenta.»
-- Un cambio hecho a mano en MT5, o por el bróker, que aún no ha llegado a la terminal cuando el EA lee la posición: el del panel lleva el valor de antes y puede deshacerlo. El usuario ve que lo suyo se hizo, sin más mensaje, y en la cuenta el valor que quedó.
+- Un cambio hecho a mano en MT5, por el bróker o el anterior del propio panel, que aún no ha llegado a la terminal cuando el EA lee la posición: el del panel lleva el valor de antes y puede deshacerlo. El usuario ve que lo suyo se hizo, sin más mensaje, y en la cuenta el valor que quedó. Con los del panel, el coordinador lo evita esperando a verlos (véase `move`), 3 segundos como mucho.
 
 En los tres casos el panel muestra lo que tiene la cuenta en cuanto llega una foto, y las copias siguen eso.
 
@@ -102,7 +102,12 @@ Un campo que falta, que sobra o que es `null` sin deber serlo hace que no se ent
 | `close_copy` | Cierra la copia de esa operación en una seguidora, e insiste hasta conseguirlo. No depende de la maestra |
 | `pause`, `lot`, `symbol` | Cambian un ajuste. Se contesta cuando está guardado y aplicado, o por qué no |
 
-A la maestra se le manda una sola petición a la vez, y la siguiente espera a una foto posterior a la respuesta. No se guarda nada para después: si no está conectada, no manda fotos o no tiene permiso, se rechaza en el acto.
+A la maestra se le manda una sola petición a la vez, y la siguiente espera a una foto posterior a la respuesta. `move` espera además:
+
+- Mientras una petición anterior siga sin respuesta, sea cambio o cierre, se rechaza con el mismo texto que cuando lo dice el EA. Deja de esperarla cuando avisa de que no se sabe, 65 segundos después de caducar.
+- Tras un `move` hecho, el siguiente de esa posición espera a que la foto enseñe los valores pedidos, 3 segundos como mucho: si el bróker los redondeó o el usuario los movió a mano, no los enseñará nunca. Mientras, «Espera a que termine el cambio anterior.»
+
+`close` no espera a ninguna de las dos. No se guarda nada para después: si no está conectada, no manda fotos o no tiene permiso, se rechaza en el acto.
 
 | Al panel | Cuándo |
 |---|---|
@@ -118,7 +123,7 @@ A la maestra se le manda una sola petición a la vez, y la siguiente espera a un
 - **Símbolos.** Los configurados y los de posiciones abiertas que no lo están (`configured: false`). `digits`, `tick_size` y `tick_value` son `null` si no se conocen o no son posibles; un `tick_value` de 0 tampoco lo es. `missing_in` son las cuentas que han mandado sus símbolos y no lo tienen.
 - **Pausas.** `paused` es la general y, en cada cuenta, la suya: una seguidora no copia operaciones nuevas si está puesta cualquiera de las dos. Lo abierto se sigue igual. Al reanudar, las operaciones se copian desde la primera foto de la maestra hecha después: lo que ya sale en ella pudo abrirse en pausa. Lo que aparezca más tarde tampoco se copia si, por su hora, se abrió antes de reanudar. Pausar vale en el acto, también si después no se puede guardar en `config.toml`: entonces `pause_unsaved` es verdadero, y al reiniciar el coordinador se perderá la pausa. También lo es en el caso contrario: ya se reanudó, pero el archivo dice que está en pausa, porque no se pudo quitar o porque el usuario la escribió a mano. El coordinador compara al guardar y al reanudar; un cambio a mano posterior no lo ve. Volver a pedir la misma pausa intenta guardarla otra vez.
 - **Avisos.** Los 20 últimos, el más reciente primero, con nombres y sin números de cuenta. La consola sigue usando números. «Compra de GOLD copiada en las 2 seguidoras.» sale solo aquí, cuando ninguna seguidora tiene la apertura pendiente de respuesta, y nombra las cuentas si no fueron todas. Una copia que se confirma más tarde tiene su propio aviso.
-- **Avisos de lo pedido en la maestra.** Uno por cada `move` o `close` enviado, cuando se sabe cómo acabó: «Compra de GOLD: se hizo el cambio pedido en la maestra.», o «no se hizo» y por qué. Si a los 5 segundos no se sabe, el aviso espera a la respuesta tardía; si no llega en 65 segundos más, dice que no se sabe, y si se cierra antes el coordinador, también. Solo hay un segundo aviso cuando la respuesta llega aún más tarde y aclara lo que pasó. Lo que no llega a enviarse solo se contesta.
+- **Avisos de lo pedido en la maestra.** Uno por cada `move` o `close` enviado, cuando se sabe cómo acabó: «Compra de GOLD: se hizo el cambio pedido en la maestra.», o «no se hizo» y por qué. Si a los 5 segundos no se sabe, el aviso espera a la respuesta tardía; si no llega en 65 segundos más, dice que no se sabe, y si se cierra antes el coordinador, también. Si lo matan en seco, el aviso de las que aún esperaban, hasta 65 segundos después de caducar, se pierde: la pestaña ya ha visto que no se pudo confirmar. Solo hay un segundo aviso cuando la respuesta llega aún más tarde y aclara lo que pasó. Lo que no llega a enviarse solo se contesta.
 
 **`copies`.** Una entrada por seguidora para cada posición abierta de la maestra, y una por cada copia sin terminar. `position` es la de la copia, si se conoce, y `reason`, el nombre del motivo; es `null` si no hay motivo.
 

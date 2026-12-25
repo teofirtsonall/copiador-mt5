@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use copier_core::{Outcome, Price, UNIT};
 
 use crate::panel::PanelLink;
-use crate::protocol::{Manage, ManageAction, Managed, Position, Symbol, WireSide, amount};
+use crate::protocol::{Id, Manage, ManageAction, Managed, Position, Symbol, WireSide, amount};
 
 /// Lo que vale una petición desde que llega del panel. Después el EA ya no la envía, y se dice que no se sabe.
 pub const LIMIT_MS: u64 = 5_000;
@@ -15,18 +15,33 @@ pub const DOWN: &str = "La maestra no responde. No se ha enviado nada.";
 pub const GONE: &str = "Esa posición ya no está abierta en la maestra.";
 pub const TOO_LATE: &str = "La petición llegó demasiado tarde al coordinador. No se ha enviado nada.";
 const BUSY: &str = "Espera a que termine el cambio anterior.";
+const WAITING: &str = "La maestra aún espera la respuesta del bróker a la petición anterior, y otro cambio podría deshacerla. \
+                       No se ha enviado nada. Espera hasta un minuto para moverla. Cerrarla sí puedes.";
 const PART: &str = "Solo se ha cerrado una parte. Mira el volumen que queda antes de repetir.";
 /// Tras caducar, lo que puede tardar aún la respuesta: el EA espera 60 s al bróker antes de darla por perdida.
 const LATE_MS: u64 = 65_000;
 /// Las que quedaron sin confirmar, por si su respuesta aún llega. Caben todas las que caducan en ese tiempo.
 const LATE_KEPT: usize = 20;
+/// Lo que se espera a que la foto enseñe un cambio hecho. El bróker pudo redondearlo, o el usuario moverlo
+/// a mano: entonces no lo enseñará nunca.
+const SHOWN_MS: u64 = 3_000;
 
 pub struct Orders {
     next: u64,
     running: Option<Sent>,
     /// Cuándo se supo cómo acabó la última: las fotos de antes no enseñan lo que hizo.
     finished_at: Option<u64>,
+    /// El último cambio hecho en cada posición, y cuándo se supo. Solo los de hace poco.
+    done: Vec<Done>,
     late: VecDeque<Sent>,
+}
+
+/// Un cambio hecho. `at`: cuándo se supo.
+struct Done {
+    position: Id,
+    sl: Option<f64>,
+    tp: Option<f64>,
+    at: u64,
 }
 
 /// Una petición enviada a la maestra, y a quién contestar.
@@ -50,11 +65,30 @@ pub enum Answered {
 impl Orders {
     /// `first` debe ser distinto en cada arranque: una respuesta de antes no puede pasar por una de ahora.
     pub fn new(first: u64) -> Orders {
-        Orders { next: first, running: None, finished_at: None, late: VecDeque::new() }
+        Orders { next: first, running: None, finished_at: None, done: vec![], late: VecDeque::new() }
     }
 
-    pub fn check_free(&self) -> Result<(), &'static str> {
-        if self.running.is_some() { Err(BUSY) } else { Ok(()) }
+    /// Con una petición sin contestar solo se puede cerrar: podría seguir en el bróker, y un `change` la desharía.
+    pub fn check_free(&self, change: bool) -> Result<(), &'static str> {
+        if self.running.is_some() {
+            return Err(BUSY);
+        }
+        if change && self.late.iter().any(|s| !s.told) { Err(WAITING) } else { Ok(()) }
+    }
+
+    /// Antes de mover `p` otra vez, su foto debe enseñar el último cambio: el siguiente se compara con ella,
+    /// y el EA completa con lo que ve su terminal el campo que no se pide.
+    pub fn check_shown(&self, p: &Position, now: u64) -> Result<(), &'static str> {
+        let shows = |wanted: Option<f64>, seen: f64| wanted.is_none_or(|w| Price::new(w) == Price::new(seen));
+        let waits = |d: &Done| d.position == p.id && now <= d.at + SHOWN_MS && !(shows(d.sl, p.sl) && shows(d.tp, p.tp));
+        if self.done.iter().any(waits) { Err(BUSY) } else { Ok(()) }
+    }
+
+    /// El bróker hizo lo que pedía `action`.
+    pub fn done(&mut self, action: &ManageAction, at: u64) {
+        let ManageAction::Change { position, sl, tp } = *action else { return };
+        self.done.retain(|d| d.position != position && at <= d.at + SHOWN_MS);
+        self.done.push(Done { position, sl, tp, at });
     }
 
     /// `photo`: cuándo se hizo la última foto de la maestra.
@@ -188,11 +222,7 @@ pub fn outcome(action: &ManageAction, answer: &Managed) -> Result<(), String> {
     if !answer.sent {
         return Err(match reason {
             _ if reason.contains("caducada") => "La maestra lo recibió demasiado tarde y no ha hecho nada.".into(),
-            _ if reason.contains("otra petición sin resultado") => {
-                "La maestra aún espera la respuesta del bróker a la petición anterior, y otro cambio podría deshacerla. \
-                 No se ha enviado nada. Espera hasta un minuto para moverla. Cerrarla sí puedes."
-                    .into()
-            }
+            _ if reason.contains("otra petición sin resultado") => WAITING.into(),
             _ if reason.contains("ya no existe") || reason.starts_with("la posición no existe") => GONE.into(),
             _ => problem(reason),
         });
