@@ -122,6 +122,30 @@ pub fn changed(change: &Change, old: &Config, who: &dyn Fn(AccountId) -> String)
     }
 }
 
+/// Una pausa que ya vale, pero que quizá no esté en config.toml.
+pub fn pause_unsaved(account: Option<&str>, unknown: bool, reason: &str) -> String {
+    let (who, place) = account.map_or(("El copiado", "al principio"), |name| (name, "debajo de su cuenta"));
+    if unknown {
+        return format!(
+            "{who} está en pausa, pero no se sabe si se ha guardado: al reiniciar el coordinador puede perderse la pausa. {reason}"
+        );
+    }
+    format!(
+        "{who} está en pausa, pero no se ha guardado: al reiniciar el coordinador se perderá la pausa. Para conservarla, \
+         antes de reiniciar escribe pausada = true en config.toml, {place}. Motivo: {reason}"
+    )
+}
+
+pub fn pause_saved(account: Option<&str>) -> String {
+    format!("La pausa {} ya está guardada en config.toml.", account.map_or("general".into(), |name| format!("de {name}")))
+}
+
+/// Se guardó cuando el usuario ya la había quitado, y ahora no se puede borrar.
+pub fn pause_left_in_file(account: Option<&str>, reason: &str) -> String {
+    let who = account.unwrap_or("El copiado");
+    format!("{who} no está en pausa, pero config.toml dice que está en pausa: al reiniciar el coordinador lo estará. Motivo: {reason}")
+}
+
 /// Con puntos en los miles, coma y al menos dos decimales.
 fn decimal(units: u64) -> String {
     let decimals = format!("{:08}", units % UNIT);

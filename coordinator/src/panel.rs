@@ -126,6 +126,8 @@ pub enum ToPanel {
 pub struct PanelState {
     pub at: i64,
     pub paused: bool,
+    /// Las pausas puestas no son las que dice config.toml: al reiniciar cambiarían.
+    pub pause_unsaved: bool,
     /// Crece cada vez que se guardan resultados de cierres: el historial ha cambiado.
     pub results: u64,
     /// Lo que se está haciendo en la maestra.

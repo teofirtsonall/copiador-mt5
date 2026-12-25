@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use coordinator::config::{Settings, multiplier};
 use coordinator::file::{Change, SettingsFile};
+use coordinator::panel::{PanelState, ToPanel};
 use copier_core::*;
 
 const EDITED: &str = "Has cambiado config.toml. Reinicia el coordinador para aplicarlo.";
@@ -83,6 +84,23 @@ fn notices(office: &Office, about: &str) -> Vec<String> {
     let db = office.db();
     let mut query = db.prepare("SELECT text FROM notice WHERE instr(text, ?1) ORDER BY id").unwrap();
     query.query_map([about], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+}
+
+/// Lo que ve un panel que se conecta ahora.
+fn state(office: &Office) -> PanelState {
+    let mut panel = office.raw();
+    panel.send("{\"type\":\"panel\",\"version\":2,\"key\":\"k\",\"read_only\":true}\n");
+    match serde_json::from_str(&panel.receive()).unwrap() {
+        ToPanel::State(state) => state,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn read_only(office: &Office, yes: bool) {
+    let mut permissions = fs::metadata(office.config()).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(yes);
+    fs::set_permissions(office.config(), permissions).unwrap();
 }
 
 fn volume(terminal: &Terminal) -> Option<f64> {
@@ -294,8 +312,7 @@ fn a_file_edited_by_hand_is_not_overwritten() {
     assert_eq!(lone.file.apply(&lot(A, multiplier(2.0))).unwrap_err(), EDITED);
     // Tampoco se da por bueno repetir lo que ya había: el archivo dice otra cosa.
     assert_eq!(lone.file.apply(&lot(A, LotMode::Same)).unwrap_err(), EDITED);
-    let error = lone.file.apply(&pause(None, true)).unwrap_err();
-    assert!(error.starts_with(EDITED) && error.contains("NO está en pausa"), "{error}");
+    assert_eq!(lone.file.apply(&pause(None, true)).unwrap_err(), EDITED);
     assert_eq!(lone.text(), edited);
     // Con el contenido de antes vuelve a poderse, también tras un cambio propio.
     fs::write(lone.path(), example()).unwrap();
@@ -329,7 +346,7 @@ fn a_leftover_from_a_crash_does_no_harm() {
     // Si no se puede escribir en él, se dice cuál es: no es config.toml.
     fs::create_dir(lone.dir.path().join("config.toml.nuevo")).unwrap();
     let error = lone.file.apply(&pause(None, true)).unwrap_err();
-    assert!(error.contains("config.toml.nuevo") && error.contains("NO está en pausa"), "{error}");
+    assert!(error.contains("config.toml.nuevo"), "{error}");
 }
 
 #[test]
@@ -533,36 +550,146 @@ fn if_the_file_cannot_be_written_nothing_changes() {
     let office = Office::open();
     let [master, a, b] = office.staffed();
     let before = fs::read_to_string(office.config()).unwrap();
-    let read_only = |yes: bool| {
-        let mut permissions = fs::metadata(office.config()).unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(yes);
-        fs::set_permissions(office.config(), permissions).unwrap();
-    };
+    let read_only = |yes| read_only(&office, yes);
     read_only(true);
-    let error = office.change(pause(None, true)).unwrap_err();
-    assert!(error.contains("solo lectura") && error.contains("El copiado NO está en pausa"), "{error}");
-    let error = office.change(pause(A, true)).unwrap_err();
-    assert!(error.contains("Seguidora 1 NO está en pausa"), "{error}");
     let error = office.change(lot(A, multiplier(0.5))).unwrap_err();
     assert!(error.contains("No se ha cambiado nada") && !error.contains("pausa"), "{error}");
     read_only(false);
     // Alguien lo tiene abierto todo el rato: se insiste un poco y se contesta.
     let held = hold(office.config());
-    let error = office.change(pause(None, true)).unwrap_err();
-    assert!(error.contains("No se ha podido guardar") && error.contains("NO está en pausa"), "{error}");
+    let error = office.change(symbol("GOLD", 0.5, &[])).unwrap_err();
+    assert!(error.contains("No se ha podido guardar") && error.contains("No se ha cambiado nada"), "{error}");
     drop(held);
     assert_eq!(fs::read_to_string(office.config()).unwrap(), before);
-    assert_eq!(notices(&office, "pausa").len() + notices(&office, "lote").len(), 0);
+    assert_eq!(notices(&office, "GOLD:").len() + notices(&office, "lote").len(), 0);
     master.open(1, 0.4);
     eventually("el motor sigue igual", || (volume(&a), volume(&b)) == (Some(0.4), Some(0.4)));
-    // Y cuando se puede, se aplica. Si falla al reanudar, sigue en pausa y se dice.
+    // Una pausa guardada no se quita si no se puede guardar, y se dice.
     office.change(pause(None, true)).unwrap();
     read_only(true);
-    let failures = [pause(None, false), pause(A, true)].map(|c| office.change(c).unwrap_err());
+    let error = office.change(pause(None, false)).unwrap_err();
+    assert!(error.contains("solo lectura") && error.contains("El copiado sigue en pausa"), "{error}");
     office.change(pause(A, false)).unwrap(); // ya estaba así: no hay nada que guardar
     read_only(false);
-    assert!(failures.iter().all(|e| e.contains("sigue en pausa") && !e.contains("NO está")), "{failures:?}");
+    assert!(state(&office).paused);
+}
+
+#[test]
+fn a_pause_that_cannot_be_saved_stops_copying_anyway() {
+    // Lo que se le hace al archivo, y el motivo que se da. Lo devuelto se suelta para que vuelva a poderse.
+    type Cause = (fn(&Office) -> Option<File>, &'static str);
+    let causes: [Cause; 5] = [
+        (|office| fs::write(office.config(), format!("# mío\n{}", odd(false))).map(|()| None).unwrap(), "Has cambiado config.toml"),
+        (|office| (read_only(office, true), None).1, "solo lectura"),
+        (|office| Some(hold(office.config())), "No se ha podido guardar"),
+        (|office| fs::create_dir(office.dir.path().join("config.toml.nuevo")).map(|()| None).unwrap(), "config.toml.nuevo"),
+        (|_| None, "no sabe cambiar"),
+    ];
+    thread::scope(|scope| {
+        for (number, (spoil, reason)) in causes.into_iter().enumerate() {
+            scope.spawn(move || {
+                let office = Office::with(odd(number == 4), print_to);
+                let [master, a, b] = office.staffed();
+                let _held = spoil(&office);
+                let file = fs::read(office.config()).unwrap();
+                let mut id = 0;
+                for (who, name) in [(None, "El copiado"), (Some(A), "Seguidora 1")] {
+                    let error = office.change(pause(who, true)).unwrap_err();
+                    let says = [&format!("{name} está en pausa, pero"), "no se ha guardado", "al reiniciar", "pausada = true", reason];
+                    assert!(says.iter().all(|s| error.contains(s)) && !error.contains("NO está"), "{error}");
+                    assert_eq!(notices(&office, "no se ha guardado").last(), Some(&error));
+                    let shown = state(&office);
+                    assert!(shown.pause_unsaved && (shown.paused, shown.accounts[1].paused) == (who.is_none(), who.is_some()));
+                    id += 1;
+                    master.open(id, 0.5);
+                    eventually("no se copia", || office.state_in(A, id) == "Discarded");
+                    let other = if who.is_none() { "Discarded" } else { "Open" };
+                    eventually("la otra", || office.state_in(B, id) == other);
+                    assert!(a.with(|t| t.orders.is_empty()));
+                    master.close(id);
+                    eventually("se cierra", || b.with(|t| t.positions.is_empty()));
+                    // Se sale de ella sin necesitar el archivo.
+                    office.change(pause(who, false)).unwrap();
+                    let shown = state(&office);
+                    assert!(!shown.pause_unsaved && !shown.paused && !shown.accounts[1].paused);
+                }
+                sleep(Duration::from_millis(1_000));
+                master.open(9, 0.5);
+                eventually("vuelve a copiar", || office.state(9) == "Open");
+                assert_eq!(fs::read(office.config()).unwrap(), file, "{reason}");
+                if number == 1 {
+                    read_only(&office, false); // para poder borrar la carpeta
+                }
+            });
+        }
+    });
+}
+
+/// Un archivo normal o, con `scattered`, uno que se lee pero no se sabe cambiar sin mover líneas.
+fn odd(scattered: bool) -> String {
+    let same = "modo = 'mismo'";
+    let text = config(&[(A, same), (B, same)], "GOLD");
+    let master = format!("[maestra]\ncuenta = {MASTER}\nservidor = \"Demo\"\n");
+    let apart = format!("maestra.cuenta = {MASTER}\npuerto = 7800\nmaestra.servidor = \"Demo\"\n");
+    assert!(text.contains(&master));
+    if scattered { text.replace(&master, &apart) } else { text }
+}
+
+#[test]
+fn an_unsaved_pause_is_lost_on_restart() {
+    let mut office = Office::open();
+    read_only(&office, true);
+    office.change(pause(None, true)).unwrap_err();
+    office.stop();
+    office.restart(print_to).unwrap();
+    assert!(!state(&office).paused && !state(&office).pause_unsaved);
+    read_only(&office, false);
+    office.change(pause(None, true)).unwrap();
+    office.stop();
+    office.restart(print_to).unwrap();
+    assert!(state(&office).paused && !state(&office).pause_unsaved);
+}
+
+#[test]
+fn a_later_change_does_not_touch_an_unsaved_pause() {
+    let office = Office::open();
+    read_only(&office, true);
+    office.change(pause(B, true)).unwrap_err();
+    office.change(pause(B, true)).unwrap_err();
+    assert_eq!(notices(&office, "no se ha guardado").len(), 1); // repetirlo no repite el aviso
+    read_only(&office, false);
+    office.change(lot(A, multiplier(0.5))).unwrap();
+    // El lote se guarda; la pausa sigue puesta y sin guardar, y el panel lo sabe.
+    let text = fs::read_to_string(office.config()).unwrap();
+    assert!(text.contains("factor = 0.5") && !text.contains("pausada"), "{text}");
+    assert!(state(&office).accounts[2].paused && state(&office).pause_unsaved);
+    // Al volver a pulsarla, ahora sí.
+    office.change(pause(B, true)).unwrap();
+    assert!(fs::read_to_string(office.config()).unwrap().contains("pausada = true"));
+    assert!(state(&office).accounts[2].paused && !state(&office).pause_unsaved);
+    assert_eq!(notices(&office, "ya está guardada"), ["La pausa de Seguidora 2 ya está guardada en config.toml."]);
+    office.change(pause(B, false)).unwrap();
+    assert!(!state(&office).accounts[2].paused && !fs::read_to_string(office.config()).unwrap().contains("pausada"));
+}
+
+#[test]
+fn a_pause_stops_copying_before_it_is_saved() {
+    let office = Office::open();
+    let [master, a, b] = office.staffed();
+    let held = hold(office.config());
+    thread::scope(|scope| {
+        let office = &office;
+        let answer = scope.spawn(move || office.change(pause(None, true)));
+        eventually("se pausa ya", || state(office).paused);
+        assert!(!state(office).pause_unsaved); // aún puede guardarse
+        master.open(1, 0.5);
+        eventually("no se copia", || office.state(1) == "Discarded");
+        assert!(!answer.is_finished());
+        drop(held);
+        answer.join().unwrap().unwrap();
+    });
+    assert!([&a, &b].iter().all(|x| x.with(|t| t.orders.is_empty())));
+    assert_eq!(notices(&office, "opiado en pausa:"), ["Copiado en pausa: no se copian operaciones nuevas."]);
 }
 
 #[test]
@@ -591,7 +718,7 @@ fn a_slow_disk_does_not_delay_the_copies_and_no_change_is_lost() {
     let [master, a, b] = office.staffed();
     let held = hold(office.config());
     thread::scope(|scope| {
-        let changes = [lot(A, multiplier(0.5)), lot(B, multiplier(0.25)), pause(B, true), pause(B, false)];
+        let changes = [lot(A, multiplier(0.5)), lot(B, multiplier(0.25)), symbol("GOLD", 0.5, &[]), symbol("GOLD", 0.3, &[])];
         let office = &office;
         let answers = changes.map(|change| {
             let answer = scope.spawn(move || office.change(change));

@@ -6,13 +6,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use copier_core::{
-    AccountId, Action, Event, Input, Notice, Order, Outcome, PositionId, Snapshot, State, Track, Trade, TradeId,
+    AccountId, Action, Config, Event, Input, Notice, Order, Outcome, PositionId, Snapshot, State, Track, Trade, TradeId,
     TradeState, step,
 };
 
 use crate::Result;
 use crate::config::Settings;
-use crate::file::{self, Change};
+use crate::file::Change;
 use crate::notice::{self, Names};
 use crate::panel::{PanelHello, PanelLink, Panels, Request};
 use crate::protocol::{self, ClosedPosition, FromTerminal, Hello, Role, ToTerminal};
@@ -51,10 +51,17 @@ pub enum Message {
 }
 
 pub struct Engine {
-    /// Sus reglas son siempre las mismas que las de `state`: cambian a la vez, en `configure`.
+    /// Lo que se aplica: `filed` con las pausas de `pauses`. Las reglas de `state` son siempre las mismas: cambian a
+    /// la vez, en `refresh`.
     settings: Settings,
+    /// Lo que dice config.toml, que se sepa.
+    filed: Config,
+    /// Las pausas que mandan sobre las del archivo, por cuenta; la general, sin ella.
+    pauses: BTreeMap<Option<AccountId>, Held>,
     /// Los cambios de ajustes que esperan a que se guarde el anterior.
-    changes: VecDeque<(Change, Answer)>,
+    changes: VecDeque<(u64, Change, Answer)>,
+    /// Cuántos se han pedido: es el número de cada uno.
+    asked: u64,
     /// El que se está guardando, en otro hilo: el disco no frena la copia.
     saving: Option<Saving>,
     save: Sender<Change>,
@@ -84,7 +91,18 @@ pub struct Engine {
     recent: VecDeque<(i64, String)>,
 }
 
+/// Pausar vale en el acto, antes de guardarse y aunque no se pueda.
+struct Held {
+    /// Falso si el archivo aún dice que está en pausa y el usuario ya la quitó.
+    paused: bool,
+    /// El número del cambio que lo pidió.
+    number: u64,
+    /// No se ha podido guardar, y ya se dijo.
+    told: bool,
+}
+
 struct Saving {
+    number: u64,
     change: Change,
     /// Vacío si ya se contestó que no se sabe: aún puede guardarse, y entonces se aplica.
     answer: Option<Answer>,
@@ -102,12 +120,23 @@ struct Connection {
     charted: BTreeSet<String>,
 }
 
+/// La pausa general o, con cuenta, la suya.
+fn pauses(rules: &Config, account: Option<AccountId>) -> bool {
+    match account {
+        None => rules.paused,
+        Some(account) => rules.slaves.iter().any(|s| s.account == account && s.paused),
+    }
+}
+
 impl Engine {
     pub fn new(settings: Settings, db: &Path, clock: Clock, print: Sender<String>, save: Sender<Change>) -> Result<Engine> {
         let (store, trades) = Store::open(db)?;
         let state = State::restore(settings.rules.clone(), trades, clock()).map_err(|e| notice::restore_error(&e))?;
         let recent = store.notices(NOTICES_SHOWN).unwrap_or_default().into();
         Ok(Engine {
+            filed: settings.rules.clone(),
+            pauses: BTreeMap::new(),
+            asked: 0,
             settings,
             changes: VecDeque::new(),
             saving: None,
@@ -344,32 +373,45 @@ impl Engine {
     // --- Ajustes ---
 
     /// Se contesta cuando esté guardado y aplicado, al fallar o si tarda demasiado. Cada uno espera al anterior.
+    /// Una pausa, en cambio, se aplica ya: es un botón de seguridad, y guardarla solo sirve para el próximo arranque.
     fn change(&mut self, change: Change, answer: Answer) -> Result<()> {
-        self.changes.push_back((change, answer));
+        self.asked += 1;
+        let number = self.asked;
+        if let Change::Pause { account, paused: true } = change
+            && account.is_none_or(|a| self.filed.slaves.iter().any(|s| s.account == a))
+        {
+            let told = self.pauses.get(&account).is_some_and(|h| h.paused && h.told);
+            self.pauses.insert(account, Held { paused: true, number, told });
+            self.refresh(&change)?;
+        }
+        self.changes.push_back((number, change, answer));
         self.save_next()
     }
 
     fn save_next(&mut self) -> Result<()> {
         while self.saving.as_ref().is_none_or(|s| s.answer.is_none())
-            && let Some((change, answer)) = self.changes.pop_front()
+            && let Some((number, change, answer)) = self.changes.pop_front()
         {
+            // Una pausa que el archivo no tiene se quita sin necesitarlo.
+            if let Change::Pause { account, paused: false } = change
+                && !pauses(&self.filed, account)
+                && self.pauses.get(&account).is_some_and(|h| h.paused)
+            {
+                self.pauses.retain(|key, held| *key != account || held.number > number);
+                self.refresh(&change)?;
+                answer(Ok(()));
+                continue;
+            }
             let refused = if self.saving.is_some() {
                 "Otro cambio no termina de guardarse en config.toml."
             } else if self.save.send(change.clone()).is_err() {
                 "No se puede guardar config.toml hasta reiniciar el coordinador."
             } else {
-                self.saving = Some(Saving { change, answer: Some(answer), since: Instant::now() });
+                self.saving = Some(Saving { number, change, answer: Some(answer), since: Instant::now() });
                 return Ok(());
             };
-            self.answer(&change, answer, &format!("{refused} No se ha cambiado nada."))?;
+            self.refuse(&change, answer, refused, false)?;
         }
-        Ok(())
-    }
-
-    /// Contesta que no, y si se sigue copiando.
-    fn answer(&self, change: &Change, answer: Answer, error: &str) -> Result<()> {
-        self.log(error)?;
-        answer(Err(format!("{error}{}", file::still(&self.settings, change))));
         Ok(())
     }
 
@@ -377,34 +419,117 @@ impl Engine {
         let Some(saving) = self.saving.as_mut().filter(|s| s.since.elapsed() >= self.save_limit) else { return Ok(()) };
         let Some(answer) = saving.answer.take() else { return Ok(()) };
         let change = saving.change.clone();
-        let error = "config.toml tarda demasiado en guardarse: no se sabe si se ha guardado. Si termina, se aplicará y habrá un aviso.";
-        self.answer(&change, answer, error)?;
+        self.refuse(&change, answer, "config.toml tarda demasiado en guardarse. Si termina, habrá un aviso.", true)?;
         self.save_next()
     }
 
     fn settings_saved(&mut self, result: Option<std::result::Result<Settings, String>>) -> Result<()> {
-        let Some(Saving { change, answer, .. }) = self.saving.take() else { return Ok(()) };
+        let Some(Saving { number, change, answer, .. }) = self.saving.take() else { return Ok(()) };
         match (result, answer) {
             (Some(Ok(settings)), answer) => {
-                self.configure(&change, settings)?;
+                self.filed = settings.rules;
+                self.settle(number, &change, answer.is_none())?;
+                self.refresh(&change)?;
                 answer.into_iter().for_each(|answer| answer(Ok(())));
             }
-            (Some(Err(error)), Some(answer)) => answer(Err(error)),
-            (None, Some(answer)) => {
-                self.answer(&change, answer, "Fallo interno al guardar config.toml: no se sabe si se ha guardado.")?;
-            }
+            (Some(Err(error)), Some(answer)) => self.refuse(&change, answer, &error, false)?,
+            (None, Some(answer)) => self.refuse(&change, answer, "Fallo interno al guardar config.toml.", true)?,
             // Ya se había dicho que no se sabía.
             (result, None) => {
                 let error = result.and_then(|r| r.err()).unwrap_or_else(|| "Fallo interno al guardar config.toml.".into());
-                let text = format!("El cambio que tardaba en guardarse no se ha aplicado. {error}");
-                self.log(&text)?;
-                self.remember(unix_ms()?, text);
+                self.say(format!("El cambio que tardaba en guardarse no se ha guardado. {error}"))?;
             }
         }
         self.save_next()
     }
 
-    fn configure(&mut self, change: &Change, settings: Settings) -> Result<()> {
+    /// Olvida las pausas que el archivo ya dice. `late`: ya se había contestado que no se sabía.
+    fn settle(&mut self, number: u64, change: &Change, late: bool) -> Result<()> {
+        if let Change::Pause { account, paused: true } = *change
+            && late
+            && !self.pauses.contains_key(&account)
+        {
+            // Mientras tardaba, el usuario la quitó: hay que quitarla también del archivo.
+            self.asked += 1;
+            self.pauses.insert(account, Held { paused: false, number: self.asked, told: false });
+            self.changes.push_front((self.asked, Change::Pause { account, paused: false }, Box::new(|_| ())));
+            return Ok(());
+        }
+        let mut saved = Vec::new();
+        self.pauses.retain(|account, held| {
+            let about = |c: &Change| matches!(c, Change::Pause { account: a, .. } if a == account);
+            let waiting = self.changes.iter().any(|(_, change, _)| about(change));
+            let same = pauses(&self.filed, *account) == held.paused;
+            let done = (about(change) && held.number <= number) || (same && !waiting);
+            if done && same && held.paused && held.told {
+                saved.push(*account);
+            }
+            !done
+        });
+        for account in saved {
+            self.say(notice::pause_saved(self.name(account)))?;
+        }
+        Ok(())
+    }
+
+    /// Contesta que no se ha guardado, y qué pasa entonces. `unknown`: puede que sí.
+    fn refuse(&mut self, change: &Change, answer: Answer, reason: &str, unknown: bool) -> Result<()> {
+        let held = match change {
+            Change::Pause { account, paused } => self.pauses.get_mut(account).filter(|h| h.paused == *paused),
+            _ => None,
+        };
+        let first = held.is_some_and(|h| !std::mem::replace(&mut h.told, true));
+        let text = match *change {
+            Change::Pause { account, paused: true } if self.pauses.contains_key(&account) => {
+                notice::pause_unsaved(self.name(account), unknown, reason)
+            }
+            Change::Pause { account, paused: false } if self.pauses.get(&account).is_some_and(|h| !h.paused) => {
+                notice::pause_left_in_file(self.name(account), reason)
+            }
+            Change::Pause { account, paused: false } if pauses(&self.settings.rules, account) => {
+                format!("{reason} {} sigue en pausa.", self.name(account).unwrap_or("El copiado"))
+            }
+            Change::Pause { .. } => reason.into(),
+            _ if unknown => format!("{reason} No se sabe si se ha guardado."),
+            _ => format!("{reason} No se ha cambiado nada."),
+        };
+        if first {
+            self.say(text.clone())?;
+        } else {
+            self.log(&text)?;
+        }
+        answer(Err(text));
+        Ok(())
+    }
+
+    fn name(&self, account: Option<AccountId>) -> Option<&str> {
+        account.and_then(|a| self.settings.names.get(&a)).map(String::as_str)
+    }
+
+    /// En la consola y en los avisos del panel.
+    fn say(&mut self, text: String) -> Result<()> {
+        self.log(&text)?;
+        self.remember(unix_ms()?, text);
+        Ok(())
+    }
+
+    /// Lo puesto no es lo que dice config.toml: al reiniciar cambiaría.
+    fn pause_unsaved(&self) -> bool {
+        self.pauses.values().any(|h| h.told)
+    }
+
+    /// Aplica lo que dice el archivo con las pausas que mandan sobre él, por el cambio que lo provoca.
+    fn refresh(&mut self, change: &Change) -> Result<()> {
+        let mut settings = Settings { rules: self.filed.clone(), ..self.settings.clone() };
+        for (account, held) in &self.pauses {
+            match account {
+                None => settings.rules.paused = held.paused,
+                Some(account) => {
+                    let slave = settings.rules.slaves.iter_mut().filter(|s| s.account == *account);
+                    slave.for_each(|s| s.paused = held.paused);
+                }
+            }
+        }
         if settings.rules == self.settings.rules {
             return Ok(()); // ya estaba así
         }
@@ -591,7 +716,8 @@ impl Engine {
             let trades = self.state.iter().flat_map(State::trades);
             let results = |account| (self.results.offset(account), self.results.recovered(account));
             let notices = self.recent.iter().cloned();
-            let state = view::state(&self.settings, &self.accounts, trades, results, self.stored, notices, unix_ms()?);
+            let mut state = view::state(&self.settings, &self.accounts, trades, results, self.stored, notices, unix_ms()?);
+            state.pause_unsaved = self.pause_unsaved();
             self.panels.send_state(state);
         }
         Ok(())
@@ -688,11 +814,13 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::thread::{self, JoinHandle};
 
+    use copier_core::LotMode;
+
     use super::*;
 
     const CONFIG: &str = "clave_local = 'k'\ndivisa = 'USD'\nmaestra = { cuenta = 1001, servidor = 'D' }\nsimbolo = {}\n\
                           [[seguidora]]\ncuenta = 2001\nservidor = 'D'\nlotaje = { modo = 'mismo' }\n";
-    const NOT_PAUSED: &str = "NO está en pausa";
+    const PAUSED: &str = "El copiado está en pausa, pero";
 
     type Answered = (&'static str, std::result::Result<(), String>);
 
@@ -761,8 +889,8 @@ mod tests {
         // Nadie termina de guardar el primero: el motor sigue, y el segundo espera su turno.
         desk.command("estado");
         assert!(matches!(desk.saving.try_recv(), Ok(Change::Pause { paused: true, .. })) && desk.quiet());
-        desk.saved(Some(Err("disco lleno".into())));
-        assert_eq!(desk.answer(), ("uno", Err("disco lleno".into())));
+        desk.saved(Some(Ok(settings(true))));
+        assert_eq!(desk.answer(), ("uno", Ok(())));
         assert!(matches!(desk.saving.try_recv(), Ok(Change::Pause { paused: false, .. })) && desk.quiet());
         desk.saved(Some(Ok(settings(false))));
         assert_eq!(desk.answer(), ("dos", Ok(())));
@@ -780,42 +908,216 @@ mod tests {
         desk.saved(None); // con el primero a medias
         let (name, error) = desk.answer();
         let error = error.unwrap_err();
-        assert!(name == "en curso" && error.contains("no se sabe si se ha guardado") && error.contains(NOT_PAUSED), "{error}");
+        assert!(name == "en curso" && error.contains("no se sabe si se ha guardado") && error.contains(PAUSED), "{error}");
         desk.pause("después", true);
         for expected in ["en espera", "después"] {
             let (name, error) = desk.answer();
             let error = error.unwrap_err();
-            assert!(name == expected && error.contains("No se ha cambiado nada") && error.contains(NOT_PAUSED), "{error}");
+            assert!(name == expected && error.contains("no se ha guardado") && error.contains(PAUSED), "{error}");
         }
         assert!(desk.logged("guardar"));
     }
 
+    /// Sin hilos: la prueba decide cuándo acaba cada guardado.
+    struct Bench {
+        engine: Engine,
+        saving: Receiver<Change>,
+        lines: Receiver<String>,
+        answers: (Sender<Answered>, Receiver<Answered>),
+        _dir: tempfile::TempDir,
+    }
+
+    impl Bench {
+        fn new() -> Bench {
+            let dir = tempfile::tempdir().unwrap();
+            let ((print, lines), (save, saving)) = (channel(), channel());
+            let mut engine = Engine::new(settings(false), &dir.path().join("r.sqlite"), Arc::new(|| 1), print, save).unwrap();
+            engine.save_limit = LONG;
+            Bench { engine, saving, lines, answers: channel(), _dir: dir }
+        }
+
+        fn send(&mut self, name: &'static str, change: Change) {
+            let answer = self.answers.0.clone();
+            self.engine.change(change, Box::new(move |result| answer.send((name, result)).unwrap())).unwrap();
+            self.agrees();
+        }
+
+        fn pause(&mut self, name: &'static str, paused: bool) {
+            self.send(name, Change::Pause { account: None, paused });
+        }
+
+        fn late(&mut self) {
+            self.engine.save_limit = Duration::ZERO;
+            self.engine.check_saving().unwrap();
+            self.engine.save_limit = LONG;
+            self.agrees();
+        }
+
+        fn saved(&mut self, result: Option<std::result::Result<Settings, String>>) {
+            self.engine.settings_saved(result).unwrap();
+            self.agrees();
+        }
+
+        /// Las reglas usan la misma configuración que el resto del motor.
+        fn agrees(&self) {
+            let state = format!("{:?}", self.engine.state);
+            assert!(state.contains(&format!("{:?}", self.engine.settings.rules)));
+        }
+
+        fn paused(&self) -> (bool, bool) {
+            (self.engine.settings.rules.paused, self.engine.pause_unsaved())
+        }
+
+        fn answer(&self) -> Answered {
+            self.answers.1.try_recv().expect("no se contesta")
+        }
+
+        fn logged(&self, text: &str) -> bool {
+            self.lines.try_iter().any(|line| line.contains(text))
+        }
+    }
+
+    const DISK: &str = "disco lleno";
+
     #[test]
     fn a_save_that_takes_too_long_is_answered_and_may_still_arrive() {
-        let desk = Desk::new(Duration::from_millis(300));
-        desk.pause("en curso", true);
-        desk.pause("en espera", false);
-        let (name, error) = desk.answer();
+        let mut bench = Bench::new();
+        bench.pause("en curso", true);
+        bench.send("en espera", Change::Lot { account: AccountId(2001), lot: LotMode::Proportional });
+        bench.late();
+        let (name, error) = bench.answer();
         let error = error.unwrap_err();
-        let unknown = error.contains("no se sabe si se ha guardado") && !error.contains("No se ha cambiado nada");
-        assert!(name == "en curso" && unknown && error.contains(NOT_PAUSED), "{error}");
-        // Los demás no han empezado: de esos sí se sabe, y no se quedan esperando.
-        desk.pause("después", true);
-        for expected in ["en espera", "después"] {
-            let (name, error) = desk.answer();
-            assert!(name == expected && error.unwrap_err().contains("No se ha cambiado nada"));
-        }
-        assert!(desk.saving.try_recv().is_ok() && desk.quiet());
-        // Se guardó tarde: se aplica, y se dice. Nadie recibe otra respuesta.
-        desk.saved(Some(Ok(settings(true))));
-        assert!(desk.logged("Copiado en pausa") && desk.quiet());
+        assert!(name == "en curso" && error.contains("no se sabe si se ha guardado") && error.contains(PAUSED), "{error}");
+        // El otro no ha empezado: de ese sí se sabe, y no se queda esperando.
+        let (name, error) = bench.answer();
+        assert!(name == "en espera" && error.unwrap_err().contains("No se ha cambiado nada"));
+        assert_eq!((bench.saving.try_iter().count(), bench.paused()), (1, (true, true)));
+        // Se guardó tarde, y se dice. Nadie recibe otra respuesta.
+        bench.saved(Some(Ok(settings(true))));
+        assert!(bench.logged("ya está guardada") && bench.answers.1.try_recv().is_err());
+        assert_eq!(bench.paused(), (true, false));
         // Y ya se puede volver a cambiar, desde lo que hay de verdad.
-        desk.pause("reanudar", false);
-        desk.command("estado");
-        assert!(desk.saving.try_recv().is_ok());
-        let (_, error) = desk.answer();
-        assert!(error.unwrap_err().contains("sigue en pausa"));
-        desk.saved(Some(Err("disco lleno".into())));
-        assert!(desk.logged("disco lleno") && desk.quiet());
+        bench.pause("reanudar", false);
+        bench.late();
+        let error = bench.answer().1.unwrap_err();
+        assert!(error.contains("El copiado sigue en pausa") && !error.contains("No se ha cambiado nada"), "{error}");
+        bench.saved(Some(Err(DISK.into())));
+        assert!(bench.logged(DISK) && bench.paused() == (true, false));
+    }
+
+    #[test]
+    fn a_pause_saved_after_resuming_is_taken_out_of_the_file() {
+        for works in [true, false] {
+            let mut bench = Bench::new();
+            bench.pause("pausa", true);
+            bench.late();
+            bench.pause("reanudar", false);
+            assert!(bench.answer().1.is_err());
+            assert_eq!((bench.answer(), bench.paused()), (("reanudar", Ok(())), (false, false)));
+            assert_eq!(bench.saving.try_iter().count(), 1);
+            // Llega tarde al archivo: manda lo último que pidió el usuario.
+            bench.saved(Some(Ok(settings(true))));
+            assert!(!bench.paused().0 && matches!(bench.saving.try_recv(), Ok(Change::Pause { paused: false, .. })));
+            bench.saved(Some(if works { Ok(settings(false)) } else { Err(DISK.into()) }));
+            assert_eq!(bench.paused(), (false, !works));
+            assert_eq!(bench.logged("config.toml dice que está en pausa"), !works);
+            // De ahí se sale con cualquiera de los dos botones.
+            if !works {
+                bench.pause("otra vez", true);
+                bench.saved(Some(Ok(settings(true))));
+                assert_eq!((bench.answer(), bench.paused()), (("otra vez", Ok(())), (true, false)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pause_wins_over_a_resume_that_was_not_finished() {
+        let mut bench = Bench::new();
+        bench.pause("1", true);
+        bench.saved(Some(Ok(settings(true))));
+        bench.pause("2", false);
+        bench.pause("3", true);
+        bench.saved(Some(Ok(settings(false))));
+        assert!(bench.paused().0 && !bench.logged("reanudado"));
+        bench.saved(Some(Ok(settings(true))));
+        assert_eq!(bench.paused(), (true, false));
+        assert_eq!([bench.answer(), bench.answer(), bench.answer()], ["1", "2", "3"].map(|n| (n, Ok(()))));
+    }
+
+    #[test]
+    fn a_pause_refused_while_another_is_being_saved_is_saved_with_it() {
+        let mut bench = Bench::new();
+        bench.pause("1", true);
+        bench.late();
+        bench.pause("2", true);
+        assert_eq!(bench.paused(), (true, true));
+        bench.saved(Some(Ok(settings(true))));
+        assert_eq!(bench.paused(), (true, false));
+        assert!(bench.logged("La pausa general ya está guardada"));
+    }
+
+    /// Un archivo que se guarda, falla o tarda al azar, y un usuario que pulsa sin parar.
+    #[test]
+    fn whatever_is_pressed_a_pause_holds_and_the_file_ends_up_agreeing() {
+        let mut seed = 7_u64;
+        let mut dice = |sides: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % sides
+        };
+        for _ in 0..300 {
+            let mut bench = Bench::new();
+            let mut file = settings(false);
+            let mut writing: Option<Change> = None;
+            // La última pulsación: una pausa manda siempre; una reanudación, solo si se contestó que sí.
+            let mut held = [false; 2];
+            let mut answered = [true; 2];
+            let apply = |file: &mut Settings, change: &Change| match change {
+                Change::Pause { account: None, paused } => file.rules.paused = *paused,
+                Change::Pause { paused, .. } => file.rules.slaves[0].paused = *paused,
+                Change::Lot { lot, .. } => file.rules.slaves[0].lot = *lot,
+                Change::Symbol { .. } => {}
+            };
+            for turn in 0..60 {
+                let pressing = turn < 40;
+                match dice(6) {
+                    n @ 0..=2 if pressing => {
+                        let account = [None, Some(AccountId(2001))][n.min(1) as usize];
+                        let paused = dice(2) == 0;
+                        if n == 2 {
+                            let lot = [LotMode::Same, LotMode::Proportional][dice(2) as usize];
+                            bench.send("lote", Change::Lot { account: AccountId(2001), lot });
+                        } else {
+                            let name = [["reanudar", "pausar"], ["reanudar 1", "pausar 1"]][n as usize][usize::from(paused)];
+                            held[n as usize] = paused;
+                            bench.send(name, Change::Pause { account, paused });
+                        }
+                    }
+                    3 if pressing => bench.late(),
+                    _ => {
+                        if writing.is_none() {
+                            writing = bench.saving.try_recv().ok();
+                        }
+                        let Some(change) = writing.take() else { continue };
+                        let works = !pressing || dice(2) == 0;
+                        if works {
+                            apply(&mut file, &change);
+                        }
+                        bench.saved(Some(if works { Ok(file.clone()) } else { Err(DISK.into()) }));
+                    }
+                }
+                for (name, result) in bench.answers.1.try_iter().filter(|(name, _)| *name != "lote") {
+                    answered[usize::from(name.ends_with('1'))] = result.is_ok();
+                }
+                let rules = &bench.engine.settings.rules;
+                assert!((!held[0] || rules.paused) && (!held[1] || rules.slaves[0].paused), "se copia tras pulsar pausa");
+            }
+            // Ya sin fallos: o el archivo dice lo mismo, o el panel sabe que no.
+            assert!(bench.engine.saving.is_none() && bench.engine.changes.is_empty());
+            assert!(bench.paused().1 || bench.engine.settings.rules == file.rules);
+            let rules = &bench.engine.settings.rules;
+            for (index, paused) in [rules.paused, rules.slaves[0].paused].into_iter().enumerate() {
+                assert!(held[index] || !answered[index] || !paused, "se dijo que ya no estaba en pausa");
+            }
+        }
     }
 }

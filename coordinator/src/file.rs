@@ -17,7 +17,7 @@ use crate::config::{BOM, Settings};
 use crate::panel::MAX_NAME;
 
 const EDITED: &str = "Has cambiado config.toml. Reinicia el coordinador para aplicarlo.";
-const UNKNOWN_FORM: &str = "config.toml está escrito de una forma que el coordinador no sabe cambiar. No se ha cambiado nada.";
+const UNKNOWN_FORM: &str = "config.toml está escrito de una forma que el coordinador no sabe cambiar.";
 /// Un antivirus o un editor pueden tener el archivo cogido un momento.
 const INSIST: Duration = Duration::from_secs(1);
 const INSIST_EVERY: Duration = Duration::from_millis(50);
@@ -89,12 +89,8 @@ impl SettingsFile {
     /// Guarda el cambio y devuelve la configuración que hay que aplicar. Si falla, no ha cambiado nada.
     /// Escribe en el disco y puede insistir un segundo: no se llama desde el hilo del motor.
     pub fn apply(&mut self, change: &Change) -> std::result::Result<Settings, String> {
-        self.save(change).map_err(|error| error + &still(&self.settings, change))
-    }
-
-    fn save(&mut self, change: &Change) -> std::result::Result<Settings, String> {
         let settings = Settings { rules: change.over(&self.settings.rules)?, ..self.settings.clone() };
-        let failed = |e: io::Error| format!("No se ha podido guardar config.toml ({e}). No se ha cambiado nada.");
+        let failed = |e: io::Error| format!("No se ha podido guardar config.toml ({e}).");
         if settings == self.settings {
             return if insist(|| self.untouched()).map_err(failed)? { Ok(settings) } else { Err(EDITED.into()) };
         }
@@ -105,7 +101,7 @@ impl SettingsFile {
         }
         // `rename` lo sustituiría igual.
         if fs::metadata(&self.path).is_ok_and(|m| m.permissions().readonly()) {
-            return Err("config.toml es de solo lectura. No se ha cambiado nada.".into());
+            return Err("config.toml es de solo lectura.".into());
         }
         let mut new = self.path.clone().into_os_string();
         new.push(".nuevo");
@@ -138,24 +134,6 @@ impl SettingsFile {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e),
         }
-    }
-}
-
-/// La pausa es un botón de seguridad: si falla, hay que decir si se sigue copiando.
-pub(crate) fn still(settings: &Settings, change: &Change) -> String {
-    let Change::Pause { account, paused } = change else { return String::new() };
-    let rules = &settings.rules;
-    let mut slaves = rules.slaves.iter().filter(|s| account.is_none_or(|a| a == s.account)).peekable();
-    if slaves.peek().is_none() {
-        return String::new();
-    }
-    let who = account.map_or("El copiado", |a| &settings.names[&a]);
-    if slaves.all(|s| rules.paused || s.paused) {
-        format!(" {who} sigue en pausa.")
-    } else if *paused {
-        format!(" {who} NO está en pausa: las operaciones nuevas se siguen copiando.")
-    } else {
-        String::new()
     }
 }
 

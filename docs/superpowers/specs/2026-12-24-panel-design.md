@@ -129,7 +129,8 @@ Toda petición lleva un identificador. El coordinador contesta si la acepta o po
 | Mover SL o TP | Coordinador → EA de la maestra. Las copias la siguen con las reglas de hoy | Cada cuenta conectada muestra los valores nuevos |
 | Cerrar todo | Se cierra **solo la posición de la maestra**; las copias se cierran con la regla de hoy, al confirmarse ese cierre | Cada cuenta deja de tener la posición. Si la maestra no se pudo cerrar, no se cierra ninguna |
 | Cerrar una copia | Coordinador → EA de la seguidora. La maestra sigue abierta | El historial de esa cuenta confirma el cierre |
-| Lotaje, pausa, símbolos | Se guardan en `config.toml` y se aplican al momento | El coordinador contesta que está guardado |
+| Lotaje, símbolos y reanudar | Se guardan en `config.toml` y se aplican al momento | El coordinador contesta que está guardado |
+| Pausar | Se aplica en el acto y después se guarda en `config.toml` | El estado muestra la pausa. Si no se pudo guardar, el coordinador lo dice |
 
 Reglas:
 
@@ -146,6 +147,9 @@ Reglas:
 - Pausar una cuenta o todas impide copiar operaciones **nuevas**. Lo abierto sigue igual: SL, TP y cierres de la maestra se copian.
 - Lo que se abra en la maestra durante una pausa no se copia al reanudar. Queda registrado con el motivo «en pausa».
 - La pausa sobrevive a un reinicio **(propuesta)**: volver a copiar sin que el usuario lo pida sería peor sorpresa que seguir parado.
+- **Pausar para la copia aunque no se pueda guardar (decidido por el usuario el 24 de diciembre de 2026).** Vale en el acto, antes de escribir en el disco. Si `config.toml` no se puede guardar, la respuesta y un aviso dicen que está en pausa, que no está guardado y se perderá al reiniciar, el motivo y qué hacer. El panel sabe que no está guardada.
+- Una pausa sin guardar se quita sin necesitar el archivo. Los demás cambios que sí se guarden no la quitan ni la guardan: para guardarla se vuelve a pulsar.
+- Reanudar lo que `config.toml` tiene en pausa exige poder guardarlo: si no, sigue en pausa y se dice.
 - El lotaje nuevo vale para las siguientes operaciones; las abiertas conservan su volumen, y sus cierres parciales siguen calculándose sobre él.
 
 ## Cambios en el copiador
@@ -159,7 +163,7 @@ Reglas:
 
 ### Coordinador
 
-- **Configuración.** `config.toml` sigue siendo el único sitio donde vive. Al cambiar algo desde el panel se edita solo ese valor, conservando comentarios, se valida entero con las mismas reglas del arranque y se sustituye el archivo de una vez. Si el archivo se tocó a mano desde que se cargó, se rechaza: «Has cambiado config.toml. Reinicia el coordinador para aplicarlo.» Campos opcionales nuevos: `pausada` (general y por seguidora) y `nombre` por cuenta; sin él, «Maestra», «Seguidora 1»… por orden **(propuesta)**.
+- **Configuración.** `config.toml` sigue siendo el único sitio donde vive. Al cambiar algo desde el panel se edita solo ese valor, conservando comentarios, se valida entero con las mismas reglas del arranque y se sustituye el archivo de una vez. Si el archivo se tocó a mano desde que se cargó, se rechaza: «Has cambiado config.toml. Reinicia el coordinador para aplicarlo.» Lo único que se aplica sin guardarse es pausar (véase «Pausas y lotaje»). Campos opcionales nuevos: `pausada` (general y por seguidora) y `nombre` por cuenta; sin él, «Maestra», «Seguidora 1»… por orden **(propuesta)**.
 - **Panel como cliente.** Un tipo de conexión nuevo que se identifica con la clave local. Recibe el estado completo al conectar y, después, cada vez que cambia, como mucho 4 veces por segundo. Un panel lento recibe solo el estado más reciente; nunca se acumulan mensajes ni espera la copia. Puede haber varias pestañas abiertas: todas pasan por una sola conexión de la aplicación.
 - **Órdenes a la maestra.** Las gestiona el coordinador fuera de las reglas de copia, porque no pertenecen a ninguna copia. Se registran en los avisos.
 - **Historial.** Las consultas del panel leen el registro con una conexión de solo lectura y en otro hilo, para no frenar la copia.

@@ -86,7 +86,7 @@ describe("contrato", () => {
       expect(Object.keys(value).sort()).toEqual(Object.keys(keys).sort());
     const { type, ...state } = STATE;
     expect(type).toBe("state");
-    same<PanelState>(state, { at: true, paused: true, results: true, master_order: true, accounts: true, copies: true, symbols: true, notices: true });
+    same<PanelState>(state, { at: true, paused: true, pause_unsaved: true, results: true, master_order: true, accounts: true, copies: true, symbols: true, notices: true });
     same<Account>(state.accounts[0], {
       account: true, name: true, role: true, up: true, down_since: true, recovered: true, balance: true,
       trade_problem: true, paused: true, lot: true, positions: true,

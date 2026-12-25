@@ -77,6 +77,7 @@ pub fn state<'a>(
     PanelState {
         at,
         paused: rules.paused,
+        pause_unsaved: false, // lo pone el motor
         results: stored,
         master_order: None,
         accounts: std::iter::once(account(rules.master, Role::Master, None, false)).chain(slaves).collect(),

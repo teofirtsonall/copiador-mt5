@@ -20,6 +20,7 @@ export function scene(): PanelState {
   return structuredClone<PanelState>({
     at: today(11, 1),
     paused: false,
+    pause_unsaved: false,
     results: 0,
     master_order: null,
     accounts: [
