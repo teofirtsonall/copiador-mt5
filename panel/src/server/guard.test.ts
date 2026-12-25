@@ -48,7 +48,7 @@ test("el interceptor cubre todas las rutas y corta con 403", () => {
   expect(Object.keys(interceptor)).toEqual(["proxy"]); // sin `config.matcher`, Next lo aplica a todo
   const ask = (path: string, headers: Record<string, string>, method = "GET") =>
     interceptor.proxy(new NextRequest(`http://${HOST}${path}`, { method, headers }));
-  for (const path of ["/", "/api/live", "/api/frontend-token"]) {
+  for (const path of ["/", "/api/live", "/api/history"]) {
     expect(ask(path, { host: HOST })).toBeUndefined();
     expect(ask(path, { host: "evil.test" })?.status).toBe(403);
     expect(ask(path, { host: HOST, "sec-fetch-site": "cross-site" })?.status).toBe(403);

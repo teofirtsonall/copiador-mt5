@@ -258,6 +258,9 @@ function imports(text: string): string[] {
 /** Lo que el código del asistente no puede contener: pedir a mano la conexión que da órdenes, o su ruta. */
 const FORBIDDEN = new RegExp(`sharedLink\\b(?!${GAP}${QUOTE}read${QUOTE}\\s*\\)| *[,}])|new\\s+Link\\b|api/action|copiadorLinks|server/(?:link|command)|\\b(?:import|require)\\s*\\((?!${GAP}${QUOTE})`);
 
+/** Y fuera de `server/`: conectarse por su cuenta o leer la clave. */
+const OUTSIDE = new RegExp(`${QUOTE}(?:node:)?net${QUOTE}|server/config`);
+
 /** Todo lo que acaba cargando ese archivo. Falla si no encuentra uno: podría ser justo el que importa. */
 function reached(...starts: string[]): string[] {
   const seen = new Set<string>();
@@ -289,11 +292,13 @@ test("las comprobaciones del código ven cualquier forma de escribirlo", () => {
     "const f = sharedLink;", "new Link(x)", "new  Link(x)", 'fetch("/api/action")', "globalThis.copiadorLinks", 'globalThis["copiadorLinks"]', 'from "@/server/link"', "from '../../server/link'", "import(name)", "import (/* a */ name)", "require(name)",
   ];
   for (const text of bad) expect(text).toMatch(FORBIDDEN);
+  for (const text of ['from "node:net"', "import('net')", 'from "@/server/config"', "from '../server/config'"]) expect(text).toMatch(OUTSIDE);
+  for (const text of ['from "node:fs"', 'from "./network"', '"@/server/read"']) expect(text).not.toMatch(OUTSIDE);
   for (const text of ['sharedLink("read")', "sharedLink('read')", 'import { sharedLink } from "./link"', 'import("./link")', "import(/* a */ './link')"]) expect(text).not.toMatch(FORBIDDEN);
 });
 
 test("ningún archivo que use read.ts llega a command.ts", () => {
-  expect(reached("server/read.ts")).toEqual(["lib/types.ts", "server/config.ts", "server/error.ts", "server/link.ts", "server/read.ts"]);
+  expect(reached("server/read.ts")).toEqual(["lib/live.ts", "lib/types.ts", "server/config.ts", "server/error.ts", "server/link.ts", "server/read.ts"]);
 });
 
 test("ningún archivo alcanzable desde src/assistant, la página o api/chat importa command.ts", () => {
@@ -305,6 +310,7 @@ test("ningún archivo alcanzable desde src/assistant, la página o api/chat impo
   // Tampoco pidiéndosela a `link.ts`, donde él las guarda o por la ruta del panel.
   for (const file of code) {
     if (/\.tsx?$/.test(file) && file !== "server/link.ts") expect(readFileSync(join(SRC, file), "utf8"), file).not.toMatch(FORBIDDEN);
+    if (!file.startsWith("server/")) expect(readFileSync(join(SRC, file), "utf8"), file).not.toMatch(OUTSIDE);
   }
   const uses = (found: (text: string) => boolean) => sources.filter((p) => !p.includes(".test.") && found(readFileSync(join(SRC, p), "utf8")));
   expect(uses((text) => imports(text).some((from) => /\/command(\.ts)?$/.test(from)))).toEqual(["app/api/action/route.ts", "app/api/live/route.ts"]);

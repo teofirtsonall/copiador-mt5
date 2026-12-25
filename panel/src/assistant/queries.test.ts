@@ -139,6 +139,64 @@ test("las operaciones se filtran por cuenta y por si se copiaron", async () => {
   expect(missed.operaciones[0].cuentas[2]).toEqual({ cuenta: "Seguidora 2", estado: "no copiada", motivo: expect.stringContaining("menos del mínimo") });
 });
 
+test("con una cuenta elegida, abiertas son las que lo están en ella", async () => {
+  const day = { desde: "2026-12-24", hasta: "2026-12-24" };
+  // La venta sigue abierta en la maestra y no se copió: en Seguidora 1 solo está abierta la compra.
+  expect(await ok(operations({ ...day, cuenta: "Maestra" }))).toMatchObject({ hay: 3, de_ellas_abiertas: 2 });
+  expect(await ok(operations({ ...day, cuenta: "Seguidora 1" }))).toMatchObject({ hay: 3, de_ellas_abiertas: 1 });
+});
+
+describe("un resultado que está por llegar se distingue del que falta", () => {
+  const WAIT = expect.stringContaining("aún no ha llegado");
+  /** La compra se cierra en todas las cuentas, y se ve en el estado antes de que su resultado se guarde. */
+  async function close(): Promise<void> {
+    await ok(current());
+    const state = scene();
+    state.accounts.forEach((a, i) => (a.positions = i ? [] : [state.accounts[0].positions[1]]));
+    fake.push({ accounts: state.accounts, copies: state.copies.slice(2) });
+    await vi.waitFor(async () => expect((await ok(current())).cuentas[1].posiciones).toBe(0));
+  }
+
+  test("recién cerrada", async () => {
+    await close();
+    const waiting = structuredClone(OPEN[1]);
+    waiting.sides.forEach((s) => (s.status = "no_data"));
+    history = [OPEN[0], waiting, ...HISTORY];
+    const today = { desde: "2026-12-24", hasta: "2026-12-24" };
+    expect((await ok(results(today))).avisos).toEqual([WAIT]);
+    const got = await ok(operations(today));
+    expect(got.avisos).toEqual([WAIT]);
+    expect(got.operaciones[1].cuentas.map((s) => s.estado)).toEqual(Array(3).fill("esperando el resultado"));
+    // Pasado un minuto largo ya no se espera.
+    fake.push({ at: fake.state.at + 70_000 });
+    await vi.waitFor(async () => expect(await ok(results(today))).not.toHaveProperty("avisos"));
+    expect((await ok(operations(today))).operaciones[1].cuentas[0].estado).toBe("sin dato");
+  });
+
+  test("abierta otro día, el registro no la da hasta tener su resultado", async () => {
+    history = HISTORY;
+    await close();
+    expect((await ok(results({ desde: "2026-12-24", hasta: "2026-12-24" }))).avisos).toEqual([WAIT]);
+    // En un periodo que no llega a hoy no cambia nada.
+    expect(await ok(results({ desde: "2026-12-21", hasta: "2026-12-23" }))).not.toHaveProperty("avisos");
+  });
+
+  test("una copia recién cerrada de una operación antigua no se cerró antes del periodo", async () => {
+    const state = scene();
+    state.accounts[0].positions[0].opened_at = at(20);
+    fake.state = state;
+    history = HISTORY;
+    await ok(current());
+    const after = structuredClone(state);
+    after.accounts[1].positions = [];
+    Object.assign(after.copies[0], { status: "not_copied", reason: "ClosedInSlave" });
+    fake.push({ accounts: after.accounts, copies: after.copies });
+    await vi.waitFor(async () => expect((await ok(current())).cuentas[1].posiciones).toBe(0));
+    const got = await ok(operations({ desde: "2026-12-24", hasta: "2026-12-24" }));
+    expect(got.operaciones.find((o) => o.abierta.startsWith("2026-12-20"))!.cuentas[1].estado).toBe("esperando el resultado");
+  });
+});
+
 test("una cuenta que no existe devuelve los nombres que valen, sin repetir lo escrito", async () => {
   for (const cuenta of ["Seguidora 9", "2001"]) {
     const { error } = (await operations({ ...WEEK, cuenta })) as { error: string };
@@ -256,7 +314,7 @@ test("ninguna respuesta contiene números de cuenta, identificadores, servidores
   expect(text).toContain("Seguidora 1"); // la que se llamaba como su número
 });
 
-test("el coordinador rechaza una orden por la conexión del asistente", async () => {
+test("la conexión del asistente es de solo lectura y no manda órdenes", async () => {
   await ok(current());
   // Lo que decide el coordinador de verdad: coordinator/tests/panel.rs, `a_read_only_panel_can_only_ask_for_history`.
   expect(fake.panel(true).received[0]).toMatchObject({ type: "panel", read_only: true });

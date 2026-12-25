@@ -178,6 +178,12 @@ export function awaited(op: OperationView, side: SideView, state: PanelState, go
 export const unsettled = (ops: OperationView[], state: PanelState, gone: Record<string, number>): boolean =>
   ops.some((op) => op.sides.some((side) => awaited(op, side, state, gone)));
 
+/** Acaba de cerrarse algo que el registro aún no da de ninguna forma: lo que se abrió otro día no sale hasta tener su resultado. */
+export function unseen(ops: OperationView[], state: PanelState, gone: Record<string, number>): boolean {
+  const known = new Set(ops.flatMap((op) => op.sides.map((s) => `${s.account} ${s.position}`)));
+  return Object.entries(gone).some(([key, at]) => at > state.at - SETTLE_MS && !known.has(key));
+}
+
 /** Corrige y completa el historial, pedido desde `from`, con lo que cada cuenta tiene abierto ahora. */
 export function withState(ops: Operation[], state: PanelState, from: number, gone: Record<string, number>): OperationView[] {
   const find = (account: string, position: string | null) =>

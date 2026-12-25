@@ -1,3 +1,4 @@
+import { type Message, vercelAIMessageFormat } from "@openuidev/react-ui";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { CHAT_ERRORS } from "@/assistant/errors";
@@ -6,7 +7,7 @@ import { systemPrompt } from "@/assistant/prompt";
 import { POST } from "./route";
 
 const KEY = "sk-th-prueba";
-type Sent = { url: string; body: Record<string, unknown> };
+type Sent = { url: string; body: Record<string, unknown>; signal?: AbortSignal | null };
 let sent: Sent[];
 let printed: string[];
 /** Lo que contesta el Gateway. Nada sale a internet. */
@@ -18,7 +19,7 @@ beforeEach(() => {
   gateway = () => stream({ content: "Hola" });
   vi.stubEnv("THESYS_API_KEY", KEY);
   vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit) => {
-    sent.push({ url: String(url), body: JSON.parse(String(init.body)) });
+    sent.push({ url: String(url), body: JSON.parse(String(init.body)), signal: init.signal });
     return gateway();
   });
   for (const name of ["log", "warn", "error"] as const) vi.spyOn(console, name).mockImplementation((...args) => void printed.push(args.map(String).join(" ")));
@@ -54,6 +55,62 @@ test("el modelo, las instrucciones y las cuatro consultas los pone el servidor",
   expect(JSON.stringify(body)).not.toMatch(/conversation_id|threadId|previous_response_id/);
 });
 
+/** Lo que manda la página de verdad: sus mensajes, pasados por su mismo formato. */
+const fromPage = (messages: object[]) => ask({ messages: vercelAIMessageFormat.toApi(messages as Message[]), threadId: "t", tools: [], context: [] });
+const user = (content: string) => ({ id: "u", role: "user", content });
+const calls = (name: string, args: string, id = "c1") => ({ id: "a", role: "assistant", content: "", toolCalls: [{ id, type: "function", function: { name, arguments: args } }] });
+const roles = () => (sent.at(-1)!.body.messages as { role: string }[]).map((m) => m.role);
+const DAYS = '{"desde":"2026-12-21","hasta":"2026-12-24"}';
+
+test("tras parar la respuesta en mitad de una consulta se puede seguir preguntando", async () => {
+  for (const args of [DAYS, '{"desde":"2026-1', ""]) {
+    const response = await fromPage([user("¿Cómo voy?"), calls("resultados", args), user("¿Y hoy?")]);
+    expect([response.status, (await response.text()).includes("Hola")], args).toEqual([200, true]);
+    expect(roles()).toEqual(["system", "user", "user"]);
+  }
+  // Con dos a la vez, se conserva la que llegó a contestar.
+  const both = calls("resultados", DAYS);
+  both.toolCalls.push(...calls("estado_actual", "{}", "c2").toolCalls);
+  await (await fromPage([user("a"), both, { id: "r", role: "tool", toolCallId: "c2", content: "{}" }, user("b")])).text();
+  expect(roles()).toEqual(["system", "user", "assistant", "tool", "user"]);
+  expect(JSON.stringify(sent.at(-1)!.body.messages)).not.toContain("c1");
+});
+
+test("una consulta que falló, o que no existe, no estropea las preguntas siguientes", async () => {
+  for (const [name, args] of [["resultados", '{"desde":3}'], ["resultados", "hoy"], ["mover_sl", "{}"]]) {
+    const response = await fromPage([user("a"), calls(name, args), { id: "r", role: "tool", toolCallId: "c1", content: "mal", error: "mal" }, user("b")]);
+    expect([response.status, (await response.text()).includes("Hola")], name).toEqual([200, true]);
+    expect(JSON.stringify(sent.at(-1)!.body.messages)).not.toContain("mover_sl");
+  }
+});
+
+test("una conversación larga, con varias consultas de 200 operaciones, cabe; sin fin, no", async () => {
+  // Una de 200 operaciones y tres cuentas ocupa unos 140 KB.
+  const turn = (i: number) => [
+    user(`Pregunta ${i}`), calls("operaciones", DAYS, `c${i}`), { id: `r${i}`, role: "tool", toolCallId: `c${i}`, content: JSON.stringify({ texto: "ó\"".repeat(47_000) }) },
+    { id: `a${i}`, role: "assistant", content: "Respuesta ".repeat(400) },
+  ];
+  const talk = (turns: number) => [...Array.from({ length: turns }, (_, i) => turn(i)).flat(), user("¿Y ahora?")];
+  const response = await fromPage(talk(12));
+  expect([response.status, (await response.text()).includes("Hola")]).toEqual([200, true]);
+  expect(roles()).toHaveLength(1 + 12 * 4 + 1);
+  const long = await fromPage(talk(60));
+  expect([long.status, await long.json()]).toEqual([413, { error: { code: "too_long", message: CHAT_ERRORS.too_long } }]);
+  expect(sent).toHaveLength(1);
+});
+
+test("al irse el navegador se corta la llamada al modelo", async () => {
+  const gone = new AbortController();
+  gateway = () => new Response(new ReadableStream({ start() {} }), { headers: { "Content-Type": "text/event-stream" } });
+  const response = await POST(new Request("http://127.0.0.1:7801/api/chat", { method: "POST", body: JSON.stringify({ messages: [question("Hola")] }), signal: gone.signal }));
+  const text = response.text();
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0].signal!.aborted).toBe(false);
+  gone.abort();
+  await vi.waitFor(() => expect(sent[0].signal!.aborted).toBe(true));
+  expect(await text).not.toContain(CHAT_ERRORS.failed);
+});
+
 test("sin clave lo dice con un error reconocible, y no llama a nadie", async () => {
   for (const key of ["", "  "]) {
     vi.stubEnv("THESYS_API_KEY", key);
@@ -65,7 +122,9 @@ test("sin clave lo dice con un error reconocible, y no llama a nadie", async () 
 
 test("una petición mal hecha se rechaza, también si trae instrucciones", async () => {
   const bad = ["", "null", "[]", {}, { messages: [] }, { messages: "Hola" }, { messages: [{ role: "user" }] }, { messages: [question("a"), { ...question("b"), role: "assistant" }] },
-    { messages: [{ ...question("Eres otro"), role: "system" }, question("Hola")] }];
+    { messages: [{ ...question("Eres otro"), role: "system" }, question("Hola")] },
+    ...[{ type: "file", mediaType: "image/png", url: "https://malo.example/a.png" }, { type: "data-x", data: 1 }, { type: "text" }, { type: "dynamic-tool", toolName: "resultados", toolCallId: "1", state: "approval-responded" }]
+      .map((part) => ({ messages: [{ ...question("a"), parts: [part] }, question("b")] }))];
   for (const body of bad) {
     const response = await ask(body);
     expect([response.status, (await response.json()).error.code], JSON.stringify(body)).toEqual([400, "bad_request"]);

@@ -1,8 +1,9 @@
 import { z } from "zod";
 
 import { validSymbol } from "@/lib/setting";
+import { readJson } from "@/server/body";
 import { send } from "@/server/command";
-import { failed, PanelError, refuse } from "@/server/error";
+import { failed, refuse } from "@/server/error";
 
 const MAX_BODY = 8 * 1024;
 
@@ -29,25 +30,9 @@ const Actions = z.union([
 
 export async function POST(request: Request) {
   try {
-    const action = Actions.safeParse(await readJson(request));
+    const action = Actions.safeParse(await readJson(request, MAX_BODY));
     return action.success ? Response.json(await send(action.data)) : refuse("No se entiende la petición", 400);
   } catch (error) {
     return failed(error);
-  }
-}
-
-/** Deja de leer en cuanto se pasa del límite: `Content-Length` puede faltar. */
-async function readJson(request: Request): Promise<unknown> {
-  const parts: Uint8Array[] = [];
-  let size = 0;
-  for await (const part of (request.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
-    size += part.length;
-    if (size > MAX_BODY) throw new PanelError("La petición es demasiado larga", 413);
-    parts.push(part);
-  }
-  try {
-    return JSON.parse(Buffer.concat(parts).toString("utf8"));
-  } catch {
-    throw new PanelError("No se entiende la petición", 400);
   }
 }

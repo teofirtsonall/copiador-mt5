@@ -5,12 +5,12 @@ import { z } from "zod";
 
 import { hour, listed } from "@/lib/format";
 import {
-  byDay, counts, type Day, dayOf, endOf, known, lacking, lookBack, operationsIn, type OperationView, reasonText, type Row, type SideView, startOf, sum, within, withState,
+  awaited, byDay, counts, type Day, dayOf, endOf, known, lacking, lookBack, operationsIn, type OperationView, reasonText, type Row, type SideView, startOf, sum, unseen, unsettled, within, withState,
 } from "@/lib/history";
 import { copyPosition, foreign, lotText, statusText, total } from "@/lib/operar";
 import type { Account, Copy, PanelState, Position } from "@/lib/types";
 import { PanelError } from "@/server/error";
-import { getHistory, getState } from "@/server/read";
+import { getGone, getHistory, getState } from "@/server/read";
 
 // Lo que el asistente puede consultar. Todo sale hacia Thesys: cada respuesta se escribe campo a campo, con los
 // nombres de las cuentas y nunca con sus números, y sin los textos que escriben MT5 o el coordinador.
@@ -79,15 +79,20 @@ function limits({ desde, hasta }: Span): { from: number; to: number } {
 }
 
 /** Lo mismo que enseña Historial en esos días. */
-async function read(span: Span): Promise<{ state: PanelState; days: (keep?: (op: OperationView) => boolean) => Day[]; notes: string[] }> {
+async function read(span: Span): Promise<{ state: PanelState; gone: Record<string, number>; days: (keep?: (op: OperationView) => boolean) => Day[]; notes: string[] }> {
   const { from, to } = limits(span);
   const operations = await getHistory(from, to);
   const state = await readState();
+  const gone = getGone();
   const now = new Date(state.at);
-  const views = withState(operations, state, from, {});
+  const views = withState(operations, state, from, gone);
   const recovered = lookBack(RECOVERED_DAYS, now).from;
-  const notes = [lacking(state.accounts), from < recovered ? `De antes del ${dayOf(recovered)} puede faltar lo que el copiador no vio.` : ""];
-  return { state, days: (keep = () => true) => within(byDay(views.filter(keep), now), from, to), notes: notes.filter(Boolean) };
+  const waiting = unsettled(views, state, gone) || (to > state.at && unseen(views, state, gone));
+  const notes = [
+    waiting ? "Acaba de cerrarse alguna operación y su resultado aún no ha llegado: no está en las sumas. Se sabrá en un minuto." : "",
+    lacking(state.accounts), from < recovered ? `De antes del ${dayOf(recovered)} puede faltar lo que el copiador no vio.` : "",
+  ];
+  return { state, gone, days: (keep = () => true) => within(byDay(views.filter(keep), now), from, to), notes: notes.filter(Boolean) };
 }
 
 const withNotes = (notes: string[]) => (notes.length ? { avisos: notes } : {});
@@ -98,10 +103,10 @@ function amount(days: Day[], accounts: Account[]) {
   return { resultado: cents === null ? null : cents / 100, ...(missing ? { resultados_que_faltan: missing } : {}) };
 }
 
-/** Cuántas hay, y cuántas de ellas siguen abiertas en alguna cuenta: sin decirlo, el modelo las da todas por cerradas. */
-function howMany(days: Day[]) {
+/** Cuántas hay, y cuántas de ellas siguen abiertas en alguna cuenta, o en la elegida: sin decirlo, el modelo las da todas por cerradas. */
+function howMany(days: Day[], own: (side: SideView) => boolean = () => true) {
   const all = operationsIn(days);
-  return { operaciones: all.length, de_ellas_abiertas: all.filter((op) => op.sides.some((s) => s.status === "open" || s.status === "unconfirmed")).length };
+  return { operaciones: all.length, de_ellas_abiertas: all.filter((op) => op.sides.some((s) => own(s) && (s.status === "open" || s.status === "unconfirmed"))).length };
 }
 
 function perAccount(days: Day[], accounts: Account[]) {
@@ -168,12 +173,12 @@ const STATUS = {
   closed: "cerrada", other_day: "cerrada fuera del periodo: no suma", open: "abierta", unconfirmed: "sin confirmar", earlier: "cerrada antes del periodo", not_copied: "no copiada", no_data: "sin dato",
 };
 
-/** Lo que pasó en una cuenta. `rows`: las de esa operación en el periodo, una por día. */
-function sideLine(side: SideView, rows: Row[], name: string) {
+/** Lo que pasó en una cuenta. `rows`: las de esa operación en el periodo, una por día. `waiting`: su resultado está por llegar. */
+function sideLine(side: SideView, rows: Row[], name: string, waiting: boolean) {
   const cells = rows.map((r) => r.cells[side.account]);
   const cell = cells.find((c) => c.kind === "closed") ?? cells[0];
   return {
-    cuenta: name, estado: STATUS[cell.kind],
+    cuenta: name, estado: waiting ? "esperando el resultado" : STATUS[cell.kind],
     ...(cell.kind === "closed" ? { resultado: cell.cents / 100 } : {}),
     ...(side.closed_at === null ? {} : { cerrada: stamp(side.closed_at) }),
     ...(side.closed_by === null ? {} : { cerrada_por: CLOSED_BY[side.closed_by] ?? CLOSED_BY.other }),
@@ -186,7 +191,7 @@ function sideLine(side: SideView, rows: Row[], name: string) {
 }
 
 export const operations = ({ cuenta, copiadas, desde, hasta }: Span & Filter) => answer(async () => {
-  const { state, days: select, notes } = await read({ desde, hasta });
+  const { state, gone, days: select, notes } = await read({ desde, hasta });
   const name = nameIn(state);
   const account = cuenta?.trim() ? find(state, cuenta) : null;
   const own = (s: SideView) => !account || s.account === account.account;
@@ -205,11 +210,11 @@ export const operations = ({ cuenta, copiadas, desde, hasta }: Span & Filter) =>
   }
   const accounts = account ? [account] : state.accounts;
   return {
-    periodo: { desde, hasta }, hay: all.length, de_ellas_abiertas: howMany(days).de_ellas_abiertas, moneda: "USD", total: amount(days, accounts), por_cuenta: perAccount(days, accounts), ...withNotes(notes),
+    periodo: { desde, hasta }, hay: all.length, de_ellas_abiertas: howMany(days, own).de_ellas_abiertas, moneda: "USD", total: amount(days, accounts), por_cuenta: perAccount(days, accounts), ...withNotes(notes),
     operaciones: all.slice(0, MAX_OPERATIONS).map((op) => ({
       abierta: stamp(op.opened_at), simbolo: op.symbol, sentido: SIDES[op.side],
       origen: op.kind === "master" ? "la maestra" : `abierta a mano en ${name(op.account)}`,
-      cuentas: op.sides.filter(own).map((s) => sideLine(s, rows.get(op)!, name(s.account))),
+      cuentas: op.sides.filter(own).map((s) => sideLine(s, rows.get(op)!, name(s.account), awaited(op, s, state, gone))),
     })),
   };
 });

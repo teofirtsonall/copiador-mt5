@@ -4,6 +4,7 @@ export const CHAT_ERRORS = {
   bad_key: "Thesys no admite la clave del asistente.",
   quota: "Se ha agotado el cupo de Thesys, o hay demasiadas peticiones seguidas. Prueba más tarde; el resto del panel sigue funcionando.",
   bad_request: "No se entiende la petición.",
+  too_long: "La conversación es demasiado larga. Empieza otra.",
   failed: "El asistente no ha podido contestar. Prueba otra vez.",
 } as const;
 
