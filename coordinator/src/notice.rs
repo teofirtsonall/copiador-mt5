@@ -150,7 +150,7 @@ pub fn why(reason: Reason) -> &'static str {
         Reason::Late => "se abrió hace demasiado",
         Reason::StaleClock => "la hora del bróker va atrasada",
         Reason::SymbolNotConfigured => "el símbolo no está en la configuración",
-        Reason::Paused => "el copiado está en pausa",
+        Reason::Paused => "se abrió con el copiado en pausa o justo al reanudarlo",
         Reason::MissingSpec => "faltan los datos del símbolo en alguna cuenta",
         Reason::ContractSize => "el tamaño de contrato es distinto",
         Reason::FillingMode => "el símbolo no admite los modos de ejecución del copiador",

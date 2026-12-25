@@ -212,7 +212,7 @@ const REASONS = new Map([
   ["Late", "El copiador la vio tarde: más de 3 segundos después de abrirse en la maestra, o tardó más de 2 en atenderla."],
   ["StaleClock", "Su hora no cuadraba con la del bróker, y no se podía saber si llegaba a tiempo."],
   ["SymbolNotConfigured", "Ese símbolo no está entre los que se copian."],
-  ["Paused", "El copiado estaba en pausa. Lo que se abre durante una pausa tampoco se copia después."],
+  ["Paused", "Se abrió con el copiado en pausa o justo al reanudarlo, y tampoco se copia después."],
   ["MissingSpec", "Faltaban los datos de ese símbolo en alguna de las cuentas."],
   ["ContractSize", "El contrato de ese símbolo no es del mismo tamaño en las dos cuentas."],
   ["FillingMode", "La cuenta no admite para ese símbolo el tipo de orden que usa el copiador."],

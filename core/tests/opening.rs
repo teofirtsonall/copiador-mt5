@@ -340,29 +340,93 @@ fn what_opened_during_a_pause_is_never_copied_after_it() {
     }
 }
 
+/// Una foto de la maestra con la hora que manda el EA: la del último precio, en segundos enteros.
+fn photo(w: &mut World, taken_at: u64, last_price: u64) -> Vec<Action> {
+    let server_time = (BROKER + last_price as i64) / 1_000 * 1_000;
+    let t = w.terminal(MASTER);
+    t.seq += 1;
+    let snapshot = Snapshot { taken_at, server_time, ..t.clone() };
+    w.input(Input::Snapshot { account: MASTER, snapshot })
+}
+
+fn opens_at(w: &mut World, id: u64, at: u64) {
+    let p = Position { opened_at: BROKER + at as i64, ..w.position(id, 0.5) };
+    w.terminal(MASTER).positions.push(p);
+}
+
+/// Con las dos en pausa, o solo una, desde hace un segundo.
+fn paused(account: Option<AccountId>) -> World {
+    let mut w = two();
+    w.pause(account, true);
+    w.run(1_000);
+    w
+}
+
 #[test]
 fn a_trade_opened_during_a_pause_and_seen_after_it_is_not_copied() {
-    // La foto se hizo antes de reanudar, o después pero la operación ya llevaba un rato abierta.
-    for (taken_after, expected) in [(0, true), (400, true), (600, false)] {
-        let mut w = one();
-        w.pause(None, true);
-        w.run(1_000);
-        let resumed_at = w.now + 500;
-        let opened_at = if expected { w.broker_time() } else { w.broker_time() + 501 };
-        let p = Position { opened_at, ..w.position(100, 0.5) };
-        w.now = resumed_at;
-        w.pause(None, false);
-        w.now = resumed_at + 700;
-        let taken_at = resumed_at + taken_after;
-        let server_time = BROKER + taken_at as i64;
-        let t = w.terminal(MASTER);
-        t.seq += 1;
-        t.positions.push(p);
-        let snapshot = Snapshot { taken_at, server_time, ..t.clone() };
-        let actions = w.input(Input::Snapshot { account: MASTER, snapshot });
-        let paused: Vec<_> = expected.then_some((100, Reason::Paused)).into_iter().collect();
-        assert_eq!((not_copied(&actions), sends(&actions).len()), (paused, usize::from(!expected)), "{taken_after}");
+    for account in [None, Some(A)] {
+        // Se abre a los 100 ms. Cuándo se reanuda, cuándo se hace la foto y de cuándo es el último precio.
+        for (resumed, taken, price) in [(105, 110, 110), (105, 100, 100), (150, 600, 600), (900, 1_000, 1_000), (105, 200, -700)] {
+            let mut w = paused(account);
+            let start = w.now;
+            opens_at(&mut w, 100, start + 100);
+            w.now = start + resumed;
+            w.pause(account, false);
+            w.now = start + resumed.max(taken) + 5;
+            let actions = photo(&mut w, start + taken, start.saturating_add_signed(price));
+            let skips = if account.is_none() { vec![A, B] } else { vec![A] };
+            let copies = if account.is_none() { vec![] } else { vec![B] };
+            let case = format!("{account:?} {resumed} {taken} {price}");
+            assert_eq!(skipped(&actions), [(100, skips, Reason::Paused)], "{case}");
+            assert_eq!(openings(&actions).iter().map(|o| o.0).collect::<Vec<_>>(), copies, "{case}");
+        }
     }
+}
+
+#[test]
+fn copying_resumes_after_the_first_photo() {
+    for account in [None, Some(A)] {
+        for price in [600, -400] {
+            let mut w = paused(account);
+            let start = w.now;
+            w.now = start + 100;
+            w.pause(account, false);
+            // Hecha antes de reanudar: aún puede faltar en ella algo abierto en pausa.
+            w.now = start + 110;
+            photo(&mut w, start + 90, start);
+            opens_at(&mut w, 100, start + 95);
+            w.now = start + 500;
+            let actions = photo(&mut w, start + 500, start);
+            assert_eq!(skipped(&actions)[0].2, Reason::Paused);
+            w.terminal(MASTER).positions.clear();
+            if account.is_some() {
+                w = paused(account); // la otra seguidora ya está ocupada: se repite sin nada abierto
+                w.pause(account, false);
+                let now = w.now;
+                w.now += 500;
+                photo(&mut w, now + 500, now);
+            }
+            let start = w.now - 500;
+            opens_at(&mut w, 101, start + 510);
+            w.now = start + 600;
+            let actions = photo(&mut w, start + 600, start.saturating_add_signed(price));
+            assert_eq!(openings(&actions).iter().map(|o| o.0).collect::<Vec<_>>(), [A, B], "{account:?} {price}");
+        }
+    }
+}
+
+#[test]
+fn a_photo_that_arrives_too_late_to_be_used_does_not_end_the_wait() {
+    let mut w = paused(None);
+    let start = w.now;
+    opens_at(&mut w, 100, start + 50);
+    w.now = start + 100;
+    w.pause(None, false);
+    // Válida y hecha después de reanudar, pero llega a los 3 s: nadie mira sus posiciones.
+    w.run_only(3_200, &[A, B]);
+    assert_eq!(not_copied(&photo(&mut w, start + 200, start + 200)), []);
+    let actions = photo(&mut w, start + 1_500, start + 1_500);
+    assert_eq!((not_copied(&actions), sends(&actions)), (vec![(100, Reason::Paused)], vec![]));
 }
 
 #[test]

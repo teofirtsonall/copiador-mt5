@@ -108,7 +108,7 @@ impl Store {
         let trades = {
             let mut query = db.prepare("SELECT data FROM trade")?;
             let rows = query.query_map((), |row| row.get::<_, String>(0))?;
-            rows.map(|data| Ok(serde_json::from_str(&data?)?)).collect::<Result<Vec<Trade>>>()?
+            rows.map(|data| read(&data?, path)).collect::<Result<Vec<Trade>>>()?
         };
         let states = trades.iter().map(|t| (t.id, t.state)).collect();
         let panel = Connection::open(path)?;
@@ -250,6 +250,19 @@ impl Store {
 /// Hora del PC en milisegundos desde 1970.
 pub fn unix_ms() -> Result<i64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64)
+}
+
+fn read(data: &str, path: &Path) -> Result<Trade> {
+    serde_json::from_str(data).map_err(|error| match error.to_string() {
+        // Un estado o un motivo que aquí no existe.
+        text if text.starts_with("unknown variant") => format!(
+            "el registro tiene una operación que este programa no entiende: la guardó una versión más nueva del programa. \
+             No se ha cambiado nada en {}. Usa esa versión, o repón el registro que guardaste antes de instalarla",
+            path.display()
+        )
+        .into(),
+        _ => error.into(),
+    })
 }
 
 /// El nombre que tiene en el protocolo.

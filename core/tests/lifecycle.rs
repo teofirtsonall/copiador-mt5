@@ -492,6 +492,12 @@ fn the_user_closes_one_copy_and_it_is_not_reopened() {
     assert_eq!(trade.copy.as_ref().unwrap().last_request, order.request);
     // Hasta que se confirma, la cuenta no está libre.
     assert_eq!(skipped(&w.master_opens(101, 0.5)), [(101, vec![A, B], Reason::SlaveNotFree)]);
+    // Tampoco si ya no sale en la foto, pero el historial aún no muestra el cierre.
+    let copy = w.terminal(A).positions.pop().unwrap();
+    w.snap(A);
+    assert_eq!(skipped(&w.master_opens(103, 0.5)), [(103, vec![A, B], Reason::SlaveNotFree)]);
+    assert_eq!(w.trade_in(A, 100).state, TradeState::Closing);
+    w.terminal(A).positions.push(copy);
     w.close(A, COPY);
     w.snap(A);
     let trade = w.trade_in(A, 100);

@@ -388,7 +388,7 @@ pub enum Reason {
     /// Su hora es posterior a la del último precio.
     StaleClock,
     SymbolNotConfigured,
-    /// Se abrió con el copiado en pausa.
+    /// Se abrió con el copiado en pausa, o tan cerca de reanudarlo que no se puede saber.
     Paused,
     MissingSpec,
     ContractSize,

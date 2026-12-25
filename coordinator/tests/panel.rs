@@ -520,7 +520,7 @@ fn notices_for_the_panel_have_no_account_numbers() {
     let all = [
         (Notice::NotCopied { position, slaves: vec![], reason: Reason::Late }, "Compra de GOLD no copiada: se abrió"),
         (Notice::NotCopied { position, slaves: vec![account, AccountId(B)], reason }, "Compra de GOLD no copiada en Ana, Luis: "),
-        (Notice::NotCopied { position, slaves: vec![account], reason: Reason::Paused }, "Compra de GOLD no copiada en Ana: el copiado está en pausa."),
+        (Notice::NotCopied { position, slaves: vec![account], reason: Reason::Paused }, "Compra de GOLD no copiada en Ana: se abrió con el copiado en pausa o justo al reanudarlo."),
         (Notice::Rejected { trade, reason: Reason::Broker }, "Compra de GOLD no abierta en Ana: la rechazó el bróker."),
         (Notice::Unresolved { trade }, "Compra de GOLD en Ana"),
         (Notice::CloseUnconfirmed { trade, account }, "Compra de GOLD ya no aparece en Ana"),

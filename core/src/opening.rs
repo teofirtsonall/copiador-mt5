@@ -29,9 +29,7 @@ pub fn copy_new_trades(state: &mut State, timing: Timing, entropy: u64, out: &mu
     // Todo se guarda de una vez y después salen las órdenes: ninguna cuenta espera al disco por otra.
     let mut sends = Vec::new();
     for position in new {
-        let age = server_time.saturating_sub(position.opened_at);
-        let opened_at = timing.taken_at.saturating_sub(age.max(0) as u64);
-        let late = too_late(&timing, age);
+        let late = too_late(&timing, server_time.saturating_sub(position.opened_at));
         let unknown = (!state.config.symbols.contains_key(&position.symbol)).then_some(Reason::SymbolNotConfigured);
         if let Some(reason) = late.or(unknown) {
             let outcome = if late.is_some() { TradeState::Ignored } else { TradeState::Discarded };
@@ -42,7 +40,7 @@ pub fn copy_new_trades(state: &mut State, timing: Timing, entropy: u64, out: &mu
         let mut skipped: Vec<(Reason, Vec<AccountId>)> = Vec::new();
         for index in 0..state.slaves.len() {
             let account = state.config.slaves[index].account;
-            let copied = prepare(state, index, &position, opened_at, balance, &timing, magics.next().expect("no se acaban"));
+            let copied = prepare(state, index, &position, balance, &timing, magics.next().expect("no se acaban"));
             match copied {
                 Ok((mut copy, open)) => {
                     sends.push(copy.order(Command::Open(open)));
@@ -62,6 +60,8 @@ pub fn copy_new_trades(state: &mut State, timing: Timing, entropy: u64, out: &mu
         }
     }
     out.append(&mut sends);
+    // Lo que falte en una foto posterior a la reanudación se abrirá ya sin pausa.
+    state.resumed.retain(|_, at| timing.taken_at <= *at);
 }
 
 /// Una operación se decide una sola vez para todas las seguidoras: la que no pudo copiarla no la abre después.
@@ -111,12 +111,10 @@ fn too_late(timing: &Timing, age: i64) -> Option<Reason> {
 }
 
 /// La copia y la orden de apertura para esa seguidora, o por qué no se puede.
-/// `opened_at` es cuándo se abrió en la maestra, con el contador de Windows.
 fn prepare(
     state: &State,
     index: usize,
     p: &Position,
-    opened_at: u64,
     master_balance: i64,
     timing: &Timing,
     magic: Magic,
@@ -124,9 +122,9 @@ fn prepare(
     let max_deviation = *state.config.symbols.get(&p.symbol).ok_or(Reason::SymbolNotConfigured)?;
     let (now, expires_at) = (timing.now, timing.taken_at + EXPIRY_MS);
     let (slave, link) = (&state.config.slaves[index], &state.slaves[index]);
-    // También si se abrió en pausa y su foto llega después de reanudar.
-    let resumed = state.resumed.get(&slave.account);
-    if state.config.pauses(slave) || resumed.is_some_and(|at| opened_at <= *at) {
+    // También si pudo abrirse en pausa y se ve después de reanudar. La hora del bróker no sirve para
+    // saberlo: es la del último precio, en segundos enteros.
+    if state.config.pauses(slave) || state.resumed.contains_key(&slave.account) {
         return Err(Reason::Paused);
     }
     let view = link.view(now).filter(|v| is_free(state, index, v)).ok_or(Reason::SlaveNotFree)?;

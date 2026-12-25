@@ -290,11 +290,12 @@ test("al cambiar de símbolo cambian las velas, con una sola conexión abierta p
   await expect(page.getByText("Esperando las velas…")).toBeVisible();
   await expect(page.locator(".chart rect")).toHaveCount(0);
   await photo(page, "esperando-velas");
-  expect(await connections()).toEqual(["?symbol=EURUSD"]);
+  await expect.poll(connections).toEqual(["?symbol=EURUSD"]);
   await expect.poll(() => office.fake.panel().charts().at(-1)).toEqual(["EURUSD"]); // el servidor soltó la vieja
   office.show(twoSymbols(), { GOLD: gold, EURUSD: gold.slice(0, 40).map(([at], i) => [at, 1.1, 1.101 + i / 1e5, 1.099, 1.1005]) });
   await expect(page.locator(".chart rect")).toHaveCount(40);
   await expect(shown(page).locator(".ch h2")).toHaveText("EURUSD");
+  expect(await connections()).toEqual(["?symbol=EURUSD"]); // con las velas ya dibujadas, sigue siendo la única
   // Al cerrarse todo, se queda el símbolo que se veía.
   const empty = twoSymbols();
   empty.accounts[0].positions = [];

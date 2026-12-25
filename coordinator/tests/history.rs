@@ -728,6 +728,27 @@ fn an_unreadable_record_is_explained_without_details() {
     assert!(ask(&mut panel).contains("\"ok\":true"));
 }
 
+#[test]
+fn a_record_from_a_newer_version_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("r.sqlite");
+    let (mut store, _) = Store::open(&path).unwrap();
+    store.save(&[trade(1, Some(A), TradeState::Discarded, Some(Reason::Paused), HOUR)], Moment { detected_at: 0, decided_at: 0 }).unwrap();
+    drop(store);
+    let db = Connection::open(&path).unwrap();
+    let data = || db.query_row("SELECT data FROM trade", (), |r| r.get::<_, String>(0)).unwrap();
+    db.execute("UPDATE trade SET data = replace(data, 'Paused', 'Futuro')", ()).unwrap();
+    let before = data();
+    let error = Store::open(&path).err().unwrap().to_string();
+    assert!(error.contains("la guardó una versión más nueva del programa. No se ha cambiado nada"), "{error}");
+    assert!(error.contains(&path.display().to_string()) && error.contains("Usa esa versión"), "{error}");
+    assert!(!error.contains("variant") && !error.contains("expected"), "{error}");
+    assert_eq!(data(), before);
+    // Un registro dañado es otra cosa.
+    db.execute("UPDATE trade SET data = '{'", ()).unwrap();
+    assert!(!Store::open(&path).err().unwrap().to_string().contains("más nueva"));
+}
+
 /// Tal como las guardó el coordinador anterior a las pausas: una copia con un cambio y un recorte en
 /// curso, otra cerrándose y una sin copiar.
 const BEFORE_PAUSES: &str = include_str!("data/before_pauses.jsonl");
