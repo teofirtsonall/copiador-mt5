@@ -33,7 +33,7 @@ async function fits(page: Page, down = false): Promise<void> {
 test("cabe, y nada parece un mando apagado", async ({ page }) => {
   await open(page);
   await fits(page);
-  await expect(page.getByRole("link")).toHaveText(["Operar", "Historial", "Ajustes"]);
+  await expect(page.getByRole("link")).toHaveText(["Operar", "Historial", "Asistente", "Ajustes"]);
   await expect(page.getByRole("link", { name: "Ajustes" })).toHaveAttribute("aria-current", "page");
   await expect(page.locator("main :disabled, main [aria-disabled=true]")).toHaveCount(0);
   await expect(box(page, "Símbolos que se copian")).toContainText("Los cambios valen para las siguientes operaciones, sin reiniciar nada; las abiertas no cambian.");

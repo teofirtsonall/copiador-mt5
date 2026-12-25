@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 
 import { DayBars } from "@/components/historial/DayBars";
 import { Detail } from "@/components/historial/Detail";
@@ -22,9 +23,33 @@ function none(period: Period, covered: number): string {
   return `El copiador no tiene operaciones guardadas de los últimos ${covered} días. Más atrás no se ha podido mirar.`;
 }
 
-const key = (op: OperationView) => `${op.account} ${op.position}`;
+const key = (op: Pick<OperationView, "account" | "position">) => `${op.account} ${op.position}`;
 
-export default function Historial() {
+const LOADING = <main className="cols" aria-busy><div className="box" /><div className="hc"><div className="box" /><div className="box" /></div><div className="box" /></main>;
+const LOST = "No se ha encontrado la operación que buscabas. Mira si está en la tabla.";
+
+export default function Page() {
+  return <Suspense fallback={LOADING}><Historial /></Suspense>;
+}
+
+function Historial() {
+  // Desde el asistente se llega con la referencia de una operación, que solo entiende el panel.
+  const asked = useSearchParams().get("ver");
+  // La que se busca: hasta encontrarla, o hasta que se elija otra cosa.
+  const [sought, setSought] = useState<string | null>(null);
+  const [lost, setLost] = useState(false);
+  useEffect(() => {
+    if (!asked) return;
+    const abort = new AbortController();
+    fetch(`/api/operation?ref=${encodeURIComponent(asked)}`, { signal: abort.signal }).then((r) => r.json())
+      .then(({ ok, data }) => (ok ? setSought(key(data)) : setLost(true))).catch(() => { if (!abort.signal.aborted) setLost(true); });
+    return () => abort.abort();
+  }, [asked]);
+  // Con muchas, la encontrada puede quedar fuera de la vista.
+  const [found, setFound] = useState<string | null>(null);
+  useEffect(() => {
+    if (found) document.querySelector(".tb tr.on")?.scrollIntoView({ block: "center" });
+  }, [found]);
   const [period, setPeriod] = useState<Period>("5d");
   const [day, setDay] = useState<string | null>(null);
   const [account, setAccount] = useState<string | null>(null);
@@ -33,7 +58,7 @@ export default function Historial() {
   const { operations, days: covered, old, searching, problem } = useHistory(live, period);
   const { state, connection } = live;
 
-  if (!state) return <main className="cols" aria-busy><div className="box" /><div className="hc"><div className="box" /><div className="box" /></div><div className="box" /></main>;
+  if (!state) return LOADING;
 
   // Sin conexión puede cambiar el día: lo abierto se queda en el último en que se supo de ello.
   const [now, seen] = [new Date(live.now), new Date(state.at)];
@@ -48,6 +73,21 @@ export default function Historial() {
   const picked = days?.find((d) => d.day === day);
   const shown = picked ? [picked] : days;
   const rows = shown?.toReversed().flatMap((d) => d.rows) ?? [];
+  // Si no está entre las de 5 días, en las de 30.
+  if (sought && days && !searching) {
+    if (rows.some((r) => key(r.operation) === sought)) {
+      setChosen(sought);
+      setFound(sought);
+      setSought(null);
+    } else if (day || account || period !== "30d") {
+      setDay(null);
+      setAccount(null);
+      setPeriod("30d");
+    } else {
+      setSought(null);
+      setLost(true);
+    }
+  }
   // De entrada, la última que ya se cerró.
   const operation = (rows.find((r) => key(r.operation) === chosen) ?? rows.find((r) => r.operation.sides.every((s) => s.status !== "open")) ?? rows[0])?.operation ?? null;
 
@@ -65,14 +105,15 @@ export default function Historial() {
     <main className={`cols ${stale(live) || old ? "stale" : ""}`}>
       <h1 className="sr">Historial</h1>
       <Summary days={shown} label={picked ? dayName(picked.day, now) : LABEL[period]} accounts={state.accounts} groups={groups} selected={account} onSelect={setAccount} />
-      <div className={`hc ${problem ? "warn" : ""}`}>
+      <div className={`hc ${problem || lost ? "warn" : ""}`}>
         {problem && <p className="ban" role="alert">{problem}{operations && " Lo que ves es lo último que llegó."}</p>}
+        {lost && !problem && <p className="ban" role="alert">{LOST}</p>}
         <DayBars
           days={days} now={now} note={!days || !up ? "" : searching ? "Buscando más días…" : lack} period={period} day={picked?.day ?? null} onDay={setDay}
           onPeriod={(next) => { setPeriod(next); setDay(null); }}
           groups={own ? [own] : groups} accounts={one ? [one] : state.accounts}
         />
-        <Table rows={rows} now={now} groups={columns} message={message} selected={operation} onSelect={(op) => setChosen(key(op))} />
+        <Table rows={rows} now={now} groups={columns} message={message} selected={operation} onSelect={(op) => { setChosen(key(op)); setSought(null); setLost(false); }} />
       </div>
       <section className="box rt" aria-label="Operación elegida">
         {operation ? <Detail state={state} gone={live.gone} operation={operation} now={now} /> : <p className="mu">Aquí verás qué pasó en cada cuenta.</p>}

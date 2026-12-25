@@ -302,10 +302,10 @@ test("ningún archivo que use read.ts llega a command.ts", () => {
 });
 
 test("ningún archivo alcanzable desde src/assistant, la página o api/chat importa command.ts", () => {
-  const assistant = sources.filter((p) => /^(assistant|app\/api\/chat|app\/asistente)\//.test(p) && !p.includes(".test."));
-  expect(assistant).toEqual(expect.arrayContaining(["app/api/chat/route.ts", "app/asistente/page.tsx", "assistant/prompt.ts", "assistant/queries.ts"]));
+  const assistant = sources.filter((p) => /^(assistant|app\/api\/chat|app\/\(panel\)\/asistente)\//.test(p) && !p.includes(".test."));
+  expect(assistant).toEqual(expect.arrayContaining(["app/(panel)/asistente/page.tsx", "app/api/chat/route.ts", "assistant/prompt.ts", "assistant/queries.ts"]));
   const code = reached(...assistant);
-  expect(code).toEqual(expect.arrayContaining(["server/read.ts", "lib/history.ts"])); // el recorrido llega hasta el final
+  expect(code).toEqual(expect.arrayContaining(["server/read.ts", "lib/history.ts", "components/asistente/library.tsx"])); // el recorrido llega hasta el final
   expect(code).not.toContain("server/command.ts");
   // Tampoco pidiéndosela a `link.ts`, donde él las guarda o por la ruta del panel.
   for (const file of code) {
@@ -324,7 +324,7 @@ test("la plantilla ya no guarda conversaciones", () => {
   for (const file of sources.filter((p) => !p.includes(".test."))) {
     expect(readFileSync(join(SRC, file), "utf8"), file).not.toMatch(/useOpenuiCloudStorage|restStorage|storage=|frontend-token|@openuidev\/server|localStorage|sessionStorage|indexedDB/);
   }
-  expect(readFileSync(join(SRC, "../package.json"), "utf8")).not.toContain("@openuidev/server");
+  expect(readFileSync(join(SRC, "../package.json"), "utf8")).not.toMatch(/@openuidev\/(server|react-ui|intelligent-ui-library)"/);
 });
 
 test("/api/history espera un momento si su conexión aún no ha vuelto", async () => {

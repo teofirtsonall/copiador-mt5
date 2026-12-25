@@ -1,8 +1,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NextRequest } from "next/server";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { GET as place } from "@/app/api/operation/route";
 import { dayOf } from "@/lib/history";
 import type { Operation, PanelState } from "@/lib/types";
 import { type Link, sharedLink } from "@/server/link";
@@ -343,6 +345,38 @@ test("ninguna respuesta contiene números de cuenta, identificadores, servidores
   }
   expect(text).toContain("No puede operar. El motivo se ve en Operar.");
   expect(text).toContain("Seguidora 1"); // la que se llamaba como su número
+});
+
+describe("la referencia de cada operación", () => {
+  const find = async (ref: string) => {
+    const response = await place(new NextRequest(`http://127.0.0.1:7801/api/operation?ref=${encodeURIComponent(ref)}`));
+    return [response.status, (await response.json()).data];
+  };
+
+  test("solo el panel sabe cuál es, y es la misma en cada consulta", async () => {
+    const got = (await ok(operations(WEEK))).operaciones;
+    const refs = got.map((o) => o.ref!);
+    expect(new Set(refs).size).toBe(10);
+    for (const ref of refs) expect(ref).toMatch(/^[b-z]{6}$/); // sin cifras: no puede parecer un identificador
+    expect(got[0].abierta).toBe("2026-12-24 10:51");
+    expect(await find(refs[0])).toEqual([200, { account: "1001", position: "500000002" }]);
+    expect(await find(refs[1])).toEqual([200, { account: "1001", position: "500000001" }]);
+    expect((await ok(operations({ ...WEEK, cuenta: "Seguidora 2" }))).operaciones.map((o) => o.ref)).toEqual(refs);
+  });
+
+  test("una inventada, o de antes de reiniciar el panel, no lleva a ninguna", async () => {
+    for (const ref of ["zzzzzz", "", "500000001", "__proto__"]) expect(await find(ref), ref).toEqual([404, null]);
+  });
+
+  test("solo la llevan las que Historial puede enseñar", async () => {
+    const old = operation({ position: "1", opened_at: at(1, 10) - 20 * 86_400_000, closed_at: at(1, 11) - 20 * 86_400_000, profits: [1, 1, 1] });
+    history = [old];
+    fake.state = quiet();
+    expect((await ok(operations({ desde: "2026-11-01", hasta: "2026-11-30" }))).operaciones[0]).not.toHaveProperty("ref");
+    // Abierta hace mucho y cerrada hace poco, sí.
+    old.sides.forEach((s) => (s.closed_at = at(23)));
+    expect((await ok(operations(WEEK))).operaciones[0]).toHaveProperty("ref");
+  });
 });
 
 test("la conexión del asistente es de solo lectura y no manda órdenes", async () => {

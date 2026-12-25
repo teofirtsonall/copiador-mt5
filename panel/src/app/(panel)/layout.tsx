@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
 
+import { Conversation } from "@/components/asistente/Conversation";
 import { Shell } from "@/components/Shell";
 import { LiveProvider } from "@/components/useLive";
 import { SettingsProvider } from "@/components/useSettings";
@@ -17,7 +18,9 @@ export default function PanelLayout({ children }: Readonly<{ children: React.Rea
       <body className={onest.className}>
         <LiveProvider>
           <SettingsProvider>
-            <Shell>{children}</Shell>
+            <Conversation>
+              <Shell>{children}</Shell>
+            </Conversation>
           </SettingsProvider>
         </LiveProvider>
       </body>

@@ -10,8 +10,7 @@ import { banner } from "@/lib/live";
 import { PauseBanners, PauseButton } from "./Pause";
 import { LiveContext } from "./useLive";
 
-/** Solo las pantallas que ya existen. */
-const SCREENS = [{ href: "/", name: "Operar" }, { href: "/historial", name: "Historial" }, { href: "/ajustes", name: "Ajustes" }];
+const SCREENS = [{ href: "/", name: "Operar" }, { href: "/historial", name: "Historial" }, { href: "/asistente", name: "Asistente" }, { href: "/ajustes", name: "Ajustes" }];
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const { live } = use(LiveContext);

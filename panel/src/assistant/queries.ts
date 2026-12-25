@@ -8,9 +8,13 @@ import {
   awaited, byDay, counts, type Day, dayOf, endOf, known, lacking, lookBack, operationsIn, type OperationView, reasonText, type Row, type SideView, startOf, sum, unseen, within, withState,
 } from "@/lib/history";
 import { copyPosition, foreign, lotText, statusText, total } from "@/lib/operar";
+import { publicNames } from "@/lib/story";
 import type { Account, Copy, PanelState, Position } from "@/lib/types";
 import { PanelError } from "@/server/error";
 import { getGone, getHistory, getState } from "@/server/read";
+import { refOf } from "@/server/refs";
+
+import { COORDINATOR_DOWN } from "./errors";
 
 // Lo que el asistente puede consultar. Todo sale hacia Thesys: cada respuesta se escribe campo a campo, con los
 // nombres de las cuentas y nunca con sus números, y sin los textos que escriben MT5 o el coordinador.
@@ -28,8 +32,6 @@ type Filter = { cuenta?: string | null; copiadas?: boolean | null };
 /** Una petición que no se puede atender, dicho para el modelo. */
 class Refusal extends Error {}
 
-const DOWN = "No hay conexión con el coordinador del copiador, así que ahora no se puede saber. No significa que no haya operaciones ni posiciones.";
-
 /** Ningún fallo llega con su texto original: los del coordinador pueden llevar números de cuenta. */
 async function answer<T extends object>(ask: () => Promise<T>): Promise<T | Failure> {
   try {
@@ -37,7 +39,7 @@ async function answer<T extends object>(ask: () => Promise<T>): Promise<T | Fail
   } catch (error) {
     if (error instanceof Refusal) return { error: error.message };
     if (!(error instanceof PanelError)) return { error: "Ha fallado la consulta en el panel." };
-    return { error: error.status === 400 ? "El coordinador no ha podido hacer esta consulta." : DOWN };
+    return { error: error.status === 400 ? "El coordinador no ha podido hacer esta consulta." : COORDINATOR_DOWN };
   }
 }
 
@@ -47,13 +49,12 @@ const SIDES = { buy: "compra", sell: "venta" };
 const stamp = (at: number): string => `${dayOf(at)} ${hour(at)}`;
 const round = (n: number): number => Math.round(n * 100) / 100;
 
-/** El estado, con nombres que se pueden mandar: el que lleve un número de cuenta se cambia por el de su sitio, y los repetidos se numeran. */
+/** El estado, con nombres que se pueden mandar. */
 async function readState(): Promise<PanelState> {
   const state = await getState();
   if (!state) throw new PanelError("", 503);
-  const names = state.accounts.map(({ name, role }, i) =>
-    !state.accounts.some((a) => name.includes(a.account)) ? name : role === "master" ? "Maestra" : `Seguidora ${i}`);
-  return { ...state, accounts: state.accounts.map((a, i) => ({ ...a, name: names.indexOf(names[i]) === i ? names[i] : `${names[i]} (${i + 1})` })) };
+  const names = publicNames(state.accounts);
+  return { ...state, accounts: state.accounts.map((a, i) => ({ ...a, name: names[i] })) };
 }
 
 const nameIn = ({ accounts }: PanelState) => (account: string): string => accounts.find((a) => a.account === account)?.name ?? "otra cuenta";
@@ -82,7 +83,7 @@ function limits({ desde, hasta }: Span): { from: number; to: number } {
 const pending = (op: OperationView, side: SideView, state: PanelState, gone: Record<string, number>): boolean => side.status === "no_data" && awaited(op, side, state, gone);
 
 /** Lo mismo que enseña Historial en esos días. */
-async function read(span: Span): Promise<{ state: PanelState; gone: Record<string, number>; days: (keep?: (op: OperationView) => boolean) => Day[]; notes: string[] }> {
+async function read(span: Span): Promise<{ state: PanelState; gone: Record<string, number>; recovered: number; days: (keep?: (op: OperationView) => boolean) => Day[]; notes: string[] }> {
   const { from, to } = limits(span);
   const operations = await getHistory(from, to);
   const state = await readState();
@@ -95,7 +96,7 @@ async function read(span: Span): Promise<{ state: PanelState; gone: Record<strin
     waiting ? "Acaba de cerrarse alguna operación y su resultado aún no ha llegado: no está en las sumas. Se sabrá en un minuto." : "",
     lacking(state.accounts), from < recovered ? `De antes del ${dayOf(recovered)} puede faltar lo que el copiador no vio.` : "",
   ];
-  return { state, gone, days: (keep = () => true) => within(byDay(views.filter(keep), now), from, to), notes: notes.filter(Boolean) };
+  return { state, gone, recovered, days: (keep = () => true) => within(byDay(views.filter(keep), now), from, to), notes: notes.filter(Boolean) };
 }
 
 const withNotes = (notes: string[]) => (notes.length ? { avisos: notes } : {});
@@ -194,7 +195,7 @@ function sideLine(side: SideView, rows: Row[], name: string, waiting: boolean) {
 }
 
 export const operations = ({ cuenta, copiadas, desde, hasta }: Span & Filter) => answer(async () => {
-  const { state, gone, days: select, notes } = await read({ desde, hasta });
+  const { state, gone, recovered, days: select, notes } = await read({ desde, hasta });
   const name = nameIn(state);
   const account = cuenta?.trim() ? find(state, cuenta) : null;
   const own = (s: SideView) => !account || s.account === account.account;
@@ -212,10 +213,13 @@ export const operations = ({ cuenta, copiadas, desde, hasta }: Span & Filter) =>
     notes.unshift(`Hay ${all.length} operaciones y aquí solo van las ${MAX_OPERATIONS} últimas. Los totales son los de todas. Para ver las demás, pide menos días.`);
   }
   const accounts = account ? [account] : state.accounts;
+  /** Historial enseña 30 días: una anterior no tiene a dónde llevar. */
+  const reachable = (op: OperationView) =>
+    op.sides.some((s) => s.status === "open" || s.status === "unconfirmed") || Math.max(op.opened_at, ...op.sides.map((s) => s.closed_at ?? 0)) >= recovered;
   return {
     periodo: { desde, hasta }, hay: all.length, de_ellas_abiertas: howMany(days, own).de_ellas_abiertas, moneda: "USD", total: amount(days, accounts), por_cuenta: perAccount(days, accounts), ...withNotes(notes),
     operaciones: all.slice(0, MAX_OPERATIONS).map((op) => ({
-      abierta: stamp(op.opened_at), simbolo: op.symbol, sentido: SIDES[op.side],
+      ...(reachable(op) ? { ref: refOf(op) } : {}), abierta: stamp(op.opened_at), simbolo: op.symbol, sentido: SIDES[op.side],
       origen: op.kind === "master" ? "la maestra" : `abierta a mano en ${name(op.account)}`,
       cuentas: op.sides.filter(own).map((s) => sideLine(s, rows.get(op)!, name(s.account), pending(op, s, state, gone))),
     })),

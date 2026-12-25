@@ -1,3 +1,5 @@
+import { join } from "node:path";
+
 import { createOpenAI } from "@ai-sdk/openai";
 import { convertToModelMessages, createUIMessageStreamResponse, type ModelMessage, stepCountIs, streamText, toUIMessageStream } from "ai";
 import { z } from "zod";
@@ -5,6 +7,7 @@ import { z } from "zod";
 import { CHAT_ERRORS, type ChatError, chatError } from "@/assistant/errors";
 import { systemPrompt } from "@/assistant/prompt";
 import { tools } from "@/assistant/queries";
+import { unwrapped } from "@/lib/answer";
 import { readJson } from "@/server/body";
 import { PanelError } from "@/server/error";
 
@@ -30,9 +33,16 @@ const Call = z.object({
 });
 const Body = z.object({ messages: z.array(z.object({ role: z.enum(["user", "assistant"]), parts: z.array(z.discriminatedUnion("type", [Text, Call])) })).min(1) });
 
+const keyOf = () => process.env.THESYS_API_KEY?.trim();
+
+/** Si se puede preguntar y, si no, en qué archivo va la clave. */
+export function GET() {
+  return Response.json({ ready: Boolean(keyOf()), file: join(process.cwd(), ".env") });
+}
+
 export async function POST(request: Request) {
   // Se mira en cada petición, y no al cargar: sin clave el panel compila y arranca igual.
-  const apiKey = process.env.THESYS_API_KEY?.trim();
+  const apiKey = keyOf();
   if (!apiKey) return refuse("missing_key", 503);
   let messages: ModelMessage[] | null;
   try {
@@ -65,8 +75,12 @@ export async function POST(request: Request) {
 async function readMessages(request: Request): Promise<ModelMessage[] | null> {
   const body = Body.safeParse(await readJson(request, MAX_BODY));
   if (!body.success) return null;
-  // Una herramienta que el modelo se inventó se olvida: rechazarla dejaría la conversación sin salida.
-  const messages = body.data.messages.map(({ role, parts }) => ({ role, parts: parts.filter((p) => p.type === "text" || Object.hasOwn(tools, p.toolName)) }));
+  const messages = body.data.messages.map(({ role, parts }) => ({
+    role,
+    // Una herramienta que el modelo se inventó se olvida: rechazarla dejaría la conversación sin salida.
+    parts: parts.filter((p) => p.type === "text" || Object.hasOwn(tools, p.toolName))
+      .map((p) => (role === "assistant" && p.type === "text" ? { ...p, text: unwrapped(p.text) } : p)),
+  }));
   // Al parar la respuesta en mitad de una consulta, la página conserva la llamada sin resultado, y el modelo no la admite.
   const list = await convertToModelMessages(messages as Parameters<typeof convertToModelMessages>[0], { ignoreIncompleteToolCalls: true });
   return list.at(-1)?.role === "user" ? list : null;

@@ -14,7 +14,8 @@ test("con otro nombre de servidor no responde nada: página, API ni archivos", a
   const html = await (await request.get("/")).text();
   const script = html.match(/\/_next\/static\/[^"]+\.js/)![0];
   const font = html.match(/\/_next\/static\/[^"]+\.woff2/)![0];
-  for (const path of ["/", "/asistente", "/api/live", script, font, "/openui-logo.svg"]) {
+  const icon = html.match(/\/icon[^"?]*\.svg/)![0];
+  for (const path of ["/", "/asistente", "/api/live", "/api/chat", script, font, icon]) {
     expect(await status(path, "127.0.0.1:7801"), path).toBe(200);
     for (const host of ["malo.example", "malo.example:7801", "127.0.0.1"]) expect(await status(path, host), `${host}${path}`).toBe(403);
   }

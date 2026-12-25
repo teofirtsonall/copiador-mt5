@@ -87,10 +87,16 @@ export function span(op: OperationView, now: Date): string {
 
 // --- Cuentas ---
 
+/** Los nombres que se dan al asistente: el que lleve un número de cuenta se cambia por el de su sitio, y los repetidos se numeran. */
+export function publicNames(accounts: Account[]): string[] {
+  const names = accounts.map(({ name, role }, i) => (!accounts.some((a) => name.includes(a.account)) ? name : role === "master" ? "Maestra" : `Seguidora ${i}`));
+  return names.map((name, i) => (names.indexOf(name) === i ? name : `${name} (${i + 1})`));
+}
+
 /** Cuentas que se dibujan juntas, con el mismo color. */
 export type Group = { name: string; color: string; accounts: string[] };
 
-const COLORS = ["var(--c1)", "var(--c2)", "var(--c3)"];
+export const COLORS = ["var(--c1)", "var(--c2)", "var(--c3)"];
 
 /**
  * Hasta tres cuentas, cada una con su color. Con más no habría colores que distinguir ni sitio para las
