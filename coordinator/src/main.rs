@@ -2,10 +2,10 @@
 
 use std::io::BufRead;
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use coordinator::config::Settings;
+use coordinator::file::SettingsFile;
 use coordinator::{Coordinator, HELP, Result, system_clock};
 
 fn main() -> ExitCode {
@@ -20,8 +20,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<()> {
     let path = std::env::args().nth(1).unwrap_or_else(|| "config.toml".into());
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("no se pudo leer {path}: {e}"))?;
-    let settings = Settings::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+    let (file, settings) = SettingsFile::open(Path::new(&path))?;
     let port = settings.port;
     // El puerto va primero: impide que dos coordinadores usen el mismo registro.
     let listener = TcpListener::bind(("127.0.0.1", port))
@@ -30,7 +29,7 @@ fn run() -> Result<()> {
     let data = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("falta LOCALAPPDATA")?).join("copiador-mt5");
     std::fs::create_dir_all(&data)?;
     let db = data.join("registro.sqlite");
-    let coordinator = Coordinator::start(settings, &db, listener, system_clock(), Box::new(|line| println!("{line}")))?;
+    let coordinator = Coordinator::start(file, settings, &db, listener, system_clock(), Box::new(|line| println!("{line}")))?;
     println!("Coordinador en marcha en 127.0.0.1:{port}. Registro en {}", db.display());
     println!("{HELP}");
 

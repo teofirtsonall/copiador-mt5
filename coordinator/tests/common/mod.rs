@@ -3,11 +3,13 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use coordinator::config::Settings;
+use coordinator::file::{Change, SettingsFile};
 use coordinator::protocol::*;
 use coordinator::{Clock, Coordinator};
 use rusqlite::Connection;
@@ -33,44 +35,63 @@ pub struct Office {
 
 const SAME: &str = "modo = \"mismo\"";
 
-pub fn settings(slaves: &[(u64, &str)], symbol: &str) -> Settings {
+/// El texto de un `config.toml`.
+pub fn config(slaves: &[(u64, &str)], symbol: &str) -> String {
     let slave = |(a, lot): &(u64, &str)| {
         format!("[[seguidora]]\ncuenta = {a}\nservidor = \"Demo\"\nlotaje = {{ {lot} }}\n")
     };
     let slaves: String = slaves.iter().map(slave).collect();
-    Settings::parse(&format!(
+    format!(
         "clave_local = \"k\"\ndivisa = \"USD\"\n[maestra]\ncuenta = {MASTER}\nservidor = \"Demo\"\n{slaves}\
          [simbolo.{symbol}]\ndesviacion_maxima = 0.3\n"
-    ))
-    .unwrap()
+    )
+}
+
+pub fn settings(slaves: &[(u64, &str)], symbol: &str) -> Settings {
+    Settings::parse(&config(slaves, symbol)).unwrap()
 }
 
 impl Office {
     pub fn open() -> Office {
-        Office::with(settings(&[(A, SAME), (B, SAME)], "GOLD"), print_to)
+        Office::with(config(&[(A, SAME), (B, SAME)], "GOLD"), print_to)
     }
 
-    pub fn with(settings: Settings, print: fn(Arc<Mutex<Vec<String>>>) -> Print) -> Office {
+    pub fn with(config: String, print: fn(Arc<Mutex<Vec<String>>>) -> Print) -> Office {
         let started = Instant::now();
         let clock: Clock = Arc::new(move || 1_000_000 + started.elapsed().as_millis() as u64 * SPEED);
         let broker = unix() + OFFSET - clock() as i64;
         let mut office =
             Office { coordinator: None, log: Arc::default(), clock, broker, port: 0, dir: tempfile::tempdir().unwrap() };
-        office.start_with(settings, print).unwrap();
+        office.start_with(config, print).unwrap();
         office
     }
 
     pub fn start(&mut self, slaves: &[u64]) -> coordinator::Result<()> {
         let slaves: Vec<_> = slaves.iter().map(|a| (*a, SAME)).collect();
-        self.start_with(settings(&slaves, "GOLD"), print_to)
+        self.start_with(config(&slaves, "GOLD"), print_to)
     }
 
-    pub fn start_with(&mut self, settings: Settings, print: fn(Arc<Mutex<Vec<String>>>) -> Print) -> coordinator::Result<()> {
+    pub fn start_with(&mut self, config: String, print: fn(Arc<Mutex<Vec<String>>>) -> Print) -> coordinator::Result<()> {
+        std::fs::write(self.config(), config)?;
+        self.restart(print)
+    }
+
+    /// Con la configuración que haya en el archivo.
+    pub fn restart(&mut self, print: fn(Arc<Mutex<Vec<String>>>) -> Print) -> coordinator::Result<()> {
+        let (file, settings) = SettingsFile::open(&self.config())?;
         let listener = TcpListener::bind(("127.0.0.1", self.port))?;
         self.port = listener.local_addr()?.port();
         let path = self.dir.path().join("registro.sqlite");
-        self.coordinator = Some(Coordinator::start(settings, &path, listener, self.clock.clone(), print(self.log.clone()))?);
+        self.coordinator = Some(Coordinator::start(file, settings, &path, listener, self.clock.clone(), print(self.log.clone()))?);
         Ok(())
+    }
+
+    pub fn config(&self) -> PathBuf {
+        self.dir.path().join("config.toml")
+    }
+
+    pub fn change(&self, change: Change) -> Result<(), String> {
+        self.coordinator.as_ref().unwrap().change(change)
     }
 
     pub fn stop(&mut self) {
@@ -117,6 +138,7 @@ impl Office {
             account,
             next_id: account * 1_000,
             balance: 1_000.0,
+            symbols: vec!["GOLD".into()],
             broker: self.broker,
             now,
             ready_at: now + 5_000,
@@ -195,6 +217,9 @@ pub struct Inside {
     pub slippage: f64,
     /// Lo que el bróker suma al SL o TP que le piden, al redondearlo.
     pub rounding: f64,
+    /// Los que tiene su bróker, y si sus datos aún no han llegado.
+    pub symbols: Vec<String>,
+    pub mute_symbols: bool,
     /// Los símbolos pedidos con `welcome` o `symbols`, y cada `chart`.
     pub asked: Vec<String>,
     pub charts: Vec<Vec<String>>,
@@ -235,20 +260,6 @@ impl Terminal {
         let inside = Arc::new(Mutex::new(inside));
         let mut writer = stream.try_clone().unwrap();
         writer.write_all(line(&FromTerminal::Hello(hello(account))).as_bytes()).unwrap();
-        let symbol = Symbol {
-            name: "GOLD".into(),
-            min: 0.01,
-            max: 50.0,
-            step: 0.01,
-            contract_size: 100.0,
-            fok: false,
-            ioc: true,
-            digits: 2,
-            tick_size: 0.01,
-            tick_value: 1.0,
-        };
-        writer.write_all(line(&FromTerminal::Symbols { symbols: vec![symbol] }).as_bytes()).unwrap();
-
         let (reader, shared, time) = (stream.try_clone().unwrap(), inside.clone(), clock.clone());
         let mut answers = stream.try_clone().unwrap();
         thread::spawn(move || {
@@ -258,8 +269,8 @@ impl Terminal {
                     let received = FromTerminal::Received { magic: *magic, request: *request, at: time() };
                     let _ = answers.write_all(line(&received).as_bytes());
                 }
-                if let Some(result) = shared.lock().unwrap().receive(message, time()) {
-                    let _ = answers.write_all(line(&FromTerminal::Result(result)).as_bytes());
+                if let Some(answer) = shared.lock().unwrap().receive(message, time()) {
+                    let _ = answers.write_all(line(&answer).as_bytes());
                 }
             }
             shared.lock().unwrap().closed = true;
@@ -298,8 +309,12 @@ impl Terminal {
     }
 
     pub fn open(&self, id: u64, volume: f64) {
+        self.open_in("GOLD", id, volume);
+    }
+
+    pub fn open_in(&self, symbol: &str, id: u64, volume: f64) {
         let now = (self.clock)() as i64;
-        self.with(|t| t.open(id, 0, WireSide::Buy, volume, 3590.0, 3620.0, t.broker + now));
+        self.with(|t| t.open(id, 0, symbol, WireSide::Buy, volume, 3590.0, 3620.0, t.broker + now));
     }
 
     pub fn close(&self, id: u64) {
@@ -318,8 +333,8 @@ impl Terminal {
 
 impl Inside {
     #[allow(clippy::too_many_arguments)]
-    fn open(&mut self, id: u64, magic: u64, side: WireSide, volume: f64, sl: f64, tp: f64, opened_at: i64) {
-        let symbol = "GOLD".into();
+    fn open(&mut self, id: u64, magic: u64, symbol: &str, side: WireSide, volume: f64, sl: f64, tp: f64, opened_at: i64) {
+        let symbol = symbol.into();
         let price = 3600.0 + self.slippage;
         self.positions.push(Position { id: Id(id), magic: Id(magic), symbol, side, volume, price, sl, tp, opened_at, current: price, profit: 0.0 });
         self.history.push(History { position: Id(id), magic: Id(magic), volume_in: volume, volume_out: 0.0 });
@@ -327,7 +342,7 @@ impl Inside {
 
     /// Una posición que no es de la maestra ni del copiador.
     pub fn open_by_hand(&mut self, id: u64) {
-        self.open(id, 0, WireSide::Buy, 0.02, 0.0, 0.0, self.broker + self.now as i64);
+        self.open(id, 0, "GOLD", WireSide::Buy, 0.02, 0.0, 0.0, self.broker + self.now as i64);
     }
 
     pub fn reduce(&mut self, id: u64, remaining: f64) {
@@ -387,7 +402,7 @@ impl Inside {
         }
     }
 
-    fn receive(&mut self, message: ToTerminal, now: u64) -> Option<OrderResult> {
+    fn receive(&mut self, message: ToTerminal, now: u64) -> Option<FromTerminal> {
         match message {
             ToTerminal::Ack { seq } => self.acks = seq,
             ToTerminal::Track { positions, magics, .. } => self.tracked = (positions, magics),
@@ -395,9 +410,12 @@ impl Inside {
             ToTerminal::Order(order) => {
                 self.orders.push(order.clone());
                 let result = (!self.frozen).then(|| self.execute(order, now));
-                return result.filter(|_| !self.mute_results);
+                return result.filter(|_| !self.mute_results).map(FromTerminal::Result);
             }
-            ToTerminal::Welcome { symbols, .. } | ToTerminal::Symbols { symbols } => self.asked = symbols,
+            ToTerminal::Welcome { symbols, .. } | ToTerminal::Symbols { symbols } => {
+                self.asked = symbols;
+                return (!self.mute_symbols).then(|| self.specs());
+            }
             ToTerminal::Chart { symbols } => self.charts.push(symbols),
             ToTerminal::ClosedSince { since } => {
                 self.requests.push(since);
@@ -408,11 +426,28 @@ impl Inside {
         None
     }
 
+    /// Los datos de los pedidos que tiene su bróker.
+    pub fn specs(&self) -> FromTerminal {
+        let spec = |name: &String| Symbol {
+            name: name.clone(),
+            min: 0.01,
+            max: 50.0,
+            step: 0.01,
+            contract_size: 100.0,
+            fok: false,
+            ioc: true,
+            digits: 2,
+            tick_size: 0.01,
+            tick_value: 1.0,
+        };
+        FromTerminal::Symbols { symbols: self.asked.iter().filter(|s| self.symbols.contains(s)).map(spec).collect() }
+    }
+
     pub fn execute(&mut self, order: WireOrder, now: u64) -> OrderResult {
         match order.command {
-            WireCommand::Open { side, volume, sl, tp, .. } => {
+            WireCommand::Open { symbol, side, volume, sl, tp, .. } => {
                 self.next_id += 1;
-                self.open(self.next_id, order.magic.0, side, volume, sl, tp, self.broker + now as i64);
+                self.open(self.next_id, order.magic.0, &symbol, side, volume, sl, tp, self.broker + now as i64);
             }
             WireCommand::Close { position } => self.reduce(position.0, 0.0),
             WireCommand::Reduce { position, remaining } => self.reduce(position.0, remaining),

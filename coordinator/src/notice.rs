@@ -2,7 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use copier_core::{AccountId, Notice, PositionId, Reason, RestoreError, Side, Source, TradeId, TradeState};
+use copier_core::{
+    AccountId, Config, LotMode, Notice, PositionId, Price, Reason, RestoreError, Side, Source, TradeId, TradeState, UNIT,
+};
+
+use crate::file::Change;
 
 /// De dónde salen los nombres de los avisos del panel.
 pub struct Names<'a> {
@@ -84,6 +88,45 @@ pub fn copied(position: PositionId, accounts: &[AccountId], slaves: usize, names
         _ => accounts.iter().map(|a| names.account(*a)).collect::<Vec<_>>().join(", "),
     };
     format!("{} copiada en {place}.", names.operation(position))
+}
+
+/// Un ajuste recién cambiado; `old` es lo que había, y `who`, cómo se llama a cada cuenta.
+pub fn changed(change: &Change, old: &Config, who: &dyn Fn(AccountId) -> String) -> String {
+    match change {
+        Change::Pause { account: None, paused: true } => "Copiado en pausa: no se copian operaciones nuevas.".into(),
+        Change::Pause { account: None, paused: false } => {
+            let paused: Vec<String> = old.slaves.iter().filter(|s| s.paused).map(|s| who(s.account)).collect();
+            let still = if paused.is_empty() { String::new() } else { format!(" Sigue en pausa: {}.", paused.join(", ")) };
+            format!("Copiado reanudado.{still}")
+        }
+        Change::Pause { account: Some(account), paused: true } => {
+            format!("{}: en pausa. No copia operaciones nuevas.", who(*account))
+        }
+        Change::Pause { account: Some(account), paused: false } if old.paused => {
+            format!("{}: se quita su pausa, pero sigue la general.", who(*account))
+        }
+        Change::Pause { account: Some(account), paused: false } => format!("{}: vuelve a copiar.", who(*account)),
+        Change::Lot { account, lot: LotMode::Same } => format!("{}: el mismo lote que la maestra.", who(*account)),
+        Change::Lot { account, lot: LotMode::Proportional } => format!("{}: lote proporcional al saldo.", who(*account)),
+        Change::Lot { account, lot: LotMode::Multiplier(factor) } => {
+            format!("{}: lote × {}.", who(*account), decimal(*factor))
+        }
+        Change::Symbol { name, max_deviation, aliases } => {
+            let added = if old.symbols.contains_key(name) { "" } else { " añadido" };
+            let renamed = old.slaves.iter().filter(|s| s.symbols.get(name) != aliases.get(&s.account));
+            let renamed: String = renamed
+                .map(|s| format!("; en {} se llama {}", who(s.account), aliases.get(&s.account).unwrap_or(name)))
+                .collect();
+            format!("{name}{added}: diferencia máxima {}{renamed}.", decimal(Price::new(*max_deviation).0 as u64))
+        }
+    }
+}
+
+/// Con coma y al menos dos decimales.
+fn decimal(units: u64) -> String {
+    let decimals = format!("{:08}", units % UNIT);
+    let (first, rest) = decimals.split_at(2);
+    format!("{},{first}{}", units / UNIT, rest.trim_end_matches('0'))
 }
 
 /// Para la consola.

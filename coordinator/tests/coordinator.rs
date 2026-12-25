@@ -230,7 +230,7 @@ fn if_the_record_cannot_be_written_nothing_is_sent_and_it_stops() {
 fn a_blocked_console_does_not_stop_the_copies() {
     // Seleccionar texto en la consola de Windows puede detener lo que se escribe en ella.
     let blocked: fn(_) -> Print = |_| Box::new(|_| sleep(Duration::from_secs(3_600)));
-    let office = Office::with(settings(&[(A, "modo = \"mismo\"")], "GOLD"), blocked);
+    let office = Office::with(config(&[(A, "modo = \"mismo\"")], "GOLD"), blocked);
     let (master, a) = (office.terminal(MASTER), office.terminal(A));
     sleep(Duration::from_millis(1_300));
     master.open(1, 0.5);
@@ -248,7 +248,7 @@ fn an_open_copy_is_followed_even_if_its_symbol_was_removed() {
     office.stop();
     [master, a, b].into_iter().for_each(Terminal::disconnect);
     let same = "modo = \"mismo\"";
-    office.start_with(settings(&[(A, same), (B, same)], "EURUSD"), print_to).unwrap();
+    office.start_with(config(&[(A, same), (B, same)], "EURUSD"), print_to).unwrap();
     let a = office.terminal(A);
     a.with(|t| (t.positions, t.history) = (positions, history));
     eventually("pide los datos del símbolo", || a.with(|t| t.asked == ["EURUSD", "GOLD"]));
@@ -307,7 +307,7 @@ fn both_prices_and_the_reception_are_recorded() {
 #[test]
 fn lot_modes_and_manual_positions_are_respected() {
     let lots = [(A, "modo = \"multiplicador\", factor = 0.5"), (B, "modo = \"proporcional\"")];
-    let office = Office::with(settings(&lots, "GOLD"), print_to);
+    let office = Office::with(config(&lots, "GOLD"), print_to);
     let [master, a, b] = office.staffed();
     b.with(|t| t.balance = 250.0);
     a.open(900, 1.0); // manual: ocupa la cuenta

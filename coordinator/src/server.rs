@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::Result;
 use crate::config::Settings;
 use crate::engine::{Engine, Message};
+use crate::file::{Change, SettingsFile};
 use crate::history::{Archive, Queries};
 use crate::panel::{self, FromPanel, PanelAction, PanelHello, PanelLink, Request, reply};
 use crate::protocol::{FromTerminal, ToTerminal, line};
@@ -42,6 +43,7 @@ pub fn system_clock() -> Clock {
 pub struct Coordinator {
     console: Console,
     engine: JoinHandle<Result<()>>,
+    writer: JoinHandle<()>,
     printer: JoinHandle<()>,
 }
 
@@ -58,8 +60,9 @@ impl Console {
 }
 
 impl Coordinator {
-    /// Recupera el registro y empieza a atender conexiones.
+    /// Recupera el registro y empieza a atender conexiones. `settings` es lo que se leyó de `file`.
     pub fn start(
+        mut file: SettingsFile,
         settings: Settings,
         db: &Path,
         listener: TcpListener,
@@ -69,15 +72,21 @@ impl Coordinator {
         // En su propio hilo: una consola bloqueada no puede detener las copias.
         let (lines, printer) = channel();
         let visitors = Visitors { key: settings.key.clone(), archive: Arc::new(Archive::new(db.into(), &settings)) };
-        let engine = Engine::new(settings, db, clock, lines)?;
+        let (save, changes) = channel();
+        let engine = Engine::new(settings, db, clock, lines, save)?;
         let printer = thread::spawn(move || printer.into_iter().for_each(print));
         let address = listener.local_addr()?;
         let (tx, rx) = channel();
         let stopped = Arc::new(AtomicBool::new(false));
         let (accept_tx, accept_stopped) = (tx.clone(), stopped.clone());
         thread::spawn(move || accept(listener, accept_tx, &accept_stopped, Arc::new(visitors)));
+        let saved = tx.clone();
+        let writer = thread::spawn(move || {
+            let results = changes.into_iter().map(|change| Message::Saved(file.apply(&change)));
+            results.for_each(|result| _ = saved.send(result));
+        });
         let engine = thread::spawn(move || run(engine, rx, &stopped, address));
-        Ok(Coordinator { console: Console(tx), engine, printer })
+        Ok(Coordinator { console: Console(tx), engine, writer, printer })
     }
 
     pub fn console(&self) -> Console {
@@ -88,6 +97,13 @@ impl Coordinator {
         self.console.command(text)
     }
 
+    /// Espera a que el cambio esté guardado y aplicado, o dice por qué no.
+    pub fn change(&self, change: Change) -> std::result::Result<(), String> {
+        let (reply, answer) = channel();
+        let _ = self.console.0.send(Message::Change(change, Box::new(move |result| _ = reply.send(result))));
+        answer.recv().unwrap_or_else(|_| Err("El coordinador está parado".into()))
+    }
+
     pub fn stop(self) -> Result<()> {
         self.command("salir");
         self.wait()
@@ -96,6 +112,7 @@ impl Coordinator {
     /// Espera a que termine, por el comando `salir` o por un error.
     pub fn wait(self) -> Result<()> {
         let result = self.engine.join().unwrap_or_else(|_| Err("fallo interno del coordinador".into()));
+        let _ = self.writer.join(); // que no se quede a medias lo que esté guardando
         let _ = self.printer.join(); // que no se pierdan las últimas líneas
         result
     }

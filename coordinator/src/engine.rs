@@ -12,6 +12,7 @@ use copier_core::{
 
 use crate::Result;
 use crate::config::Settings;
+use crate::file::Change;
 use crate::notice::{self, Names};
 use crate::panel::{PanelHello, PanelLink, Panels, Request};
 use crate::protocol::{self, ClosedPosition, FromTerminal, Hello, Role, ToTerminal};
@@ -28,6 +29,9 @@ const NOTICES_SHOWN: usize = 20;
 
 pub const HELP: &str = "Comandos: estado | terminar <operación> <seguidora> | salir";
 
+/// Recibe si un cambio de ajustes se guardó y se aplicó, o por qué no.
+pub type Answer = Box<dyn FnOnce(std::result::Result<(), String>) + Send>;
+
 pub enum Message {
     Hello(u64, Hello, Link),
     Terminal(u64, std::result::Result<FromTerminal, String>),
@@ -38,10 +42,17 @@ pub enum Message {
     /// Algo que decir en la consola.
     Log(String),
     Command(String, Sender<String>),
+    Change(Change, Answer),
+    /// Cómo acabó de guardarse el cambio en curso.
+    Saved(std::result::Result<Settings, String>),
 }
 
 pub struct Engine {
+    /// Sus reglas son siempre las mismas que las de `state`: cambian a la vez, en `configure`.
     settings: Settings,
+    /// Los cambios de ajustes, en orden. El primero se está guardando, en otro hilo: el disco no frena la copia.
+    changes: VecDeque<(Change, Answer)>,
+    save: Sender<Change>,
     /// Solo está vacío mientras `step` lo usa.
     state: Option<State>,
     store: Store,
@@ -79,12 +90,14 @@ struct Connection {
 }
 
 impl Engine {
-    pub fn new(settings: Settings, db: &Path, clock: Clock, print: Sender<String>) -> Result<Engine> {
+    pub fn new(settings: Settings, db: &Path, clock: Clock, print: Sender<String>, save: Sender<Change>) -> Result<Engine> {
         let (store, trades) = Store::open(db)?;
         let state = State::restore(settings.rules.clone(), trades, clock()).map_err(|e| notice::restore_error(&e))?;
         let recent = store.notices(NOTICES_SHOWN).unwrap_or_default().into();
         Ok(Engine {
             settings,
+            changes: VecDeque::new(),
+            save,
             state: Some(state),
             store,
             clock,
@@ -140,6 +153,8 @@ impl Engine {
                         return Ok(());
                     }
                 }
+                Ok(Message::Change(change, answer)) => self.change(change, answer),
+                Ok(Message::Saved(result)) => self.settings_saved(result)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -308,6 +323,50 @@ impl Engine {
     fn reject_message(&mut self, account: AccountId, error: &str) -> Result<()> {
         self.log(&format!("Mensaje no válido de la cuenta {}: {error}. Se desconecta", account.0))?;
         self.drop_connection(account)
+    }
+
+    // --- Ajustes ---
+
+    /// Se contesta cuando esté guardado y aplicado, o al fallar. Cada uno espera a que termine el anterior.
+    fn change(&mut self, change: Change, answer: Answer) {
+        self.changes.push_back((change, answer));
+        if self.changes.len() == 1 {
+            self.save_next();
+        }
+    }
+
+    fn save_next(&self) {
+        if let Some((change, _)) = self.changes.front() {
+            let _ = self.save.send(change.clone());
+        }
+    }
+
+    fn settings_saved(&mut self, result: std::result::Result<Settings, String>) -> Result<()> {
+        let Some((change, answer)) = self.changes.pop_front() else { return Ok(()) };
+        let result = match result {
+            Ok(settings) => {
+                self.configure(&change, settings)?;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        answer(result);
+        self.save_next();
+        Ok(())
+    }
+
+    fn configure(&mut self, change: &Change, settings: Settings) -> Result<()> {
+        if settings.rules == self.settings.rules {
+            return Ok(()); // ya estaba así
+        }
+        let old = std::mem::replace(&mut self.settings, settings).rules;
+        self.input(Input::Configure { config: self.settings.rules.clone() })?;
+        for account in self.connections.keys().copied().collect::<Vec<_>>() {
+            self.update_symbols(account);
+        }
+        self.log(&notice::changed(change, &old, &|account| format!("Cuenta {}", account.0)))?;
+        self.remember(unix_ms()?, notice::changed(change, &old, &|account| self.settings.names[&account].clone()));
+        Ok(())
     }
 
     // --- Reglas ---
@@ -571,5 +630,50 @@ impl Engine {
             lines.push(format!("operación {}: {} en {slave}", trade.id.position.0, notice::state(trade.state)));
         }
         lines.join("\n")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+    use std::thread;
+
+    use super::*;
+
+    const CONFIG: &str = "clave_local = 'k'\ndivisa = 'USD'\nmaestra = { cuenta = 1001, servidor = 'D' }\nsimbolo = {}\n\
+                          [[seguidora]]\ncuenta = 2001\nservidor = 'D'\nlotaje = { modo = 'mismo' }\n";
+
+    #[test]
+    fn changes_are_saved_one_at_a_time_and_the_engine_goes_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let ((print, _lines), (save, saving), (tx, rx)) = (channel(), channel(), channel());
+        let settings = Settings::parse(CONFIG).unwrap();
+        let engine = Engine::new(settings.clone(), &dir.path().join("r.sqlite"), Arc::new(|| 1), print, save).unwrap();
+        let engine = thread::spawn(move || engine.run(rx));
+        let (answer, answers) = channel();
+        for (name, paused) in [("uno", true), ("dos", false)] {
+            let answer = answer.clone();
+            let change = Change::Pause { account: None, paused };
+            tx.send(Message::Change(change, Box::new(move |result| answer.send((name, result)).unwrap()))).unwrap();
+        }
+        let command = |text: &str| {
+            let (reply, answer) = channel();
+            tx.send(Message::Command(text.into(), reply)).unwrap();
+            answer.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        // Nadie termina de guardar el primero: el motor sigue, y el segundo espera su turno.
+        command("estado");
+        assert!(matches!(saving.try_recv(), Ok(Change::Pause { paused: true, .. })));
+        assert!(saving.try_recv().is_err() && answers.try_recv().is_err());
+        tx.send(Message::Saved(Err("disco lleno".into()))).unwrap();
+        command("estado");
+        assert_eq!(answers.try_recv(), Ok(("uno", Err("disco lleno".into()))));
+        assert!(matches!(saving.try_recv(), Ok(Change::Pause { paused: false, .. })) && answers.try_recv().is_err());
+        tx.send(Message::Saved(Ok(settings))).unwrap();
+        command("estado");
+        assert_eq!(answers.try_recv(), Ok(("dos", Ok(()))));
+        command("salir");
+        engine.join().unwrap().unwrap();
     }
 }

@@ -23,7 +23,7 @@ const MAX_PANELS: usize = 8;
 const MAX_ID: usize = 100;
 /// Símbolos que puede mirar cada panel, y las letras de cada uno en MT5.
 const MAX_SYMBOLS: usize = 8;
-const MAX_NAME: usize = 31;
+pub(crate) const MAX_NAME: usize = 31;
 const CANDLES_KEPT: usize = 120;
 const STATE_EVERY: Duration = Duration::from_millis(250);
 /// Aunque nada cambie se manda uno cada 2 s: así el panel sabe que seguimos vivos. Se mira cada

@@ -95,9 +95,8 @@ fn chart(id: &str, symbols: &str) -> String {
 /// GOLD y EURUSD configurados.
 fn two_symbols() -> Office {
     let same = "modo = \"mismo\"";
-    let mut settings = settings(&[(A, same), (B, same)], "GOLD");
-    settings.rules.symbols.insert("EURUSD".into(), Price::new(0.001));
-    Office::with(settings, print_to)
+    let config = config(&[(A, same), (B, same)], "GOLD") + "[simbolo.EURUSD]\ndesviacion_maxima = 0.001\n";
+    Office::with(config, print_to)
 }
 
 fn statuses_of(state: &PanelState) -> Vec<(String, CopyStatus)> {
@@ -607,7 +606,7 @@ fn the_panel_is_told_once_that_every_slave_copied() {
 
 #[test]
 fn the_only_slave_is_not_counted() {
-    let office = Office::with(settings(&[(A, "modo = \"mismo\"")], "GOLD"), print_to);
+    let office = Office::with(config(&[(A, "modo = \"mismo\"")], "GOLD"), print_to);
     let [master, _a] = [MASTER, A].map(|x| office.terminal(x));
     sleep(Duration::from_millis(1_300));
     let panel = Panel::open(&office, false);

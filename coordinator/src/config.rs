@@ -7,10 +7,12 @@ use serde::Deserialize;
 
 use crate::Result;
 
+/// Lo que el Bloc de notas puede poner al principio.
+pub(crate) const BOM: &str = "\u{feff}";
 const EXAMPLE_KEY: &str = "cambia-este-texto";
 const MAX_SLAVES: usize = 10;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub port: u16,
     pub key: String,
@@ -29,6 +31,9 @@ struct File {
     puerto: u16,
     clave_local: String,
     divisa: String,
+    /// La pausa general.
+    #[serde(default)]
+    pausada: bool,
     maestra: Master,
     seguidora: Vec<Slave>,
     simbolo: BTreeMap<String, Symbol>,
@@ -55,6 +60,8 @@ struct Slave {
     lotaje: Lot,
     #[serde(default)]
     simbolos: BTreeMap<String, String>,
+    #[serde(default)]
+    pausada: bool,
 }
 
 #[derive(Deserialize)]
@@ -71,9 +78,32 @@ struct Symbol {
     desviacion_maxima: f64,
 }
 
+/// Cero si no es un factor posible.
+pub fn multiplier(factor: f64) -> LotMode {
+    LotMode::Multiplier((factor * UNIT as f64).round() as u64)
+}
+
+/// Los errores de `toml` citan la línea o el valor, y pueden ser los de la clave.
+fn explain(text: &str, error: &toml::de::Error) -> String {
+    let mut message = error.message().replace('\n', ", ");
+    if message.starts_with("invalid type") || message.starts_with("invalid value") {
+        message = match message.rsplit_once("expected ") {
+            Some((_, expected)) => format!("valor no válido, se espera {expected}"),
+            None => "valor no válido".into(),
+        };
+    }
+    // Lo que falta en el archivo señala su principio, o la tabla entera: ahí la línea no ayuda.
+    let line = error.span().filter(|span| span.end > 0).and_then(|span| Some((text.get(..span.start)?, text.get(span)?)));
+    match line.filter(|(_, wrong)| !wrong.trim_end().contains('\n')) {
+        Some((before, _)) => format!("línea {}: {message}", before.matches('\n').count() + 1),
+        None => message,
+    }
+}
+
 impl Settings {
     pub fn parse(text: &str) -> Result<Settings> {
-        let file: File = toml::from_str(text)?;
+        let text = text.strip_prefix(BOM).unwrap_or(text);
+        let file: File = toml::from_str(text).map_err(|e| explain(text, &e))?;
         if file.clave_local.trim().is_empty() || file.clave_local == EXAMPLE_KEY {
             return Err("clave_local: escribe un texto propio, distinto del ejemplo".into());
         }
@@ -98,14 +128,12 @@ impl Settings {
             let lot = match slave.lotaje {
                 Lot::Mismo {} => LotMode::Same,
                 Lot::Proporcional {} => LotMode::Proportional,
-                Lot::Multiplicador { factor } if factor > 0.0 && factor <= 100.0 => {
-                    LotMode::Multiplier((factor * UNIT as f64).round() as u64)
-                }
+                Lot::Multiplicador { factor } if factor > 0.0 && factor <= 100.0 => multiplier(factor),
                 Lot::Multiplicador { factor } => {
                     return Err(format!("la cuenta {} tiene un factor no válido: {factor}", account.0).into());
                 }
             };
-            slaves.push(SlaveConfig { account, lot, symbols: slave.simbolos, paused: false });
+            slaves.push(SlaveConfig { account, lot, symbols: slave.simbolos, paused: slave.pausada });
         }
 
         let mut symbols = BTreeMap::new();
@@ -121,7 +149,7 @@ impl Settings {
             currency: file.divisa,
             servers,
             names,
-            rules: Config { master, slaves, symbols, paused: false },
+            rules: Config { master, slaves, symbols, paused: file.pausada },
         })
     }
 
