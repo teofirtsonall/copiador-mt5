@@ -1,9 +1,9 @@
 import "@openuidev/react-ui/styles/index.css";
 
-import CloudChat from "@/components/cloud-chat";
+import { Chat } from "@/components/asistente/Chat";
 
 export const dynamic = "force-dynamic";
 
 export default function Page() {
-  return <CloudChat />;
+  return <Chat />;
 }

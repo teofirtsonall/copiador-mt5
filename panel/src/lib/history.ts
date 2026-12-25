@@ -1,5 +1,6 @@
-import type { Copy, Operation, OperationSide, PanelState } from "@/lib/types";
+import type { Account, Copy, Operation, OperationSide, PanelState } from "@/lib/types";
 
+import { listed } from "./format";
 import { openIn } from "./live";
 import { copyPosition, foreign } from "./operar";
 
@@ -42,6 +43,9 @@ export function startOf(day: string): number {
 
 /** El principio de otro día. Con fechas y no con 24 horas: los de cambio de hora tienen 23 o 25. */
 const startIn = (now: Date, days: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days).getTime();
+
+/** El principio del día siguiente. */
+export const endOf = (day: string): number => startIn(new Date(startOf(day)), 1);
 
 const WEEK = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 const MONTH = new Intl.DateTimeFormat("es-ES", { month: "short" });
@@ -87,6 +91,25 @@ export function byDay(ops: OperationView[], now: Date = new Date()): Day[] {
     }
   }
   return [...days.values()].sort((a, b) => a.day.localeCompare(b.day));
+}
+
+/** Los que caen en `[from, to)`. */
+export const within = (days: Day[], from: number, to: number): Day[] => days.filter((d) => startOf(d.day) >= from && startOf(d.day) < to);
+
+/** Las de esos días, sin repetir: una cerrada en dos días tiene dos filas, pero es una. */
+export const operationsIn = (days: Day[]): OperationView[] => [...new Set(days.flatMap((d) => d.rows.map((r) => r.operation)))];
+
+/** En cuántas participó una cuenta: las de la maestra que le tocaban, las que copió y las abiertas a mano. */
+export function counts(operations: OperationView[], account: string): { all: number; copies: number; copied: number; manual: number } {
+  const own = operations.flatMap((op) => op.sides.filter((s) => s.account === account).map((s) => ({ kind: op.kind, copied: s.status !== "not_copied" })));
+  const copies = own.filter((s) => s.kind === "master");
+  return { all: own.length, copies: copies.length, copied: copies.filter((s) => s.copied).length, manual: own.length - copies.length };
+}
+
+/** Lo que aún puede faltar por no haberse recuperado. */
+export function lacking(accounts: Account[]): string {
+  const [here, away] = [true, false].map((up) => accounts.filter((a) => !a.recovered && a.up === up).map((a) => a.name));
+  return [here.length ? "Recuperando el historial de MT5…" : "", away.length ? `Falta conectar ${listed(away)}: puede haber operaciones suyas.` : ""].filter(Boolean).join(" ");
 }
 
 /** Las de esos días, juntas. Una operación con filas en dos días no pierde el mismo resultado dos veces. */

@@ -256,7 +256,7 @@ function imports(text: string): string[] {
 }
 
 /** Lo que el código del asistente no puede contener: pedir a mano la conexión que da órdenes, o su ruta. */
-const FORBIDDEN = new RegExp(`sharedLink\\b(?!${GAP}${QUOTE}read${QUOTE}\\s*\\)| *[,}])|new\\s+Link\\b|api/action|copiadorLinks|server/(?:link|command)`);
+const FORBIDDEN = new RegExp(`sharedLink\\b(?!${GAP}${QUOTE}read${QUOTE}\\s*\\)| *[,}])|new\\s+Link\\b|api/action|copiadorLinks|server/(?:link|command)|\\b(?:import|require)\\s*\\((?!${GAP}${QUOTE})`);
 
 /** Todo lo que acaba cargando ese archivo. Falla si no encuentra uno: podría ser justo el que importa. */
 function reached(...starts: string[]): string[] {
@@ -286,20 +286,21 @@ test("las comprobaciones del código ven cualquier forma de escribirlo", () => {
   expect(imports('import a from "zod"; import b from "@openuidev/react-ui"; import c from "./c"')).toEqual(["./c"]);
   const bad = [
     'sharedLink("command")', "sharedLink('command')", "sharedLink(`command`)", "sharedLink(kind)", 'sharedLink(/* "read" */ "command")', "sharedLink\n(kind)",
-    "const f = sharedLink;", "new Link(x)", "new  Link(x)", 'fetch("/api/action")', "globalThis.copiadorLinks", 'globalThis["copiadorLinks"]', 'from "@/server/link"', "from '../../server/link'",
+    "const f = sharedLink;", "new Link(x)", "new  Link(x)", 'fetch("/api/action")', "globalThis.copiadorLinks", 'globalThis["copiadorLinks"]', 'from "@/server/link"', "from '../../server/link'", "import(name)", "import (/* a */ name)", "require(name)",
   ];
   for (const text of bad) expect(text).toMatch(FORBIDDEN);
-  for (const text of ['sharedLink("read")', "sharedLink('read')", 'import { sharedLink } from "./link"']) expect(text).not.toMatch(FORBIDDEN);
+  for (const text of ['sharedLink("read")', "sharedLink('read')", 'import { sharedLink } from "./link"', 'import("./link")', "import(/* a */ './link')"]) expect(text).not.toMatch(FORBIDDEN);
 });
 
 test("ningún archivo que use read.ts llega a command.ts", () => {
   expect(reached("server/read.ts")).toEqual(["lib/types.ts", "server/config.ts", "server/error.ts", "server/link.ts", "server/read.ts"]);
 });
 
-test("el asistente no puede llegar a la conexión que da órdenes", () => {
-  const assistant = sources.filter((p) => /^(app\/api\/(chat|frontend-token)|app\/asistente|lib\/tools)\b/.test(p) && !p.includes(".test."));
-  expect(assistant).toEqual(expect.arrayContaining(["app/api/chat/route.ts", "app/asistente/page.tsx", "lib/tools.ts", "lib/tools/get-weather.ts"]));
+test("ningún archivo alcanzable desde src/assistant, la página o api/chat importa command.ts", () => {
+  const assistant = sources.filter((p) => /^(assistant|app\/api\/chat|app\/asistente)\//.test(p) && !p.includes(".test."));
+  expect(assistant).toEqual(expect.arrayContaining(["app/api/chat/route.ts", "app/asistente/page.tsx", "assistant/prompt.ts", "assistant/queries.ts"]));
   const code = reached(...assistant);
+  expect(code).toEqual(expect.arrayContaining(["server/read.ts", "lib/history.ts"])); // el recorrido llega hasta el final
   expect(code).not.toContain("server/command.ts");
   // Tampoco pidiéndosela a `link.ts`, donde él las guarda o por la ruta del panel.
   for (const file of code) {
@@ -310,6 +311,14 @@ test("el asistente no puede llegar a la conexión que da órdenes", () => {
   expect(uses((text) => new RegExp(`sharedLink${GAP}(?!${QUOTE}read${QUOTE})${QUOTE}`).test(text))).toEqual(["server/command.ts"]);
   expect(uses((text) => /new\s+Link\b/.test(text))).toEqual(["server/link.ts"]);
   expect(uses((text) => text.includes("copiadorLinks"))).toEqual(["server/link.ts"]);
+});
+
+test("la plantilla ya no guarda conversaciones", () => {
+  expect(sources.filter((p) => /frontend-token|chat-history|use-persisted-model|lib\/(models|openui|tools)\b/.test(p))).toEqual([]);
+  for (const file of sources.filter((p) => !p.includes(".test."))) {
+    expect(readFileSync(join(SRC, file), "utf8"), file).not.toMatch(/useOpenuiCloudStorage|restStorage|storage=|frontend-token|@openuidev\/server|localStorage|sessionStorage|indexedDB/);
+  }
+  expect(readFileSync(join(SRC, "../package.json"), "utf8")).not.toContain("@openuidev/server");
 });
 
 test("/api/history espera un momento si su conexión aún no ha vuelto", async () => {

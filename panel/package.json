@@ -22,7 +22,6 @@
     "@openuidev/react-headless": "0.20.8",
     "@openuidev/react-lang": "1.4.1",
     "@openuidev/react-ui": "0.20.8",
-    "@openuidev/server": "^0.9.4",
     "ai": "^7.0.111",
     "next": "^16.3.0",
     "react": "19.2.3",

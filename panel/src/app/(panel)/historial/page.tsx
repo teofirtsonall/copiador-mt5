@@ -8,11 +8,9 @@ import { Summary } from "@/components/historial/Summary";
 import { Table } from "@/components/historial/Table";
 import { useHistory } from "@/components/useHistory";
 import { useLive } from "@/components/useLive";
-import { YEAR, byDay, dayName, dayOf, lookBack, type OperationView, type Period, range, startOf } from "@/lib/history";
-import { listed } from "@/lib/format";
+import { YEAR, byDay, dayName, dayOf, lacking, lookBack, type OperationView, type Period, range, within } from "@/lib/history";
 import { stale } from "@/lib/live";
 import { groupsOf } from "@/lib/story";
-import type { PanelState } from "@/lib/types";
 
 const LABEL: Record<Period, string> = { today: "Hoy", "5d": "Últimos 5 días", "30d": "Últimos 30 días" };
 
@@ -22,12 +20,6 @@ function none(period: Period, covered: number): string {
   if (period === "30d") return "No hay operaciones en los últimos 30 días.";
   if (covered >= YEAR) return "El copiador no tiene operaciones guardadas del último año.";
   return `El copiador no tiene operaciones guardadas de los últimos ${covered} días. Más atrás no se ha podido mirar.`;
-}
-
-/** Lo que aún puede faltar por no haberse recuperado. */
-function lacking({ accounts }: PanelState): string {
-  const [here, away] = [true, false].map((up) => accounts.filter((a) => !a.recovered && a.up === up).map((a) => a.name));
-  return [here.length ? "Recuperando el historial de MT5…" : "", away.length ? `Falta conectar ${listed(away)}: puede haber operaciones suyas.` : ""].filter(Boolean).join(" ");
 }
 
 const key = (op: OperationView) => `${op.account} ${op.position}`;
@@ -45,12 +37,12 @@ export default function Historial() {
 
   // Sin conexión puede cambiar el día: lo abierto se queda en el último en que se supo de ello.
   const [now, seen] = [new Date(live.now), new Date(state.at)];
-  const lack = lacking(state);
+  const lack = lacking(state.accounts);
   let days = null;
   if (operations && !(period === "today" && dayOf(live.now) !== dayOf(state.at))) {
     const since = lookBack(covered, seen).from;
     const { from, to } = range(period, seen, operations, since);
-    days = byDay(operations, seen).filter((d) => startOf(d.day) >= Math.max(from, since) && startOf(d.day) < to);
+    days = within(byDay(operations, seen), Math.max(from, since), to);
     if (!days.length && lack) days = null; // no se sabe si no hay
   }
   const picked = days?.find((d) => d.day === day);

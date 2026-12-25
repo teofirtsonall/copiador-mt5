@@ -1,94 +1,51 @@
-import librarySpec from "@/generated/spec.json";
 import { createOpenAI } from "@ai-sdk/openai";
-import { generateSystemPrompt } from "@openuidev/lang-core";
-import {
-  convertToModelMessages,
-  createUIMessageStreamResponse,
-  stepCountIs,
-  streamText,
-  toUIMessageStream,
-  type UIMessage,
-} from "ai";
+import { convertToModelMessages, createUIMessageStreamResponse, type ModelMessage, stepCountIs, streamText, toUIMessageStream, type UIMessage } from "ai";
 
-import { requiredEnv } from "@/lib/env";
-import { storeTurn } from "@/lib/chat-history";
-import { resolveRequestedModel } from "@/lib/models";
-import { ownsThread } from "@/lib/openui";
-import { appTools } from "@/lib/tools";
-
-// The generated spec carries the library and its prompt options; generateSystemPrompt takes them separately.
-const { promptOptions, ...library } = librarySpec;
+import { CHAT_ERRORS, type ChatError, chatError } from "@/assistant/errors";
+import { systemPrompt } from "@/assistant/prompt";
+import { tools } from "@/assistant/queries";
 
 export const runtime = "nodejs";
 
-const apiKey = requiredEnv("THESYS_API_KEY");
-const openai = createOpenAI({ baseURL: "https://api.thesys.dev/v1", apiKey });
+/** Lo elige el servidor: lo que mande el navegador no cuenta. */
+const MODEL = "google/gemini-4-hydrogen-free";
 
-export async function POST(req: Request) {
-  const {
-    messages,
-    threadId,
-    model: requestedModel,
-  } = (await req.json()) as {
-    messages?: UIMessage[];
-    threadId?: string;
-    model?: unknown;
-  };
-
-  if (!Array.isArray(messages) || messages.length === 0) {
-    return badRequest("messages must be a non-empty UIMessage[]");
-  }
-
-  if (typeof threadId !== "string" || !threadId.trim()) {
-    return badRequest("threadId is required");
-  }
-
-  if (!(await ownsThread(threadId, req.signal))) {
-    return Response.json({ error: { message: "Thread not found" } }, { status: 404 });
-  }
-
-  const model = resolveRequestedModel(requestedModel);
-  if (!model) {
-    return badRequest("model is not available in this agent");
-  }
-
-  const modelMessages = await convertToModelMessages(messages);
-  const question = modelMessages.at(-1);
-  if (question?.role !== "user") {
-    return badRequest("messages must end with a user message");
-  }
+export async function POST(request: Request) {
+  // Se mira en cada petición, y no al cargar: sin clave el panel compila y arranca igual.
+  const apiKey = process.env.THESYS_API_KEY?.trim();
+  if (!apiKey) return refuse("missing_key", 503);
+  const messages = await readMessages(request);
+  if (!messages) return refuse("bad_request", 400);
 
   const result = streamText({
-    model: openai.chat(model),
-    system: generateSystemPrompt({ library, promptOptions }),
-    messages: modelMessages,
-    tools: appTools,
+    // Chat Completions no guarda hilos: la conversación va entera en cada petición.
+    model: createOpenAI({ baseURL: "https://api.thesys.dev/v1", apiKey }).chat(MODEL),
+    system: systemPrompt(new Date()),
+    messages,
+    tools,
     stopWhen: stepCountIs(5),
-    // Gateway already retries and falls back between providers; a refusal such as
-    // "needs credits" should show at once, not after three slow retries.
+    // El Gateway ya reintenta; un rechazo por cupo debe verse enseguida.
     maxRetries: 0,
     reasoning: "low",
-    abortSignal: req.signal,
-    // Save the completed turn so OpenUI Cloud storage can reload the thread.
-    // Only the new user message and this turn's replies; never the replayed history.
-    onEnd: async ({ responseMessages }) => {
-      try {
-        await storeTurn(threadId, [question, ...responseMessages]);
-      } catch (error) {
-        console.error("Failed to save the turn to OpenUI Cloud:", error);
-      }
-    },
+    abortSignal: request.signal,
+    // Por defecto se escribiría el error entero, con la conversación.
+    onError: ({ error }) => console.error(`[asistente] ${chatError(error)}`),
   });
-
   return createUIMessageStreamResponse({
-    // Show Gateway refusals in the chat, such as a paid model with no credits.
-    stream: toUIMessageStream({
-      stream: result.stream,
-      onError: (error) => (error instanceof Error ? error.message : String(error)),
-    }),
+    stream: toUIMessageStream({ stream: result.stream, onError: (error) => CHAT_ERRORS[chatError(error)] }),
   });
 }
 
-function badRequest(message: string): Response {
-  return Response.json({ error: { message } }, { status: 400 });
+/** La conversación, que solo tiene la página. Nada si está mal o trae instrucciones propias. */
+async function readMessages(request: Request): Promise<ModelMessage[] | null> {
+  try {
+    const { messages } = (await request.json()) as { messages: UIMessage[] };
+    if (!messages.every((m) => m.role === "user" || m.role === "assistant")) return null;
+    const list = await convertToModelMessages(messages);
+    return list.at(-1)?.role === "user" ? list : null;
+  } catch {
+    return null;
+  }
 }
+
+const refuse = (code: ChatError, status: number) => Response.json({ error: { code, message: CHAT_ERRORS[code] } }, { status });

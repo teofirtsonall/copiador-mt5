@@ -23,6 +23,7 @@ export default defineConfig({
     // Con el puerto ocupado falla y lo dice: podría ser el panel del usuario.
     reuseExistingServer: false,
     timeout: 240_000,
-    env: { COPIADOR_CONFIG: config },
+    // Con la clave vacía, Next no lee la de `.env`: ninguna prueba llama a Thesys.
+    env: { COPIADOR_CONFIG: config, THESYS_API_KEY: "" },
   },
 });
