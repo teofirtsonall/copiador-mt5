@@ -149,7 +149,8 @@ int OnInit()
    g_streak = false;
    g_settled = false;
    for(int i = 0; i < ArraySize(g_requests); i++) // al cambiar de gráfico se conservan, pero no los eventos
-      g_requests[i].sent_at = GetTickCount64() - RESULT_MS + REINIT_MS;
+      if(!g_requests[i].manage)                   // olvidar pronto la del panel dejaría pasar un cambio que la deshaga
+         g_requests[i].sent_at = GetTickCount64() - RESULT_MS + REINIT_MS;
    return INIT_SUCCEEDED;
 }
 
@@ -1083,6 +1084,9 @@ bool Manage(JsonObject &order)
       problem = "el coordinador no responde";
    if(problem == "" && !IsOpen(position))
       problem = "la posición no existe";
+   // Un cambio lleva el SL y el TP juntos: con otra petición en el bróker podría deshacer lo que hizo. Cerrar sí se puede.
+   if(problem == "" && action == "change" && ManagePending())
+      problem = "hay otra petición sin resultado";
    if(problem == "")
    {
       request.magic = (ulong)PositionGetInteger(POSITION_MAGIC); // IsOpen la deja seleccionada
@@ -1117,6 +1121,8 @@ string PrepareOpen(JsonObject &order, MqlTradeRequest &request)
    ulong expires_at = order.Id("expires_at");
    if(!order.Ok() || (side != "buy" && side != "sell") || request.volume <= 0)
       return "orden incompleta";
+   if(Vanishes(order.Number("sl"), digits) || Vanishes(order.Number("tp"), digits))
+      return "el SL o el TP no es un precio posible";
 
    if(GetTickCount64() > expires_at)
       return "la orden llegó caducada";
@@ -1194,11 +1200,16 @@ string PrepareChange(JsonObject &order, MqlTradeRequest &request)
       return "la posición ya no existe";
    request.symbol = PositionGetString(POSITION_SYMBOL);
    int digits = (int)SymbolInfoInteger(request.symbol, SYMBOL_DIGITS);
+   if(Vanishes(sl, digits) || Vanishes(tp, digits))
+      return "el SL o el TP no es un precio posible";
    // MT5 exige los dos: el que no se pide conserva el valor actual.
    request.sl = sl >= 0 ? NormalizeDouble(sl, digits) : PositionGetDouble(POSITION_SL);
    request.tp = tp >= 0 ? NormalizeDouble(tp, digits) : PositionGetDouble(POSITION_TP);
    return "";
 }
+
+// Al redondearlo quedaría en cero, que es no tener SL o TP.
+bool Vanishes(const double price, const int digits) { return price != 0 && NormalizeDouble(price, digits) == 0; }
 
 bool SelectPosition(const ulong id, const ulong magic)
 {
@@ -1259,6 +1270,14 @@ bool CriticalPending()
 {
    for(int i = 0; i < ArraySize(g_requests); i++)
       if(g_requests[i].critical)
+         return true;
+   return false;
+}
+
+bool ManagePending()
+{
+   for(int i = 0; i < ArraySize(g_requests); i++)
+      if(g_requests[i].manage)
          return true;
    return false;
 }

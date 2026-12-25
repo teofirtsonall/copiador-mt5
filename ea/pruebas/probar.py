@@ -11,6 +11,8 @@ HERE = Path(__file__).resolve().parent
 COORDINATOR, TEMP = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
 MASTER, A, B = 1001, 2001, 2002
 LONG = "9223372036854775807"
+WAITING = ("La maestra aún espera la respuesta del bróker a la petición anterior, y otro cambio podría deshacerla. "
+           "No se ha enviado nada. Espera hasta un minuto para moverla. Cerrarla sí puedes.")
 NO_MANAGE = "falta la autorización «Maestra: autorizo mover y cerrar desde el panel» en los parámetros del EA"
 
 
@@ -809,6 +811,46 @@ def gestion_sin_respuesta(office):
     assert not m.positions and m.state["opens"] == 0
 
 
+def un_cambio_cada_vez(office):
+    """MT5 lleva el SL y el TP juntos: un segundo cambio con el primero en el bróker desharía ese primero."""
+    office.kill()
+    fake = FakeCoordinator(office.port)
+    m = office.terminal(MASTER, manage=True, latency=7500)
+    eventually("conecta", lambda: fake.all("snapshot"))
+    time.sleep(0.3)
+    id, other = m.open(), m.open(sl=3700, tp=3500, sell=1)
+    levels = lambda: next((p["sl"], p["tp"]) for p in m.positions if p["id"] == id)
+    def refused(number, position=id):
+        answer = fake.manage(number, "change", position, tp=3650.0)
+        assert not answer["sent"] and "otra petición sin resultado" in answer["reason"], answer
+    fake.ask(1, "change", id, sl=3595.0)
+    refused(2)
+    began, hellos = time.time(), len(fake.all("hello"))
+    assert m.ask("restart") == "0"  # al cambiar de gráfico sigue sin saberse, y no se olvida a los cinco segundos
+    eventually("reconecta", lambda: len(fake.all("hello")) > hellos and m.state["ready"])
+    eventually("pasan", lambda: time.time() - began > 5.6)
+    refused(3)
+    assert levels() == (3590, 3620) and fake.managed(1, 5)["retcode"] == 10009 and levels() == (3595, 3620)
+    m.set("latency", 100)
+    assert fake.manage(4, "change", id, tp=3650.0)["retcode"] == 10009 and levels() == (3595, 3650)
+
+    m.set("latency", 1500)
+    fake.ask(5, "close", other)
+    refused(6)
+    m.set("latency", 100)
+    assert fake.manage(7, "close", id)["retcode"] == 10009  # cerrar siempre se puede
+    assert fake.managed(5)["retcode"] == 10009 and not m.positions
+    assert (m.state["changes"], m.state["closes"]) == (2, 2)
+
+    id = m.open()
+    for digits, sent in ((2, False), (5, True)):  # al redondearlo sería cero, que es quitarlo
+        m.set("digits", digits)
+        for field in ("sl", "tp"):
+            answer = fake.manage(10 + 2 * digits + (field == "tp"), "change", id, **{field: 0.004})
+            assert answer["sent"] == sent and (sent or "no es un precio posible" in answer["reason"]), answer
+    assert levels() == (0.004, 0.004)
+
+
 class Panel:
     """Un panel conectado al coordinador real."""
     def __init__(self, office, version=2):
@@ -894,6 +936,54 @@ def panel_gestiona(office):
     eventually("se cierra todo", lambda: office.all("Closed", 2))
 
 
+def cambios_seguidos(office):
+    m, a, b = office.terminal(MASTER, manage=True), office.terminal(A), office.terminal(B)
+    office.settle(m, a, b)
+    panel = Panel(office)
+    id = m.open()
+    eventually("se ve", lambda: a.copy and b.copy and panel.state["accounts"][0]["positions"])
+    levels = lambda: [(p["sl"], p["tp"]) for p in m.positions]
+    def said(text): return [n["text"] for n in panel.state["notices"]].count("Compra de GOLD: " + text)
+    late = "la maestra contestó tarde al cambio que no se pudo confirmar. Se hizo."
+    def slow(latency, action, **fields):
+        m.set("latency", latency)
+        ok, error = panel.ask(action, id, **fields)
+        assert not ok and error.startswith("No se ha podido confirmar."), error
+        time.sleep(0.7)  # la foto siguiente
+    def refused(latency, **fields):
+        m.set("latency", latency)
+        assert panel.ask("move", id, **fields) == (False, WAITING), levels()
+    slow(7000, "move", sl=3595.0)
+    refused(2500, tp=3650.0)
+    eventually("acaba el primero", lambda: said(late) == 1)
+    assert levels() == [(3595, 3620)]
+    time.sleep(0.7)
+    assert panel.ask("move", id, tp=3650.0) == (True, None) and levels() == [(3595, 3650)]
+    time.sleep(0.7)
+    slow(8000, "move", sl=3596.0)
+    refused(100, tp=3660.0)
+    eventually("acaba el primero", lambda: said(late) == 2)
+    assert levels() == [(3596, 3650)]
+    time.sleep(0.7)
+
+    slow(7000, "close")
+    refused(100, sl=3597.0)
+    eventually("se cierra", lambda: not m.positions and office.all("Closed"))
+    assert (m.state["changes"], m.state["closes"]) == (3, 1)
+    eventually("se avisa", lambda: said("la maestra contestó tarde al cierre que no se pudo confirmar. Se hizo.") == 1)
+    time.sleep(0.7)
+
+    id = m.open()
+    eventually("se ve", lambda: a.copy and b.copy and panel.state["accounts"][0]["positions"])
+    slow(7000, "move", sl=3595.0)
+    m.set("latency", 100)
+    assert panel.ask("close", id) == (True, None) and not m.positions  # cerrar siempre se puede
+    eventually("se avisa", lambda: said("se hizo el cierre pedido en la maestra.") == 1)
+    eventually("el cambio llega sin posición", lambda: said("la maestra contestó tarde al cambio que no se pudo confirmar. Esa posición ya no está abierta en la maestra.") == 1)
+    assert said("no se hizo el cambio pedido en la maestra. " + WAITING) == 3
+    assert len([n for n in panel.state["notices"] if "en la maestra" in n["text"] or "la maestra contestó" in n["text"]]) == 9, panel.state["notices"]
+
+
 def panel_sin_permiso(office):
     m, a, b = office.staffed()
     panel = Panel(office)
@@ -913,7 +1003,7 @@ TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrad
          respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
          reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas,
          informa_para_el_panel, cerradas, velas, velas_sin_descargar, velas_lentas,
-         maestra_gestionada, maestra_sin_permiso, gestion_sin_respuesta, panel_gestiona, panel_sin_permiso]
+         maestra_gestionada, maestra_sin_permiso, gestion_sin_respuesta, un_cambio_cada_vez, panel_gestiona, panel_sin_permiso, cambios_seguidos]
 
 
 def run(item):

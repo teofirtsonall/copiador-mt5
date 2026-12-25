@@ -517,11 +517,15 @@ impl Engine {
             Answered::Now(order) => {
                 self.log(&format!("Maestra: petición {request}: {detail}"))?;
                 let result = manage::outcome(&order.message.action, answer);
-                self.tell(&order, result)
+                let notice = order.notice(&result);
+                order.link.push(&ToPanel::Outcome { id: order.id, ok: result.is_ok(), error: result.err() });
+                self.say(notice)
             }
             Answered::Late(order) => {
                 self.log(&format!("Maestra: petición {request}: {detail}"))?;
-                self.say(order.late_notice(&manage::outcome(&order.message.action, answer)))
+                let result = manage::outcome(&order.message.action, answer);
+                let known = result != Err(manage::unconfirmed(&order.message.action));
+                if known || !order.told { self.say(order.late_notice(&result)) } else { Ok(()) } // eso ya se avisó
             }
             Answered::Unknown => {
                 self.log(&format!("La maestra contesta a una petición desconocida ({request}): {detail}. Se ignora"))
@@ -530,25 +534,17 @@ impl Engine {
     }
 
     /// Pasado el plazo, el EA ya no puede enviarla: se dice que no se sabe y no se repite.
+    /// El aviso espera a su respuesta, que aún puede llegar.
     fn check_order(&mut self) -> Result<()> {
-        let Some(order) = self.orders.expired((self.clock)()) else { return Ok(()) };
-        let error = manage::unconfirmed(&order.message.action);
-        let (request, notice) = (order.message.request, order.orphan_notice(&error));
-        let gone = order.link.is_closing();
-        order.link.push(&ToPanel::Outcome { id: order.id.clone(), ok: false, error: Some(error) });
-        self.log(&format!("Maestra: petición {request}: sin respuesta"))?;
-        if gone { self.say(notice) } else { Ok(()) }
-    }
-
-    /// Cómo acabó, a quien lo pidió. Si ya no está y no se hizo, a todos.
-    fn tell(&mut self, order: &Sent, result: std::result::Result<(), String>) -> Result<()> {
-        if let Err(error) = &result
-            && order.link.is_closing()
-        {
-            return self.say(order.orphan_notice(error));
+        let now = (self.clock)();
+        if let Some(order) = self.orders.expired(now) {
+            let error = manage::unconfirmed(&order.message.action);
+            let request = order.message.request;
+            order.link.push(&ToPanel::Outcome { id: order.id.clone(), ok: false, error: Some(error) });
+            self.log(&format!("Maestra: petición {request}: sin respuesta"))?;
         }
-        order.link.push(&ToPanel::Outcome { id: order.id.clone(), ok: result.is_ok(), error: result.err() });
-        Ok(())
+        let Some(notice) = self.orders.unanswered(now).map(Sent::unknown_notice) else { return Ok(()) };
+        self.say(notice)
     }
 
     /// Las reglas no dicen nada cuando no pueden cerrarla: se mira antes, y después si lo han hecho.
@@ -718,7 +714,7 @@ impl Engine {
     /// Límite conocido: si una pausa tarda en guardarse, el usuario la quita y cierra el coordinador antes de que
     /// termine, el archivo se queda en pausa. Aquí ya no se puede saber ni corregir: solo se dice.
     fn warn_unfinished(&mut self) -> Result<()> {
-        if let Some(order) = self.orders.take() {
+        for order in self.orders.unfinished() {
             self.say(order.stopped_notice())?;
             self.save_notices()?;
         }

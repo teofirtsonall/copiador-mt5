@@ -91,7 +91,7 @@ struct Broker {
     std::vector<Pos> positions; std::vector<Deal> deals; std::vector<Flight> flights; std::map<ulong, int> orders;
     std::map<string, double> set = {{"login", 0}, {"real", 0}, {"netting", 0}, {"online", 1}, {"algo", 1}, {"balance", 1000}, {"price", 3600},
         {"latency", 150}, {"lose", 0}, {"code", 0}, {"placed", 0}, {"fill", 1}, {"blank", 0}, {"local", 0}, {"fok", 0}, {"exists", 1}, {"frozen", 0},
-        {"swap", 0}, {"commission", 0}, {"fee", 0}, {"history", 1}, {"slow", 0}, {"bars", 100000}, {"minutes", 0}, {"lost", 0}, {"synced", 1}, {"copy_ms", 0}, {"indicator", 1}, {"gone", 0}};
+        {"swap", 0}, {"commission", 0}, {"fee", 0}, {"history", 1}, {"slow", 0}, {"bars", 100000}, {"minutes", 0}, {"lost", 0}, {"synced", 1}, {"copy_ms", 0}, {"indicator", 1}, {"gone", 0}, {"digits", 2}};
     int copies = 0, reads = 0, tried = 0, handle = 0; std::map<int, string> handles; // consultas hechas e indicadores abiertos
     ulong next = 1000; uint request = 0; int sent[8] = {}; double last_deviation = 0;
     bool on(const char* k) { return set.at(k) != 0; }
@@ -171,7 +171,7 @@ inline bool SymbolSelect(const string&, bool) { return true; }
 inline double SymbolInfoDouble(const string&, int k) {
     if (!broker.on("exists")) return 0;
     switch (k) { case SYMBOL_TRADE_CONTRACT_SIZE: return 100; case SYMBOL_VOLUME_MAX: return 50; case SYMBOL_TRADE_TICK_VALUE: return 1; default: return 0.01; } }
-inline long SymbolInfoInteger(const string&, int k) { return k == SYMBOL_DIGITS ? 2 : broker.on("fok") ? 3 : 2; }
+inline long SymbolInfoInteger(const string&, int k) { return k == SYMBOL_DIGITS ? (long)broker.set.at("digits") : broker.on("fok") ? 3 : 2; }
 inline bool SymbolInfoTick(const string&, MqlTick& t) { t.bid = broker.set["price"]; t.ask = t.bid + 0.2; t.time_msc = last_price_ms(); return true; }
 inline ulong GetMicrosecondCount() { LARGE_INTEGER n, f; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f); return (ulong)((double)n.QuadPart * 1e6 / (double)f.QuadPart); }
 inline int iMA(const string& s, int, int, int, int, int) { broker.tried++; if (!broker.on("indicator")) return INVALID_HANDLE; broker.handles[++broker.handle] = s; return broker.handle; }

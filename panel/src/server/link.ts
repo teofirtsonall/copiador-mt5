@@ -149,7 +149,7 @@ export class Link {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pending.delete(id);
-        reject(new PanelError("El coordinador no ha respondido. No se sabe si lo ha hecho", 504));
+        reject(new PanelError("El coordinador no ha respondido. No se sabe si lo ha hecho", 504, id));
       }, ANSWER_MS);
       this.#pending.set(id, { action: action.action, resolve, reject, timer });
       this.#socket.write(line);
@@ -251,11 +251,11 @@ export class Link {
   #lost(): void {
     this.#state = null;
     this.#candles.clear();
-    const pending = [...this.#pending.values()];
+    const pending = [...this.#pending];
     this.#pending.clear();
-    for (const { reject, timer } of pending) {
+    for (const [id, { reject, timer }] of pending) {
       clearTimeout(timer);
-      reject(new PanelError("Se ha cortado la conexión con el coordinador. No se sabe si lo ha hecho", 504));
+      reject(new PanelError("Se ha cortado la conexión con el coordinador. No se sabe si lo ha hecho", 504, id));
     }
     // Tras rechazarnos cierra él: el motivo sigue valiendo hasta el intento siguiente.
     if (this.#connection.status !== "refused" || !this.#socket.bytesRead) {

@@ -354,10 +354,14 @@ describe("peticiones", () => {
     await vi.advanceTimersByTimeAsync(4999);
     expect(failure).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
-    expect(failure).toMatchObject({ status: 504 });
+    expect(failure).toMatchObject({ status: 504, id: "a1" });
     vi.useRealTimers();
 
+    const { got } = tab(link);
     fake.panel().send({ type: "reply", id: "a1", ok: true, error: null, data: null }); // tarde: se ignora
+    const outcome = { type: "outcome", id: "a1", ok: true, error: null };
+    fake.panel().send(outcome); // y con el id del 504 la pestaña sabe de qué petición es
+    await until(() => expect(got).toContainEqual(outcome));
     await fake.stop();
     await fake.listen();
     await until(() => expect(fake.panels).toHaveLength(2));
@@ -382,7 +386,7 @@ describe("peticiones", () => {
   test("si se corta a medias falla ya, sin decir que no se hizo", async () => {
     const link = await ready();
     fake.answer = (_, panel) => (panel.socket.destroy(), null);
-    await expect(link.request({ action: "close", position: "1" })).rejects.toMatchObject({ status: 504 });
+    await expect(link.request({ action: "close", position: "1" })).rejects.toMatchObject({ status: 504, id: "a1" });
   });
 
   test("empareja por id: un historial de varios MiB puede llegar después de otra respuesta", async () => {

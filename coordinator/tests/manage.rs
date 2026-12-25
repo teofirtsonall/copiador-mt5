@@ -171,6 +171,8 @@ fn a_doubtful_change_is_refused() {
         (r#""sl":3595.005"#, "El SL no es un precio posible de GOLD: va de 0,01 en 0,01."),
         (r#""tp":3625.001"#, "El TP no es un precio posible de GOLD: va de 0,01 en 0,01."),
         (r#""sl":-1"#, "El SL no es un precio posible."),
+        (r#""sl":1e-9"#, "El SL no es un precio posible."), // al redondearlo sería cero, que es quitarlo
+        (r#""sl":3595.0,"tp":1e-9"#, "El TP no es un precio posible."),
         (r#""sl":null"#, not_understood), // ¿quitarlo o no tocarlo?
         (r#""sl":3595.0,"tp":null"#, not_understood),
         (r#""sl":3595.0,"volume":0.1"#, not_understood),
@@ -204,6 +206,7 @@ fn the_price_must_be_one_of_the_symbol() {
     assert_eq!(check(symbol(2, 0.25), 3595.25), "");
     assert_eq!(check(symbol(2, 0.25), 3595.2), "El SL no es un precio posible de GOLD: va de 0,25 en 0,25.");
     assert_eq!(check(symbol(5, 0.00001), 3595.12345), "");
+    assert_eq!(check(symbol(2, 0.01), 1e-9), "El SL no es un precio posible."); // ni aunque no tenga SL
     assert!(check(symbol(5, 0.00001), 3595.123456).starts_with("El SL no es un precio posible"));
     for (digits, tick) in [(2, 0.0), (2, -1.0), (2, f64::NAN), (99, 0.01)] {
         assert_eq!(check(symbol(digits, tick), 3595.0), blind); // unos datos imposibles es no tenerlos
@@ -492,6 +495,104 @@ fn an_answer_nobody_waits_for_is_ignored() {
     assert_eq!(panel.outcome("m"), ok());
 }
 
+#[test]
+fn a_change_waits_for_the_broker_to_answer_the_last_order() {
+    let (_office, [master, ..], panel) = copied();
+    master.with(|t| t.frozen = true);
+    panel.send(&change("m", 1, r#""sl":3595.0"#));
+    eventually("llega", || !manages(&master).is_empty());
+    let number = manages(&master)[0].request;
+    let reason = "hay otra petición sin resultado"; // como lo dice el EA
+    master.send(&format!(r#"{{"type":"managed","request":{number},"sent":false,"retcode":0,"reason":"{reason}"}}"#));
+    let expected = "La maestra aún espera la respuesta del bróker a la petición anterior, y otro cambio podría deshacerla. \
+                    No se ha enviado nada. Espera hasta un minuto para moverla. Cerrarla sí puedes.";
+    assert_eq!(panel.outcome("m"), no(expected));
+}
+
+#[test]
+fn a_late_answer_also_needs_a_later_photo() {
+    let (_office, [master, ..], panel) = copied();
+    master.with(|t| t.frozen = true);
+    panel.send(&change("m", 1, r#""sl":3595.0"#));
+    assert_eq!(panel.outcome("m"), no(UNCONFIRMED));
+    let sent = manages(&master).remove(0);
+    next_photo();
+    master.with(|t| (t.muted, t.frozen) = (true, false));
+    let answer = master.with(|t| t.manage(Manage { expires_at: u64::MAX, ..sent }, 0));
+    master.send(line(&FromTerminal::Managed(answer)).trim_end());
+    eventually("se avisa", || notices(&panel).iter().any(|n| n.ends_with("Se hizo.")));
+    panel.send(&change("n", 1, r#""sl":3590.0"#)); // la última foto aún dice que ya es ese
+    assert_eq!(panel.reply("n"), no(BUSY));
+    master.with(|t| t.muted = false);
+    next_photo();
+    panel.send(&change("o", 1, r#""sl":3590.0"#));
+    assert_eq!((panel.outcome("o"), levels(&master)), (ok(), vec![(3590.0, 3620.0)]));
+}
+
+// --- Avisos ---
+
+/// Los que hablan de lo pedido en la maestra, el más antiguo primero y sin la operación.
+fn told(panel: &Panel) -> Vec<String> {
+    let mine = |n: String| n.strip_prefix("Compra de GOLD: ").filter(|n| n.contains("maestra")).map(String::from);
+    notices(panel).into_iter().rev().filter_map(mine).collect()
+}
+
+#[test]
+fn every_order_sent_leaves_one_notice() {
+    let (_office, [master, ..], panel) = copied();
+    let mut expected: Vec<String> = vec![];
+    let mut ask = |id: &str, line: String, rejection: Option<u32>, notice: &str| {
+        next_photo();
+        master.with(|t| t.rejection = rejection.map(|code| (code, String::new())));
+        panel.send(&line);
+        panel.outcome(id);
+        expected.push(notice.into());
+        eventually("se avisa", || told(&panel) == expected);
+    };
+    ask("m", change("m", 1, r#""sl":3595.0"#), None, "se hizo el cambio pedido en la maestra.");
+    let close_to = "no se hizo el cambio pedido en la maestra. El bróker lo rechazó: está demasiado cerca del precio.";
+    ask("r", change("r", 1, r#""sl":3596.0"#), Some(10016), close_to);
+    let unknown = "no se sabe si se hizo el cambio pedido en la maestra. Míralo en la cuenta.";
+    ask("d", change("d", 1, r#""sl":3596.0"#), Some(10012), unknown);
+    let half = "el cierre pedido en la maestra se quedó a medias. Mira en la cuenta el volumen que queda.";
+    ask("p", close("p", 1), Some(10010), half);
+    ask("c", close("c", 1), None, "se hizo el cierre pedido en la maestra.");
+    panel.send(&close("nada", 1)); // lo que no llega a enviarse solo se contesta
+    assert!(!panel.reply("nada").0);
+    a_moment();
+    assert_eq!(told(&panel), expected);
+}
+
+#[test]
+fn an_order_never_answered_leaves_one_notice_a_minute_later() {
+    let (office, [master, ..], panel) = copied();
+    master.with(|t| t.frozen = true);
+    panel.send(&change("m", 1, r#""sl":3595.0"#));
+    assert_eq!(panel.outcome("m"), no(UNCONFIRMED));
+    next_photo();
+    panel.send(&close("c", 1));
+    assert_eq!(panel.outcome("c"), no(UNCONFIRMED_CLOSE));
+    a_moment();
+    assert!(told(&panel).is_empty()); // la respuesta aún puede llegar, y el aviso será uno
+    let sent = manages(&master);
+    let answer = |index: usize, code: u32| {
+        master.send(&format!(r#"{{"type":"managed","request":{},"sent":true,"retcode":{code},"reason":""}}"#, sent[index].request));
+    };
+    while (office.clock)() < sent[1].expires_at + 66_000 {
+        sleep(Duration::from_millis(50));
+    }
+    let unknown = |what: &str| format!("no se sabe si se hizo el {what} pedido en la maestra. Míralo en la cuenta.");
+    let mut expected = vec![unknown("cambio"), unknown("cierre")];
+    eventually("se avisa", || told(&panel) == expected);
+    // Después solo se dice lo que aclare algo.
+    answer(0, 10012);
+    answer(1, 10009);
+    expected.push("la maestra contestó tarde al cierre que no se pudo confirmar. Se hizo.".into());
+    eventually("se avisa", || told(&panel) == expected);
+    a_moment();
+    assert_eq!(told(&panel), expected);
+}
+
 // --- Conexiones ---
 
 #[test]
@@ -550,9 +651,12 @@ fn a_master_that_leaves_with_the_order_is_not_asked_again() {
 fn a_restart_with_an_order_in_flight_does_not_repeat_it() {
     let (mut office, [master, ..], panel) = copied();
     master.with(|t| t.frozen = true);
+    panel.send(&change("m", 1, r#""sl":3595.0"#));
+    assert_eq!(panel.outcome("m"), no(UNCONFIRMED));
+    next_photo();
     panel.send(&close("c", 1));
-    eventually("llega", || !manages(&master).is_empty());
-    let first = manages(&master)[0].request;
+    eventually("llega", || manages(&master).len() == 2);
+    let first = manages(&master)[1].request;
     let kept = master.with(|t| (t.positions.clone(), t.history.clone()));
     office.stop();
     office.start(&[A, B]).unwrap();
@@ -560,8 +664,8 @@ fn a_restart_with_an_order_in_flight_does_not_repeat_it() {
     master.send(&format!(r#"{{"type":"managed","request":{first},"sent":true,"retcode":10016,"reason":""}}"#));
     eventually("se dice", || office.logged(&format!("La maestra contesta a una petición desconocida ({first})")));
     let panel = Panel::open(&office, false);
-    let left = "Compra de GOLD: se cerró el coordinador sin saber si se hizo el cierre pedido en la maestra. Míralo en la cuenta.";
-    eventually("queda el aviso", || notices(&panel).contains(&left.to_string()));
+    let left = |what: &str| format!("se cerró el coordinador sin saber si se hizo el {what} pedido en la maestra. Míralo en la cuenta.");
+    eventually("quedan los avisos", || told(&panel) == [left("cambio"), left("cierre")]);
     a_moment();
     assert!(manages(&master).is_empty() && panel.shows(|s| s.master_order.is_none()));
     panel.send(&close("otra", 1));
@@ -585,16 +689,6 @@ fn a_panel_that_disconnects_mid_request_leaves_nothing_half_done() {
     next_photo();
     other.send(&change("n", 1, r#""sl":3595.0"#));
     assert_eq!((other.outcome("n"), manages(&master).len()), (ok(), 2));
-
-    // Y si la maestra no contesta, también se dice.
-    next_photo();
-    master.with(|t| t.frozen = true);
-    let last = Panel::open(&office, false);
-    other.send(&close("o", 1));
-    eventually("llega", || manages(&master).len() == 3);
-    other.close();
-    let notice = "Compra de GOLD: no se sabe si se hizo el cierre pedido en la maestra. Míralo en la cuenta.";
-    eventually("se avisa a quien quede", || notices(&last).contains(&notice.to_string()));
 }
 
 #[test]

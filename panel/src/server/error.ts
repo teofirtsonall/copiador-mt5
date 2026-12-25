@@ -9,15 +9,17 @@ export class PanelError extends Error {
   constructor(
     message: string,
     readonly status: 400 | 413 | 503 | 504,
+    /** En un 504, el de la petición: su resultado aún puede llegar a las pestañas. */
+    readonly id?: string,
   ) {
     super(message);
   }
 }
 
-export function refuse(error: string, status: number): Response {
-  return Response.json({ ok: false, error, data: null }, { status });
+export function refuse(error: string, status: number, id?: string): Response {
+  return Response.json({ id, ok: false, error, data: null }, { status });
 }
 
 export function failed(error: unknown): Response {
-  return error instanceof PanelError ? refuse(error.message, error.status) : refuse("Fallo interno del panel", 500);
+  return error instanceof PanelError ? refuse(error.message, error.status, error.id) : refuse("Fallo interno del panel", 500);
 }

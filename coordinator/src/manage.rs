@@ -15,7 +15,10 @@ pub const DOWN: &str = "La maestra no responde. No se ha enviado nada.";
 pub const GONE: &str = "Esa posición ya no está abierta en la maestra.";
 pub const TOO_LATE: &str = "La petición llegó demasiado tarde al coordinador. No se ha enviado nada.";
 const BUSY: &str = "Espera a que termine el cambio anterior.";
-/// Las que quedaron sin confirmar, por si su respuesta aún llega.
+const PART: &str = "Solo se ha cerrado una parte. Mira el volumen que queda antes de repetir.";
+/// Tras caducar, lo que puede tardar aún la respuesta: el EA espera 60 s al bróker antes de darla por perdida.
+const LATE_MS: u64 = 65_000;
+/// Las que quedaron sin confirmar, por si su respuesta aún llega. Caben todas las que caducan en ese tiempo.
 const LATE_KEPT: usize = 20;
 
 pub struct Orders {
@@ -33,6 +36,8 @@ pub struct Sent {
     pub operation: String,
     pub id: String,
     pub link: PanelLink,
+    /// Ya hay un aviso de cómo acabó. Es uno por petición.
+    pub told: bool,
 }
 
 /// De qué petición es una respuesta de la maestra.
@@ -65,7 +70,7 @@ impl Orders {
     pub fn start(&mut self, action: ManageAction, expires_at: u64, operation: String, id: String, link: PanelLink) -> &Manage {
         let message = Manage { request: self.next, expires_at, action };
         self.next += 1;
-        &self.running.insert(Sent { message, operation, id, link }).message
+        &self.running.insert(Sent { message, operation, id, link, told: false }).message
     }
 
     /// La que está en curso ya no lo está.
@@ -79,7 +84,9 @@ impl Orders {
             return Answered::Now(sent);
         }
         let late = self.late.iter().position(|s| s.message.request == number);
-        late.and_then(|index| self.late.remove(index)).map_or(Answered::Unknown, Answered::Late)
+        let Some(sent) = late.and_then(|index| self.late.remove(index)) else { return Answered::Unknown };
+        self.finished_at = Some(now);
+        Answered::Late(sent)
     }
 
     /// La que ya no puede enviarse y sigue sin respuesta. Su respuesta aún se reconocerá.
@@ -90,10 +97,28 @@ impl Orders {
         self.late.push_front(sent);
         self.late.front()
     }
+
+    /// Una caducada cuya respuesta ya no se espera: toca avisar de que no se sabe.
+    pub fn unanswered(&mut self, now: u64) -> Option<&Sent> {
+        let sent = self.late.iter_mut().find(|s| !s.told && now > s.message.expires_at + LATE_MS)?;
+        sent.told = true;
+        Some(sent)
+    }
+
+    /// Las que quedan sin aviso al cerrarse el coordinador, la más antigua primero.
+    pub fn unfinished(&mut self) -> Vec<Sent> {
+        self.late.drain(..).rev().filter(|s| !s.told).chain(self.running.take()).collect()
+    }
 }
 
 /// Mover la posición `p`: solo lleva lo que cambia. Un cero quita el SL o el TP.
 pub fn change(p: &Position, spec: Option<&Symbol>, sl: Option<f64>, tp: Option<f64>) -> Result<ManageAction, String> {
+    // Al redondearlos quedarían en cero, y eso los quitaría.
+    for (name, value) in [("SL", sl), ("TP", tp)] {
+        if value.is_some_and(|v| v != 0.0 && Price::new(v).0 == 0) {
+            return Err(format!("El {name} no es un precio posible."));
+        }
+    }
     let new = |value: Option<f64>, old: f64| value.filter(|v| Price::new(*v) != Price::new(old));
     let (new_sl, new_tp) = (new(sl, p.sl), new(tp, p.tp));
     let same = match (sl, tp) {
@@ -163,12 +188,17 @@ pub fn outcome(action: &ManageAction, answer: &Managed) -> Result<(), String> {
     if !answer.sent {
         return Err(match reason {
             _ if reason.contains("caducada") => "La maestra lo recibió demasiado tarde y no ha hecho nada.".into(),
+            _ if reason.contains("otra petición sin resultado") => {
+                "La maestra aún espera la respuesta del bróker a la petición anterior, y otro cambio podría deshacerla. \
+                 No se ha enviado nada. Espera hasta un minuto para moverla. Cerrarla sí puedes."
+                    .into()
+            }
             _ if reason.contains("ya no existe") || reason.starts_with("la posición no existe") => GONE.into(),
             _ => problem(reason),
         });
     }
     let why = match answer.retcode {
-        10010 if close => return Err("Solo se ha cerrado una parte. Mira el volumen que queda antes de repetir.".into()),
+        10010 if close => return Err(PART.into()),
         10025 if !close => return Ok(()), // ya los tenía
         10036 => return Err(GONE.into()),
         10027 => return Err(problem(ALGO_OFF)),
@@ -228,12 +258,21 @@ impl Sent {
         format!("{}: la maestra contestó tarde al {} que no se pudo confirmar. {result}", self.operation, self.what())
     }
 
-    /// Para cuando quien lo pidió ya no está.
-    pub fn orphan_notice(&self, error: &str) -> String {
-        if error == unconfirmed(&self.message.action) {
-            return format!("{}: no se sabe si se hizo el {} pedido en la maestra. Míralo en la cuenta.", self.operation, self.what());
+    /// Cómo acabó.
+    pub fn notice(&self, result: &Result<(), String>) -> String {
+        let (operation, what) = (&self.operation, self.what());
+        match result {
+            Ok(()) => format!("{operation}: se hizo el {what} pedido en la maestra."),
+            Err(error) if *error == unconfirmed(&self.message.action) => self.unknown_notice(),
+            Err(error) if error == PART => {
+                format!("{operation}: el {what} pedido en la maestra se quedó a medias. Mira en la cuenta el volumen que queda.")
+            }
+            Err(error) => format!("{operation}: no se hizo el {what} pedido en la maestra. {error}"),
         }
-        format!("{}: no se hizo el {} pedido en la maestra. {error}", self.operation, self.what())
+    }
+
+    pub fn unknown_notice(&self) -> String {
+        format!("{}: no se sabe si se hizo el {} pedido en la maestra. Míralo en la cuenta.", self.operation, self.what())
     }
 
     pub fn stopped_notice(&self) -> String {

@@ -157,6 +157,14 @@ test("/api/action pasa tal cual cada acción del contrato y devuelve lo que diga
   expect(await (await act(JSON.stringify(GOOD[0]))).json()).toMatchObject({ ok: false, error: "Espera a que termine el cambio anterior." });
 });
 
+test("un 504 dice de qué petición era, por si su resultado llega después", async () => {
+  fake.answer = (_, panel) => (panel.socket.destroy(), null);
+  const response = await act(JSON.stringify({ action: "close", position: "1" }));
+  const { id } = fake.panel().received.at(-1);
+  expect(id).toBeTruthy();
+  expect([response.status, await response.json()]).toEqual([504, { id, ok: false, data: null, error: expect.stringContaining("No se sabe si lo ha hecho") }]);
+});
+
 test("/api/action no pasa nada incompleto, de más o imposible", async () => {
   const bad = [
     ...GOOD.flatMap((good) => [{ ...good, extra: 1 }, { ...good, id: "x" }, { ...good, type: "panel" }]),
@@ -238,6 +246,18 @@ test("la clave no aparece en ninguna respuesta ni en los errores", async () => {
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sources = readdirSync(SRC, { recursive: true, encoding: "utf8" }).map((p) => p.replaceAll("\\", "/")).filter((p) => /\.tsx?$/.test(p));
 
+/** Entre una palabra y lo que la sigue puede haber espacios, saltos, comentarios y un paréntesis. */
+const GAP = String.raw`(?:\s|\(|/\*[\s\S]*?\*/|//[^\n]*\n)*`;
+const QUOTE = "[\"'`]";
+
+/** Lo que importa un archivo, sin los paquetes. */
+function imports(text: string): string[] {
+  return [...text.matchAll(new RegExp(`\\b(?:from|import|require)${GAP}${QUOTE}((?:\\.|@/)[^"'\`]*)${QUOTE}`, "g"))].map((m) => m[1]);
+}
+
+/** Lo que el código del asistente no puede contener: pedir a mano la conexión que da órdenes, o su ruta. */
+const FORBIDDEN = new RegExp(`sharedLink\\b(?!${GAP}${QUOTE}read${QUOTE}\\s*\\)| *[,}])|new\\s+Link\\b|api/action|copiadorLinks|server/(?:link|command)`);
+
 /** Todo lo que acaba cargando ese archivo. Falla si no encuentra uno: podría ser justo el que importa. */
 function reached(...starts: string[]): string[] {
   const seen = new Set<string>();
@@ -245,8 +265,7 @@ function reached(...starts: string[]): string[] {
     if (seen.has(file)) return;
     seen.add(file);
     if (!/\.tsx?$/.test(file)) return;
-    for (const [, , from] of readFileSync(join(SRC, file), "utf8").matchAll(/\b(from|import|require)\s*\(?\s*["'`]([.@][^"'`]*)["'`]/g)) {
-      if (from.startsWith("@") && !from.startsWith("@/")) continue; // un paquete
+    for (const from of imports(readFileSync(join(SRC, file), "utf8"))) {
       const path = from.startsWith("@/") ? from.slice(2) : relative(SRC, resolve(SRC, dirname(file), from)).replaceAll("\\", "/");
       const found = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => path + end).find((p) => existsSync(join(SRC, p)) && /\.\w+$/.test(p));
       if (!found) throw new Error(`${file} importa ${from}, que no se encuentra`);
@@ -257,6 +276,22 @@ function reached(...starts: string[]): string[] {
   return [...seen].sort();
 }
 
+test("las comprobaciones del código ven cualquier forma de escribirlo", () => {
+  const forms = [
+    'import { send } from "@/server/command"', "import { send } from '@/server/command'", "import('@/server/command')", "import(`@/server/command`)",
+    'import "@/server/command"', 'import(/* a */ "@/server/command")', 'import { send } from /* a */ "@/server/command"', 'require( // a\n "@/server/command")',
+    'export * from\n"@/server/command"', 'import/**/"@/server/command"',
+  ];
+  for (const form of forms) expect([form, imports(form)]).toEqual([form, ["@/server/command"]]);
+  expect(imports('import a from "zod"; import b from "@openuidev/react-ui"; import c from "./c"')).toEqual(["./c"]);
+  const bad = [
+    'sharedLink("command")', "sharedLink('command')", "sharedLink(`command`)", "sharedLink(kind)", 'sharedLink(/* "read" */ "command")', "sharedLink\n(kind)",
+    "const f = sharedLink;", "new Link(x)", "new  Link(x)", 'fetch("/api/action")', "globalThis.copiadorLinks", 'globalThis["copiadorLinks"]', 'from "@/server/link"', "from '../../server/link'",
+  ];
+  for (const text of bad) expect(text).toMatch(FORBIDDEN);
+  for (const text of ['sharedLink("read")', "sharedLink('read')", 'import { sharedLink } from "./link"']) expect(text).not.toMatch(FORBIDDEN);
+});
+
 test("ningún archivo que use read.ts llega a command.ts", () => {
   expect(reached("server/read.ts")).toEqual(["lib/types.ts", "server/config.ts", "server/error.ts", "server/link.ts", "server/read.ts"]);
 });
@@ -266,14 +301,15 @@ test("el asistente no puede llegar a la conexión que da órdenes", () => {
   expect(assistant).toEqual(expect.arrayContaining(["app/api/chat/route.ts", "app/asistente/page.tsx", "lib/tools.ts", "lib/tools/get-weather.ts"]));
   const code = reached(...assistant);
   expect(code).not.toContain("server/command.ts");
-  // Tampoco pidiéndosela a `link.ts` o por la ruta del panel.
+  // Tampoco pidiéndosela a `link.ts`, donde él las guarda o por la ruta del panel.
   for (const file of code) {
-    if (/\.tsx?$/.test(file) && file !== "server/link.ts") expect(readFileSync(join(SRC, file), "utf8"), file).not.toMatch(/sharedLink\((?!"read"\))|new Link\(|api\/action/);
+    if (/\.tsx?$/.test(file) && file !== "server/link.ts") expect(readFileSync(join(SRC, file), "utf8"), file).not.toMatch(FORBIDDEN);
   }
-  const uses = (text: RegExp) => sources.filter((p) => !p.includes(".test.") && text.test(readFileSync(join(SRC, p), "utf8")));
-  expect(uses(/server\/command"|\.\/command"/)).toEqual(["app/api/action/route.ts", "app/api/live/route.ts"]);
-  expect(uses(/sharedLink\("command"\)/)).toEqual(["server/command.ts"]);
-  expect(uses(/new Link\(/)).toEqual(["server/link.ts"]);
+  const uses = (found: (text: string) => boolean) => sources.filter((p) => !p.includes(".test.") && found(readFileSync(join(SRC, p), "utf8")));
+  expect(uses((text) => imports(text).some((from) => /\/command(\.ts)?$/.test(from)))).toEqual(["app/api/action/route.ts", "app/api/live/route.ts"]);
+  expect(uses((text) => new RegExp(`sharedLink${GAP}(?!${QUOTE}read${QUOTE})${QUOTE}`).test(text))).toEqual(["server/command.ts"]);
+  expect(uses((text) => /new\s+Link\b/.test(text))).toEqual(["server/link.ts"]);
+  expect(uses((text) => text.includes("copiadorLinks"))).toEqual(["server/link.ts"]);
 });
 
 test("/api/history espera un momento si su conexión aún no ha vuelto", async () => {
