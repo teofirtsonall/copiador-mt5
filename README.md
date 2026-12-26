@@ -2,7 +2,9 @@
 
 Copia cada operación de una cuenta maestra de MetaTrader 5 en todas las cuentas seguidoras. Cada seguidora tiene como máximo una posición: si está ocupada, esa operación no se copia en ella y se avisa.
 
-**Estado:** las reglas, el coordinador y el EA están hechos y probados con un MT5 simulado. En cuentas demo, con una maestra y dos seguidoras, pasó 50 ciclos completos y 12 cierres bruscos del coordinador sin copias duplicadas, perdidas ni sin cerrar. Los cortes de internet, los cierres de terminal y los reinicios del PC se probaron en demo solo con la versión anterior, que copiaba en una sola seguidora.
+**Estado:** las reglas, el coordinador y el EA están hechos y probados con un MT5 simulado. En cuentas demo, con una maestra y dos seguidoras, pasó 50 ciclos completos y 12 cierres bruscos del coordinador sin copias duplicadas, perdidas ni sin cerrar. Los cortes de internet, los cierres de terminal y los reinicios del PC se probaron en demo solo con una versión anterior, que copiaba en una sola seguidora.
+
+Esas pruebas son de antes del panel. La versión con panel está instalada en las mismas tres cuentas demo desde el 25-12-2026, pero aún no ha copiado ninguna operación: véase «Pendiente».
 
 ## Pruebas automáticas
 
@@ -35,7 +37,16 @@ La primera línea, para el Símbolo del sistema (en PowerShell es `$env:DO_NOT_T
 
 El panel lee el puerto y la clave local de `config.toml`: si los cambias, reinicia el coordinador y el panel. No se puede abrir desde otro equipo ni desde el móvil.
 
-**Pendiente:** el panel está probado con un coordinador simulado. Aún no se ha instalado junto al copiador en uso ni se ha probado en cuentas demo.
+**Al instalarlo por primera vez**, la gráfica se queda en «Esperando las velas…» hasta que el mercado esté abierto y lleguen precios unos segundos: antes no se sabe la diferencia entre la hora del bróker y la del PC. Después queda guardada.
+
+**Pendiente:** instalado en demo, con el mercado cerrado, conectan las tres cuentas y el panel enseña sus saldos. Falta probar en demo, con el mercado abierto:
+
+- que la nueva versión copia, mueve el SL y cierra como la anterior, y a la misma velocidad con el panel abierto;
+- la gráfica y los resultados del Historial, comparados con MT5;
+- mover, cerrar, pausar y cambiar lotajes y símbolos desde el panel;
+- las respuestas del asistente con los datos de las cuentas demo.
+
+Hasta entonces, todo eso está probado solo con un MT5 simulado o con datos de prueba.
 
 Enseña lo que pasa y permite mover, cerrar, pausar y cambiar ajustes:
 
@@ -78,7 +89,9 @@ En **cada** terminal, maestra y seguidoras:
 
 Si algo falta, el gráfico y la pestaña Expertos dicen qué es. El EA de la maestra nunca abre posiciones.
 
-El EA y el coordinador deben ser de la misma versión: al actualizar uno, compila y pon también el otro en todas las terminales.
+El EA y el coordinador deben ser de la misma versión: al actualizar uno, compila y pon también el otro en todas las terminales, y después cierra y abre cada terminal. Si no coinciden, el coordinador rechaza la conexión, lo dice en su consola y no se copia nada.
+
+Antes de actualizar, sin operaciones abiertas y con el coordinador parado, guarda `coordinator.exe`, `config.toml`, el registro y los archivos del EA. Al abrir un registro anterior, el coordinador lo convierte y deja una copia en `registro-v2.sqlite`; la versión vieja no puede leer el convertido. Para volver atrás hay que reponerlo todo junto.
 
 Para probarlo sin MT5 (compila el mismo EA con un bróker simulado; necesita Visual Studio y Python):
 
