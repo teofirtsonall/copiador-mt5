@@ -1,4 +1,5 @@
-import type { Candle, Position } from "@/lib/types";
+import type { OperationView } from "@/lib/history";
+import type { Candle, Position, Side } from "@/lib/types";
 
 const QUARTER = 15 * 60_000;
 
@@ -41,7 +42,42 @@ export function timeLabels(candles: Candle[], slots: number): { index: number; a
 }
 
 /** En qué vela se abrió. Nada si es anterior a la gráfica o no se sabe. */
-export function markPlace(candles: Candle[], { opened_at }: Position): number | null {
-  if (opened_at === null || !candles.length || opened_at < candles[0][0]) return null;
-  return candles.findLastIndex(([at]) => at <= opened_at);
+export const markPlace = (candles: Candle[], { opened_at }: Pick<Position, "opened_at">): number | null => place(candles, opened_at);
+
+function place(candles: Candle[], at: number | null): number | null {
+  if (at === null || !candles.length || at < candles[0][0]) return null;
+  return candles.findLastIndex(([start]) => start <= at);
+}
+
+/** Una operación cerrada, de donde se abrió a donde se cerró. */
+export type Trail = {
+  id: string;
+  side: Side;
+  copied: boolean;
+  /** Los precios de verdad. */
+  price: number;
+  close_price: number;
+  profit: number | null;
+  opened_at: number;
+  closed_at: number;
+  /** Vacío si se abrió antes de la primera vela: la línea entra por el borde, a la altura `enters`. */
+  from: number | null;
+  enters: number;
+  to: number;
+};
+
+/** Las de esa maestra ya cerradas que se ven en la gráfica, la última en cerrarse primero. */
+export function trails(candles: Candle[], operations: OperationView[], master: string, symbol: string): Trail[] {
+  return operations.flatMap((op): Trail[] => {
+    if (op.kind !== "master" || op.account !== master || op.symbol !== symbol) return [];
+    const own = op.sides.find((s) => s.account === master);
+    if (own?.status !== "closed" || own.price === null || own.close_price === null || own.closed_at === null) return [];
+    const { price, close_price, closed_at, profit } = own;
+    const to = place(candles, closed_at);
+    if (to === null) return [];
+    const from = place(candles, op.opened_at);
+    const before = from === null ? (candles[0][0] - op.opened_at) / (closed_at - op.opened_at) : 0;
+    const copied = op.sides.some((s) => s !== own && s.position !== null);
+    return [{ id: op.position, side: op.side, copied, price, close_price, profit, opened_at: op.opened_at, closed_at, from, enters: price + (close_price - price) * before, to }];
+  }).sort((a, b) => b.closed_at - a.closed_at);
 }

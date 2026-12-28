@@ -93,15 +93,21 @@ h3 { font-weight: 600; padding: 0 14px 6px; }
 .hd.free { cursor: ns-resize; user-select: none; touch-action: none; }
 .hd.held { cursor: grabbing; }
 .pl.chg { border-top-style: solid; border-top-width: 2px; }
-/* El punto queda sobre su vela; el texto, a un lado o centrado, debajo si se copió y encima si no. */
-.mk { position: absolute; font-size: 12px; white-space: nowrap; display: flex; gap: 8px; align-items: center; color: var(--c); z-index: 1; translate: -4px 0; }
+/* Las cerradas: de la entrada (hueca) al cierre (lleno). */
+.chart svg.tr line { stroke: var(--c, var(--mu)); stroke-width: 2; stroke-dasharray: 6 4; }
+.chart svg.tr { filter: drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 1.5px var(--bg)); }
+.chart svg.tr .up, .pt.up { --c: var(--up); }
+.chart svg.tr .dn, .pt.dn { --c: var(--dn); }
+.pt { position: absolute; width: 9px; height: 9px; border-radius: 50%; translate: -50% -50%; background: var(--c, var(--mu)); box-shadow: 0 0 0 2px var(--cb); z-index: 1; }
+.pt.hollow { background: var(--cb); border: 2px solid var(--c, var(--mu)); }
+.pt::after { content: ""; position: absolute; inset: -7px; }
+/* El texto, a un lado del punto o centrado: debajo de las velas si se copió y encima si no. */
+.mk { position: absolute; font-size: 12px; white-space: nowrap; color: var(--c, var(--mu)); z-index: 1; translate: -4px 0; }
 .mk.up { --c: var(--up); }
 .mk.dn { --c: var(--dn); }
-.mk i { width: 8px; height: 8px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 3px var(--cb); }
-.mk.yes.mid { flex-direction: column; gap: 0; translate: -50% 0; }
-.mk.no { flex-direction: column-reverse; gap: 0; align-items: flex-start; translate: -4px -100%; }
-.mk.no.mid { align-items: center; translate: -50% -100%; }
-.mk.no i { background: var(--cb); border: 2px solid var(--c); }
+.mk.yes.mid { translate: -50% 0; }
+.mk.no { translate: -4px -100%; }
+.mk.no.mid { translate: -50% -100%; }
 
 /* Tabla y avisos */
 table { border-collapse: collapse; width: 100%; }

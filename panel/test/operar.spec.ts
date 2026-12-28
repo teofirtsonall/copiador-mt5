@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, photo, server, test } from "./e2e";
 import { EDITED, unsaved } from "./fake-settings";
+import { operation } from "./history";
 import { account, alert, fits, open, shown, side, trade } from "./operar";
 import { BUY, candles, position, priced, scene, SELL } from "./scenes";
 
@@ -243,6 +244,40 @@ test("un SL lejano se pega al borde con su precio, y todo cambia al llegar un es
   await photo(page, "copias-distintas");
 });
 
+test("las cerradas se ven en la gráfica, de la entrada al cierre", async ({ page, office }) => {
+  const [minute, start] = [60_000, candles(3649.5)[0][0]];
+  office.history.push(
+    operation({ position: "600000001", opened_at: start + 14 * minute, closed_at: start + 36 * minute, profits: [-19.4, -19.4, -9.7], price: 3646.5, close_price: 3636.8 }),
+    operation({ position: "600000002", opened_at: start - 10 * minute, closed_at: start + 10 * minute, profits: [9.2], price: 3639, close_price: 3643.6, copied: "SlaveNotFree" }),
+  );
+  await open(page);
+  await expect(page.locator(".tr line")).toHaveCount(2);
+  await expect(page.locator(".mk")).toHaveText(["Compra copiada", "Venta sin copiar", "Compra −19,40", "Compra +9,20"]);
+  // Las dos abiertas, la entrada y el cierre de una, y solo el cierre de la que empezó antes de la gráfica.
+  await expect(page.locator(".pt")).toHaveCount(5);
+  const lost = page.getByTitle("Compra copiada: de 3.646,50 (10:06) a 3.636,80 (10:28), −19,40 USD");
+  await expect(lost).toHaveCount(2);
+  const [from, to] = await Promise.all([lost.first().boundingBox(), lost.last().boundingBox()]);
+  expect([to!.x > from!.x, to!.y > from!.y]).toEqual([true, true]);
+  // El punto de la abierta está en la línea de su entrada.
+  const [dot, line] = await Promise.all([page.locator(".pt").first().boundingBox(), page.locator(".pl.ent").boundingBox()]);
+  expect(dot!.y + dot!.height / 2).toBeCloseTo(line!.y, -0.5);
+  await fits(page);
+  await photo(page, "cerradas");
+  // Se cierra una abierta: al llegar su resultado, sale su línea sin recargar.
+  office.history[office.history.findIndex((o) => o.position === BUY.id)] = operation({
+    position: BUY.id, opened_at: BUY.opened_at!, closed_at: scene().at, profits: [10.96, 10.96, 5.48], price: BUY.price, close_price: 3649.5,
+  });
+  const next = scene();
+  next.accounts.forEach((a) => (a.positions = a.positions.filter((p) => p.id === SELL.id)));
+  next.copies = next.copies.filter((c) => c.master === SELL.id);
+  next.results = 1;
+  office.show(next);
+  await expect(page.locator(".tr line")).toHaveCount(3);
+  await expect(page.locator(".mk", { hasText: "Compra +10,96" })).toBeVisible();
+  await photo(page, "recien-cerrada");
+});
+
 /** GOLD y EURUSD abiertos en la maestra, sin copias. */
 function twoSymbols() {
   const state = scene();
@@ -391,7 +426,7 @@ test("tras reconectar, las velas de antes siguen atenuadas hasta que llegan las 
   expect([await opacity(page, ".chart svg"), await opacity(page, ".pl.now")]).toEqual([1, 1]);
   await office.fake.stop();
   await expect(alert(page)).toHaveCount(1);
-  office.fake.answer = ({ id }) => ({ type: "reply", id, ok: true, error: null, data: null }); // aún sin velas
+  office.fake.answer = ({ id, action }) => ({ type: "reply", id, ok: true, error: null, data: action === "history" ? [] : null }); // aún sin velas
   await office.fake.listen();
   await expect(alert(page)).toHaveCount(0);
   expect(await opacity(page, ".sum")).toBe(1);

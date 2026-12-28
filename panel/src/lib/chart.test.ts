@@ -2,8 +2,9 @@ import { expect, test } from "vitest";
 
 import type { Candle } from "@/lib/types";
 
+import { operation } from "../../test/history";
 import { candles, position } from "../../test/scenes";
-import { markPlace, scale, ticks, timeLabels } from "./chart";
+import { markPlace, scale, ticks, timeLabels, trails } from "./chart";
 import { hour } from "./format";
 
 const flat = (lo: number, hi: number): Candle => [0, lo, hi, lo, hi];
@@ -48,4 +49,23 @@ test("la marca va en la vela en que se abrió, y solo si está en la gráfica", 
   expect(place(list[0][0] - 1)).toBeNull();
   expect(place(null)).toBeNull();
   expect(markPlace([], position({}))).toBeNull();
+});
+
+test("una cerrada va de la vela en que se abrió a la vela en que se cerró", () => {
+  const list = candles(3649.5);
+  const at = (minute: number) => list[0][0] + minute * 60_000 + 20_000;
+  const op = (position: string, opened_at: number, closed_at: number | null, copied?: string) =>
+    operation({ position, opened_at, closed_at, profits: [9.2, 9.2, 4.6], price: 3640, close_price: 3650, copied });
+  const seen = (ops: ReturnType<typeof op>[], master = "1001", symbol = "GOLD") => trails(list, ops, master, symbol);
+  expect(seen([op("a", at(5), at(20)), op("b", at(8), at(30), "SlaveNotFree")])).toMatchObject([
+    { id: "b", from: 8, to: 30, copied: false }, { id: "a", from: 5, to: 20, copied: true, price: 3640, enters: 3640, close_price: 3650, profit: 9.2 },
+  ]);
+  // Abierta media hora antes de la primera vela y cerrada media hora después: entra a mitad de camino.
+  const [cut] = seen([op("c", list[0][0] - 1_800_000, list[0][0] + 1_800_000)]);
+  expect(cut).toMatchObject({ from: null, enters: 3645, price: 3640, to: 30 });
+  // Ni las abiertas, ni las que cerraron antes de la gráfica, ni las de otra maestra u otro símbolo.
+  expect(seen([op("d", at(5), null), op("e", at(-60), at(-30))])).toEqual([]);
+  expect(seen([op("a", at(5), at(20))], "1000")).toEqual([]);
+  expect(seen([op("a", at(5), at(20))], "1001", "EURUSD")).toEqual([]);
+  expect(trails([], [op("a", at(5), at(20))], "1001", "GOLD")).toEqual([]);
 });

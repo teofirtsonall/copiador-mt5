@@ -1,3 +1,5 @@
+import { useHistory } from "@/components/useHistory";
+import { trails } from "@/lib/chart";
 import { price } from "@/lib/format";
 import { chartOf, type Choice, select, settle } from "@/lib/choice";
 import { type Live, stale } from "@/lib/live";
@@ -29,6 +31,9 @@ export function Desk({ live, state, settled, onChoose }: Props) {
   const fresh = (master?.up ?? false) && (trade !== null || !old);
   const current = trade?.current ?? candles.at(-1)?.[4] ?? null;
   const digits = digitsOf(state, symbol, [...(trade ? [trade.price, trade.current, trade.sl, trade.tp] : []), ...candles.slice(-20).map((c) => c[4])]);
+
+  const { operations } = useHistory(live, "today"); // trae más días: la gráfica puede empezar ayer
+  const closed = master && symbol && operations ? trails(candles, operations, master.account, symbol) : [];
 
   const orders = useOrders(live);
   const arm = useArm();
@@ -66,6 +71,7 @@ export function Desk({ live, state, settled, onChoose }: Props) {
             state={state} symbol={symbol} digits={digits} candles={candles} message={message} trade={trade} levels={levels} edit={edit}
             current={current} fresh={fresh} old={old} live={master?.up ?? false}
             positions={master?.positions.filter((p) => p.symbol === symbol) ?? []}
+            closed={closed}
           />
         </section>
         <div className="two">
