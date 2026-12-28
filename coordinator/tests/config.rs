@@ -33,9 +33,12 @@ fn mistakes_are_explained() {
         ("desviacion_maxima = 0.30", "desviacion_maxima = 0", "desviacion_maxima"),
         ("desviacion_maxima = 0.30", "", "desviacion_maxima"),
         ("simbolos = { XAUUSD", "simbolos = { EURUSD", "EURUSD"),
-        ("puerto = 7800", "peurto = 7800", "peurto"),
-        ("modo = \"mismo\"", "modo = \"otro\"", "otro"),
-        ("divisa = \"USD\"", "", "divisa"),
+        ("puerto = 7800", "peurto = 7800", "línea 5: nombre desconocido; se admiten: puerto, clave_local"),
+        ("modo = \"mismo\"", "modo = \"otro\"", "valor desconocido; se admiten: mismo, multiplicador"),
+        ("divisa = \"USD\"", "", "falta divisa"),
+        ("puerto = 7800", "puerto = \"x\"", "línea 5: valor no válido; se espera un número"),
+        ("cuenta = 2001", "cuenta = 2001\ncuenta = 2003", "repetido"),
+        ("modo = \"mismo\"", "modo = \"mismo\", factor = 1", "sobra"),
     ];
     for (from, to, expected) in cases {
         assert!(valid().contains(from), "{from}");

@@ -1,0 +1,303 @@
+{
+  "root": "Answer",
+  "components": {
+    "Answer": {
+      "signature": "Answer(children: (Text | Table | Bars | DayChart | ReadOnly)[])",
+      "description": "La respuesta entera, de arriba abajo. Primero, un Text que conteste a la pregunta."
+    },
+    "Text": {
+      "signature": "Text(text: string)",
+      "description": "Un párrafo corto. Admite **negrita**, y nada más de Markdown. Los días, escritos como «el martes 22»; nunca una ref."
+    },
+    "Table": {
+      "signature": "Table(columns: Column[], rows: (string | number | boolean | null)[][], refs?: (string | null)[])",
+      "description": "Una tabla. Una lista por fila, con una celda por columna: los números sin formato (-6.4, no \"-6,40\"), los días y las horas como los da la consulta (\"2026-12-22 15:20\") true o false para sí o no, y null si no hay dato. Ninguna fila puede tener más ni menos celdas que columnas. Si las filas son operaciones, refs lleva la ref de cada una, en el mismo orden: con ella la pantalla pone el enlace a Historial."
+    },
+    "Column": {
+      "signature": "Column(title: string, kind?: \"text\" | \"money\" | \"balance\" | \"price\" | \"count\" | \"seconds\")",
+      "description": "Una columna de Table. kind dice cómo se escriben sus números: money, un resultado en USD, con signo y color; balance, un saldo en USD, que no es ganancia; price, un precio; count, una cantidad o unos lotes; seconds, segundos. Sin kind es texto."
+    },
+    "Bars": {
+      "signature": "Bars(labels: string[], values: (number | null)[], kind?: \"money\" | \"balance\" | \"price\" | \"count\" | \"seconds\")",
+      "description": "Barras horizontales para comparar unas pocas cosas, como lo que lleva cada cuenta. labels, los nombres tal como los da la consulta; values, un número sin formato por nombre, o null si no hay dato. kind, money si no se dice otra cosa."
+    },
+    "DayChart": {
+      "signature": "DayChart(days: string[], series: Series[])",
+      "description": "Resultados día a día, en USD. days, los días como los da la consulta (\"2026-12-22\"). Como mucho tres series."
+    },
+    "Series": {
+      "signature": "Series(name: string, values: (number | null)[])",
+      "description": "Una serie de DayChart: el nombre de la cuenta, o «Total», y su resultado en USD cada día, en el mismo orden que days; null si no hay dato."
+    },
+    "ReadOnly": {
+      "signature": "ReadOnly(asked: \"breakeven\" | \"move\" | \"close\" | \"pause\" | \"lots\" | \"symbols\" | \"open\" | \"other\")",
+      "description": "Cuando te piden hacer o cambiar algo. Dice que solo consultas y dónde se hace, con su enlace: no lo repitas en un Text. asked, lo que han pedido: breakeven (llevar el SL a la entrada), move (mover el SL o el TP), close, pause (pausar o reanudar), lots, symbols, open (abrir una operación) u other."
+    }
+  },
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "Answer": {
+        "$ref": "#/$defs/Answer"
+      },
+      "Text": {
+        "$ref": "#/$defs/Text"
+      },
+      "Table": {
+        "$ref": "#/$defs/Table"
+      },
+      "Column": {
+        "$ref": "#/$defs/Column"
+      },
+      "Bars": {
+        "$ref": "#/$defs/Bars"
+      },
+      "DayChart": {
+        "$ref": "#/$defs/DayChart"
+      },
+      "Series": {
+        "$ref": "#/$defs/Series"
+      },
+      "ReadOnly": {
+        "$ref": "#/$defs/ReadOnly"
+      }
+    },
+    "required": [
+      "Answer",
+      "Text",
+      "Table",
+      "Column",
+      "Bars",
+      "DayChart",
+      "Series",
+      "ReadOnly"
+    ],
+    "additionalProperties": false,
+    "$defs": {
+      "Answer": {
+        "type": "object",
+        "properties": {
+          "children": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Text"
+                },
+                {
+                  "$ref": "#/$defs/Table"
+                },
+                {
+                  "$ref": "#/$defs/Bars"
+                },
+                {
+                  "$ref": "#/$defs/DayChart"
+                },
+                {
+                  "$ref": "#/$defs/ReadOnly"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "children"
+        ],
+        "additionalProperties": false,
+        "description": "La respuesta entera, de arriba abajo. Primero, un Text que conteste a la pregunta."
+      },
+      "Text": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false,
+        "description": "Un párrafo corto. Admite **negrita**, y nada más de Markdown. Los días, escritos como «el martes 22»; nunca una ref."
+      },
+      "Table": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Column"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ]
+              }
+            }
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "columns",
+          "rows"
+        ],
+        "additionalProperties": false,
+        "description": "Una tabla. Una lista por fila, con una celda por columna: los números sin formato (-6.4, no \"-6,40\"), los días y las horas como los da la consulta (\"2026-12-22 15:20\") true o false para sí o no, y null si no hay dato. Ninguna fila puede tener más ni menos celdas que columnas. Si las filas son operaciones, refs lleva la ref de cada una, en el mismo orden: con ella la pantalla pone el enlace a Historial."
+      },
+      "Column": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "money",
+              "balance",
+              "price",
+              "count",
+              "seconds"
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false,
+        "description": "Una columna de Table. kind dice cómo se escriben sus números: money, un resultado en USD, con signo y color; balance, un saldo en USD, que no es ganancia; price, un precio; count, una cantidad o unos lotes; seconds, segundos. Sin kind es texto."
+      },
+      "Bars": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "money",
+              "balance",
+              "price",
+              "count",
+              "seconds"
+            ]
+          }
+        },
+        "required": [
+          "labels",
+          "values"
+        ],
+        "additionalProperties": false,
+        "description": "Barras horizontales para comparar unas pocas cosas, como lo que lleva cada cuenta. labels, los nombres tal como los da la consulta; values, un número sin formato por nombre, o null si no hay dato. kind, money si no se dice otra cosa."
+      },
+      "DayChart": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Series"
+            }
+          }
+        },
+        "required": [
+          "days",
+          "series"
+        ],
+        "additionalProperties": false,
+        "description": "Resultados día a día, en USD. days, los días como los da la consulta (\"2026-12-22\"). Como mucho tres series."
+      },
+      "Series": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "required": [
+          "name",
+          "values"
+        ],
+        "additionalProperties": false,
+        "description": "Una serie de DayChart: el nombre de la cuenta, o «Total», y su resultado en USD cada día, en el mismo orden que days; null si no hay dato."
+      },
+      "ReadOnly": {
+        "type": "object",
+        "properties": {
+          "asked": {
+            "type": "string",
+            "enum": [
+              "breakeven",
+              "move",
+              "close",
+              "pause",
+              "lots",
+              "symbols",
+              "open",
+              "other"
+            ]
+          }
+        },
+        "required": [
+          "asked"
+        ],
+        "additionalProperties": false,
+        "description": "Cuando te piden hacer o cambiar algo. Dice que solo consultas y dónde se hace, con su enlace: no lo repitas en un Text. asked, lo que han pedido: breakeven (llevar el SL a la entrada), move (mover el SL o el TP), close, pause (pausar o reanudar), lots, symbols, open (abrir una operación) u other."
+      }
+    }
+  },
+  "id": "copiador",
+  "promptOptions": {
+    "examples": [
+      "«¿Cómo va cada cuenta esta semana?», tras consultar resultados:\n\nroot = Answer([intro, chart])\nintro = Text(\"La maestra gana y la Seguidora 1 pierde, contando solo operaciones cerradas. Queda 1 abierta, que no suma.\")\nchart = Bars([\"Maestra\", \"Seguidora 1\"], [7.12, -3.4])",
+      "«¿Qué operaciones no se copiaron?», tras consultar operaciones con copiadas: false:\n\nroot = Answer([intro, list])\nintro = Text(\"Dos. En ninguna había sitio: cada seguidora ya tenía otra abierta, no respondía o no podía operar.\")\nlist = Table([Column(\"Operación\"), Column(\"Cuándo\"), Column(\"Resultado en la maestra\", \"money\")], [[\"Venta de GOLD\", \"2026-03-12 16:08\", \"Abierta\"], [\"Compra de GOLD\", \"2026-03-10 09:31\", -2.7]], [\"hkwzpt\", \"bnxrgd\"])",
+      "«¿Y día a día?»:\n\nroot = Answer([intro, chart])\nintro = Text(\"El mejor día fue el martes 10.\")\nchart = DayChart([\"2026-03-09\", \"2026-03-10\"], [Series(\"Maestra\", [-1.1, 5.3]), Series(\"Seguidora 1\", [null, 2.65])])",
+      "«Cierra la operación», sin consultar nada:\n\nroot = Answer([no])\nno = ReadOnly(\"close\")"
+    ]
+  }
+}

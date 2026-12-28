@@ -1,5 +1,6 @@
 /target
 /config.toml
+/config.toml.nuevo
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

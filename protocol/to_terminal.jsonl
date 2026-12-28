@@ -1,4 +1,4 @@
-{"type":"welcome","version":1,"symbols":["GOLD"]}
+{"type":"welcome","version":3,"symbols":["GOLD"]}
 {"type":"refused","reason":"la clave no coincide"}
 {"type":"ack","seq":7}
 {"type":"track","positions":["500000001"],"magics":["1234567890123456789"],"since":[1798035982000]}
@@ -7,3 +7,8 @@
 {"type":"order","magic":"9223372036854775807","request":3,"command":"reduce","position":"500000001","remaining":0.1}
 {"type":"order","magic":"9223372036854775807","request":4,"command":"close","position":"500000001"}
 {"type":"alert","text":"La cuenta 2001 no responde"}
+{"type":"symbols","symbols":["GOLD","EURUSD"]}
+{"type":"closed_since","since":1795440000000}
+{"type":"chart","symbols":["GOLD"]}
+{"type":"manage","request":1,"expires_at":125456,"action":"change","position":"500000001","sl":3640.0}
+{"type":"manage","request":2,"expires_at":125456,"action":"close","position":"500000001"}

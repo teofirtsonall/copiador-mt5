@@ -1,6 +1,9 @@
-{"type":"hello","version":1,"key":"una-clave","account":"1001","server":"Broker-Demo","role":"master","demo":true,"hedging":true,"currency":"USD"}
-{"type":"symbols","symbols":[{"name":"GOLD","min":0.01,"max":50.0,"step":0.001,"contract_size":100.0,"fok":false,"ioc":true}]}
-{"type":"snapshot","account":"1001","seq":7,"taken_at":123456,"valid":true,"trading_allowed":true,"server_time":1798035982000,"balance":100000.5,"pending_orders":0,"positions":[{"id":"500000001","magic":"9223372036854775807","symbol":"GOLD","side":"buy","volume":0.29,"price":3606.05,"sl":3595.24,"tp":0.0,"opened_at":1798035982578}],"in_flight":["1234567890123456789"],"history":[{"position":"500000001","magic":"0","volume_in":0.29,"volume_out":0.1}]}
+{"type":"hello","version":3,"key":"una-clave","account":"1001","server":"Broker-Demo","role":"master","demo":true,"hedging":true,"currency":"USD"}
+{"type":"symbols","symbols":[{"name":"GOLD","min":0.01,"max":50.0,"step":0.001,"contract_size":100.0,"fok":false,"ioc":true,"digits":2,"tick_size":0.01,"tick_value":1.0}]}
+{"type":"snapshot","account":"1001","seq":7,"taken_at":123456,"valid":true,"trading_allowed":true,"server_time":1798035982000,"balance":100000.5,"pending_orders":0,"trade_problem":"","positions":[{"id":"500000001","magic":"9223372036854775807","symbol":"GOLD","side":"buy","volume":0.29,"price":3606.05,"sl":3595.24,"tp":0.0,"opened_at":1798035982578,"current":3651.1,"profit":14.16}],"in_flight":["1234567890123456789"],"history":[{"position":"500000001","magic":"0","volume_in":0.29,"volume_out":0.1}]}
 {"type":"received","magic":"1234567890123456789","request":1,"at":1000}
 {"type":"result","magic":"1234567890123456789","request":1,"sent":true,"retcode":10009,"at":1200,"reason":""}
 {"type":"result","magic":"1234567890123456789","request":2,"sent":false,"retcode":0,"at":1000,"reason":"la orden llegó caducada"}
+{"type":"closed","done":true,"positions":[{"id":"500000001","magic":"0","symbol":"GOLD","side":"buy","volume":0.02,"price":3644.02,"opened_at":1798035982578,"close_price":3651.1,"closed_at":1798036982578,"profit":14.16,"closed_by":"user"}]}
+{"type":"candles","symbol":"GOLD","reset":true,"candles":[[1798035960000,3644.0,3645.2,3643.1,3644.9]]}
+{"type":"managed","request":1,"sent":true,"retcode":10009,"reason":""}

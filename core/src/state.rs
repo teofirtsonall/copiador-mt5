@@ -16,6 +16,9 @@ pub struct State {
     late_closes: BTreeMap<Magic, Retry>,
     /// Posiciones ajenas de las que ya se avisó: cuenta y posición.
     foreign: BTreeSet<(AccountId, PositionId)>,
+    /// Cuándo se reanudó cada seguidora, y si falta por mirar una foto de la maestra hecha después.
+    /// No se guarda: tras un reinicio, lo ya abierto se ignora.
+    pub(crate) resumed: BTreeMap<AccountId, (u64, bool)>,
     /// Hora del primer suceso, para avisar de las terminales que no llegan a conectar.
     started: Option<u64>,
 }
@@ -33,6 +36,7 @@ impl State {
             trades: BTreeMap::new(),
             late_closes: BTreeMap::new(),
             foreign: BTreeSet::new(),
+            resumed: BTreeMap::new(),
             started: None,
         }
     }
@@ -73,6 +77,20 @@ impl State {
             .collect();
         tracked.dedup(); // la maestra, una vez aunque tenga varias copias
         tracked
+    }
+
+    /// Las operaciones abiertas no leen la configuración: siguen como empezaron.
+    fn configure(&mut self, config: Config, now: u64) {
+        let accounts = |c: &Config| (c.master, c.slaves.iter().map(|s| s.account).collect::<Vec<_>>());
+        if accounts(&config) != accounts(&self.config) {
+            return;
+        }
+        for (old, new) in self.config.slaves.iter().zip(&config.slaves) {
+            if self.config.pauses(old) && !config.pauses(new) {
+                self.resumed.insert(new.account, (now, true));
+            }
+        }
+        self.config = config;
     }
 
     fn advance_trades(&mut self, now: u64, out: &mut Vec<Action>) {
@@ -136,7 +154,7 @@ impl State {
                     false => Notice::TerminalDown { account },
                 }));
             }
-            // La maestra no necesita permiso: solo informa.
+            // El de la maestra solo hace falta para moverla o cerrarla desde el panel: sin él se copia igual.
             if let Some(allowed) = link.view(now).map(|v| v.trading_allowed).filter(|_| account != self.config.master) {
                 if !allowed && !link.trading_off {
                     out.push(Action::Notify(Notice::TradingOff { account }));
@@ -166,6 +184,8 @@ pub fn step(mut state: State, event: Event) -> (State, Vec<Action>) {
             }
         }
         Input::Finish { trade } => state.change_trade(trade, now, &mut out, copy::finish),
+        Input::Configure { config } => state.configure(config, now),
+        Input::CloseCopy { trade } => state.change_trade(trade, now, &mut out, copy::close),
         Input::Connected { account } => {
             if let Some(link) = state.link(account) {
                 link.connect();

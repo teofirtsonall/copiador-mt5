@@ -433,3 +433,182 @@ fn the_user_ends_only_the_copy_of_that_account() {
     w.input(Input::Finish { trade: trade_id(A, 100) });
     assert_eq!((w.trade_in(A, 100).state, w.trade_in(B, 100).state), (TradeState::Closed, TradeState::Open));
 }
+
+// --- Con el copiado en pausa, o tras cambiar los símbolos ---
+
+/// Mueve el SL, recorta y cierra en la maestra: la copia de `A`, abierta con 0,5, hace lo mismo.
+fn follows_everything(w: &mut World) {
+    w.terminal(MASTER).positions[0].sl = price(3595.0);
+    let sl = Command::Change { position: COPY, sl: Some(price(3595.0)), tp: None };
+    assert_eq!(changes(&w.snap(MASTER)), [sl]);
+    w.terminal(A).positions[0].sl = price(3595.0);
+    w.snap(A);
+    w.terminal(MASTER).positions[0].volume = lots(0.2);
+    assert_eq!(changes(&w.snap(MASTER)), [Command::Reduce { position: COPY, remaining: lots(0.2) }]);
+    w.terminal(A).positions[0].volume = lots(0.2);
+    w.snap(A);
+    w.close(MASTER, PositionId(100));
+    assert_eq!(closes(&w.snap(MASTER)), [(A, COPY)]);
+    w.close(A, COPY);
+    w.snap(A);
+    assert_eq!(w.trade(100).reason, Some(Reason::ClosedByMaster));
+}
+
+#[test]
+fn stops_and_closes_are_followed_while_paused() {
+    for account in [None, Some(A)] {
+        let mut w = one();
+        w.copied(100, 0.5);
+        w.pause(account, true);
+        follows_everything(&mut w);
+        assert_eq!(not_copied(&w.master_opens(101, 0.5)), [(101, Reason::Paused)]); // sí estaba en pausa
+    }
+}
+
+#[test]
+fn an_open_copy_is_followed_after_its_symbol_changes() {
+    type Change = fn(&mut Config);
+    let changes: [Change; 2] = [
+        |c| c.symbols.clear(),
+        |c| _ = c.slaves[0].symbols.insert(GOLD.into(), "XAUUSD".into()),
+    ];
+    for change in changes {
+        let mut w = one();
+        w.copied(100, 0.5);
+        assert_eq!(w.configure(change), []);
+        follows_everything(&mut w);
+    }
+}
+
+// --- El usuario cierra una copia ---
+
+#[test]
+fn the_user_closes_one_copy_and_it_is_not_reopened() {
+    let mut w = both();
+    let actions = w.input(Input::CloseCopy { trade: id(100) });
+    let [Action::Save(trade), Action::Send { account: A, order }] = actions.as_slice() else { panic!("{actions:?}") };
+    assert_eq!((trade.id, trade.state, trade.reason), (id(100), TradeState::Closing, Some(Reason::ClosedByUser)));
+    assert_eq!(order.command, Command::Close { position: COPY });
+    assert_eq!(trade.copy.as_ref().unwrap().last_request, order.request);
+    // Hasta que se confirma, la cuenta no está libre.
+    assert_eq!(skipped(&w.master_opens(101, 0.5)), [(101, vec![A, B], Reason::SlaveNotFree)]);
+    // Tampoco si ya no sale en la foto, pero el historial aún no muestra el cierre.
+    let copy = w.terminal(A).positions.pop().unwrap();
+    w.snap(A);
+    assert_eq!(skipped(&w.master_opens(103, 0.5)), [(103, vec![A, B], Reason::SlaveNotFree)]);
+    assert_eq!(w.trade_in(A, 100).state, TradeState::Closing);
+    w.terminal(A).positions.push(copy);
+    w.close(A, COPY);
+    w.snap(A);
+    let trade = w.trade_in(A, 100);
+    assert_eq!((trade.state, trade.reason), (TradeState::Closed, Some(Reason::ClosedByUser)));
+    assert_eq!(sends(&w.run(3_000)), []);
+    assert_eq!(w.trade_in(B, 100).state, TradeState::Open);
+    // Queda libre para la siguiente, y la otra copia sigue a la maestra.
+    assert_eq!(opening(&w.master_opens(102, 0.5)).0, A);
+    w.close(MASTER, PositionId(100));
+    assert_eq!(closes(&w.snap(MASTER)), [(B, COPY_B)]);
+}
+
+#[test]
+fn closing_a_copy_is_retried_until_confirmed() {
+    let mut w = one();
+    w.copied(100, 0.5);
+    let sent = order(&w.input(Input::CloseCopy { trade: id(100) }));
+    w.result(A, &sent, Outcome::Rejected);
+    // Como los cierres de la maestra: cuatro más cada segundo y después cada diez, con avisos.
+    let actions = w.run(4_000);
+    assert_eq!((closes(&actions).len(), notices(&actions).len()), (4, 0));
+    let actions = w.run(20_000);
+    assert_eq!(closes(&actions).len(), 2);
+    assert_eq!(notices(&actions), [Notice::StillClosing { trade: id(100) }]);
+    // Si entretanto cierra la maestra, la cerró el usuario igualmente.
+    w.close(MASTER, PositionId(100));
+    w.snap(MASTER);
+    // Que falte en la foto no basta: lo confirma el historial.
+    let position = w.terminal(A).positions.pop().unwrap();
+    w.snap(A);
+    assert_eq!(w.trade(100).state, TradeState::Closing);
+    w.terminal(A).positions.push(position);
+    w.close(A, COPY);
+    w.snap(A);
+    let trade = w.trade(100);
+    assert_eq!((trade.state, trade.reason), (TradeState::Closed, Some(Reason::ClosedByUser)));
+    assert_eq!(closes(&w.run(20_000)), []);
+}
+
+#[test]
+fn a_copy_is_not_closed_if_its_terminal_is_down_or_it_is_unconfirmed() {
+    type Prepare = fn(&mut World);
+    let cases: [(&str, Prepare); 8] = [
+        ("desconectada", |w| {
+            w.copied(100, 0.5);
+            w.input(Input::Disconnected { account: A });
+        }),
+        ("sin fotos", |w| {
+            w.copied(100, 0.5);
+            w.run_only(3_500, &[MASTER]);
+        }),
+        ("foto no válida", |w| {
+            w.copied(100, 0.5);
+            w.terminal(A).valid = false;
+            w.snap(A);
+        }),
+        ("enviada", |w| _ = w.master_opens(100, 0.5)),
+        ("dudosa", |w| {
+            w.master_opens(100, 0.5);
+            w.run(3_000);
+        }),
+        ("ya cerrándose", |w| {
+            w.copied(100, 0.5);
+            w.close(MASTER, PositionId(100));
+            w.snap(MASTER);
+        }),
+        ("cerrada", |w| {
+            w.copied(100, 0.5);
+            w.close(A, COPY);
+            w.snap(A);
+        }),
+        ("no copiada", |w| {
+            w.pause(None, true);
+            w.master_opens(100, 0.5);
+        }),
+    ];
+    for (name, prepare) in cases {
+        let mut w = one();
+        prepare(&mut w);
+        let before = w.trade(100);
+        assert_eq!(w.input(Input::CloseCopy { trade: id(100) }), [], "{name}");
+        assert_eq!(w.trade(100), before, "{name}");
+    }
+    let mut w = one();
+    w.copied(100, 0.5);
+    let common = TradeId { slave: None, ..id(100) };
+    for trade in [id(999), trade_id(B, 100), common, TradeId { master: B, ..id(100) }] {
+        assert_eq!(w.input(Input::CloseCopy { trade }), [], "{trade:?}");
+    }
+    // Lo rechazado no queda pendiente para cuando vuelva.
+    w.input(Input::Disconnected { account: A });
+    w.input(Input::CloseCopy { trade: id(100) });
+    w.terminal(A).seq = 0;
+    w.connect(A);
+    assert_eq!(sends(&w.run(10_000)), []);
+    assert_eq!(w.trade(100).state, TradeState::Open);
+}
+
+#[test]
+fn a_user_close_survives_a_restart() {
+    let mut w = one();
+    w.copied(100, 0.5);
+    w.input(Input::CloseCopy { trade: id(100) });
+    w.restart(w.config.clone());
+    assert_eq!(closes(&w.run(500)), [(A, COPY)]);
+    w.close(A, COPY);
+    w.snap(A);
+    let trade = w.trade(100);
+    assert_eq!((trade.state, trade.reason), (TradeState::Closed, Some(Reason::ClosedByUser)));
+    let mut actions = w.restart(w.config.clone());
+    actions.extend(w.run(10_000));
+    assert_eq!(sends(&actions), []); // con la maestra aún abierta, no se reabre
+    assert_eq!(opening(&w.master_opens(101, 0.5)).0, A);
+}

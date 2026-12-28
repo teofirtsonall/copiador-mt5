@@ -1,10 +1,16 @@
 pub mod config;
 mod engine;
-mod notice;
+pub mod file;
+pub mod history;
+pub mod manage;
+pub mod notice;
+pub mod panel;
 pub mod probe;
 pub mod protocol;
+pub mod results;
 mod server;
-mod store;
+pub mod store;
+pub mod view;
 
 pub use engine::HELP;
 pub use server::{Clock, Console, Coordinator, system_clock};

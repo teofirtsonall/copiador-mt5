@@ -9,7 +9,8 @@ use copier_core as core;
 use copier_core::{AccountId, Command, Filling, Magic, Order, Outcome, PositionId, Price, Side, Track, UNIT, Volume};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const VERSION: u32 = 1;
+/// La del EA. La del panel va aparte, en `panel`.
+pub const VERSION: u32 = 3;
 /// Año 5138 en milisegundos.
 const MAX_TIME: i64 = 100_000_000_000_000;
 const MAX_AMOUNT: f64 = 10_000_000_000.0;
@@ -40,6 +41,11 @@ pub enum FromTerminal {
     /// La orden llegó al EA, antes de comprobarla o enviarla.
     Received { magic: Id, request: u64, at: u64 },
     Result(OrderResult),
+    /// Posiciones cerradas enteras; `done` indica que no quedan más por mandar.
+    Closed { done: bool, positions: Vec<ClosedPosition> },
+    Candles(Candles),
+    /// Lo que pasó con un `manage`.
+    Managed(Managed),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,6 +76,9 @@ pub struct Symbol {
     pub contract_size: f64,
     pub fok: bool,
     pub ioc: bool,
+    pub digits: u32,
+    pub tick_size: f64,
+    pub tick_value: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -83,6 +92,8 @@ pub struct Snapshot {
     pub server_time: i64,
     pub balance: f64,
     pub pending_orders: u32,
+    /// Por qué la terminal no puede operar; vacío si puede.
+    pub trade_problem: String,
     pub positions: Vec<Position>,
     pub in_flight: Vec<Id>,
     pub history: Vec<History>,
@@ -99,9 +110,13 @@ pub struct Position {
     pub sl: f64,
     pub tp: f64,
     pub opened_at: i64,
+    /// Precio actual.
+    pub current: f64,
+    /// Resultado abierto, con el swap.
+    pub profit: f64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WireSide {
     Buy,
@@ -128,6 +143,52 @@ pub struct OrderResult {
     pub reason: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClosedPosition {
+    pub id: Id,
+    pub magic: Id,
+    pub symbol: String,
+    pub side: WireSide,
+    pub volume: f64,
+    pub price: f64,
+    pub opened_at: i64,
+    pub close_price: f64,
+    pub closed_at: i64,
+    /// Con swap, comisiones y tasas.
+    pub profit: f64,
+    pub closed_by: ClosedBy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosedBy {
+    User,
+    Sl,
+    Tp,
+    Expert,
+    StopOut,
+    Other,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Candles {
+    pub symbol: String,
+    /// `true` si sustituyen a las que había.
+    pub reset: bool,
+    /// Hora de apertura, apertura, máximo, mínimo y cierre.
+    pub candles: Vec<Candle>,
+}
+
+pub type Candle = (i64, f64, f64, f64, f64);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Managed {
+    pub request: u64,
+    pub sent: bool,
+    pub retcode: u32,
+    pub reason: String,
+}
+
 /// Del coordinador al EA.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -140,6 +201,14 @@ pub enum ToTerminal {
     Track { positions: Vec<Id>, magics: Vec<Id>, since: Vec<i64> },
     Order(WireOrder),
     Alert { text: String },
+    /// Símbolos de los que hay que enviar los datos; sustituye a los de `welcome`.
+    Symbols { symbols: Vec<String> },
+    /// Pide las posiciones cerradas desde esa hora del bróker.
+    ClosedSince { since: i64 },
+    /// Símbolos de los que hay que enviar velas.
+    Chart { symbols: Vec<String> },
+    /// Orden del usuario sobre una posición de la maestra.
+    Manage(Manage),
 }
 
 /// Todos los campos en el mismo nivel, para que el EA los lea sin objetos anidados.
@@ -188,20 +257,74 @@ pub enum WireFilling {
     Ioc,
 }
 
+/// Como `WireOrder`, en un solo nivel.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Manage {
+    pub request: u64,
+    /// Pasado este momento del contador de Windows, el EA no la envía.
+    pub expires_at: u64,
+    #[serde(flatten)]
+    pub action: ManageAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ManageAction {
+    Change {
+        position: Id,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        sl: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        tp: Option<f64>,
+    },
+    Close {
+        position: Id,
+    },
+}
+
 pub fn line<T: Serialize>(message: &T) -> String {
     let mut line = serde_json::to_string(message).expect("los mensajes siempre se pueden escribir");
     line.push('\n');
     line
 }
 
+fn time(t: i64) -> bool {
+    (0..=MAX_TIME).contains(&t)
+}
+
+/// Precios y volúmenes.
+pub(crate) fn amount(v: f64) -> bool {
+    (0.0..=MAX_AMOUNT).contains(&v)
+}
+
+/// Saldo y resultados, que pueden ser negativos.
+fn money(v: f64) -> bool {
+    v.abs() <= MAX_AMOUNT
+}
+
+impl ClosedPosition {
+    pub fn sane(&self) -> bool {
+        time(self.opened_at)
+            && time(self.closed_at)
+            && [self.volume, self.price, self.close_price].into_iter().all(amount)
+            && money(self.profit)
+    }
+}
+
+impl Candles {
+    pub fn sane(&self) -> bool {
+        self.candles.iter().all(|&(t, open, high, low, close)| time(t) && [open, high, low, close].into_iter().all(amount))
+    }
+}
+
 impl Snapshot {
     /// Falla si trae un número imposible, que rompería los cálculos posteriores.
     pub fn into_core(self) -> Result<core::Snapshot, String> {
-        let time = |t: i64| (0..=MAX_TIME).contains(&t);
-        let amount = |v: f64| (0.0..=MAX_AMOUNT).contains(&v);
         let sane = time(self.server_time)
-            && self.balance.abs() <= MAX_AMOUNT
-            && self.positions.iter().all(|p| time(p.opened_at) && [p.volume, p.price, p.sl, p.tp].into_iter().all(amount))
+            && money(self.balance)
+            && self.positions.iter().all(|p| {
+                time(p.opened_at) && [p.volume, p.price, p.sl, p.tp, p.current].into_iter().all(amount) && money(p.profit)
+            })
             && self.history.iter().all(|h| amount(h.volume_in) && amount(h.volume_out));
         if !sane {
             return Err("la foto contiene un número imposible".into());

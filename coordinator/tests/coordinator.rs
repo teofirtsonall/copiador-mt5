@@ -1,5 +1,6 @@
 //! El coordinador visto desde fuera: qué órdenes salen, qué se guarda y qué se avisa.
 
+#[allow(dead_code)] // cada archivo de pruebas usa una parte
 mod common;
 use std::thread::sleep;
 use std::time::Duration;
@@ -102,7 +103,7 @@ fn a_connection_that_does_not_match_the_configuration_is_refused() {
         raw.send(&line(&FromTerminal::Hello(hello)));
         let answer = raw.receive();
         if expected.is_empty() {
-            assert_eq!(answer, "{\"type\":\"welcome\",\"version\":1,\"symbols\":[\"GOLD\"]}\n");
+            assert_eq!(answer, "{\"type\":\"welcome\",\"version\":3,\"symbols\":[\"GOLD\"]}\n");
             continue;
         }
         assert!(answer.contains("refused") && answer.contains(expected), "{expected}: {answer}");
@@ -229,7 +230,7 @@ fn if_the_record_cannot_be_written_nothing_is_sent_and_it_stops() {
 fn a_blocked_console_does_not_stop_the_copies() {
     // Seleccionar texto en la consola de Windows puede detener lo que se escribe en ella.
     let blocked: fn(_) -> Print = |_| Box::new(|_| sleep(Duration::from_secs(3_600)));
-    let office = Office::with(settings(&[(A, "modo = \"mismo\"")], "GOLD"), blocked);
+    let office = Office::with(config(&[(A, "modo = \"mismo\"")], "GOLD"), blocked);
     let (master, a) = (office.terminal(MASTER), office.terminal(A));
     sleep(Duration::from_millis(1_300));
     master.open(1, 0.5);
@@ -247,7 +248,7 @@ fn an_open_copy_is_followed_even_if_its_symbol_was_removed() {
     office.stop();
     [master, a, b].into_iter().for_each(Terminal::disconnect);
     let same = "modo = \"mismo\"";
-    office.start_with(settings(&[(A, same), (B, same)], "EURUSD"), print_to).unwrap();
+    office.start_with(config(&[(A, same), (B, same)], "EURUSD"), print_to).unwrap();
     let a = office.terminal(A);
     a.with(|t| (t.positions, t.history) = (positions, history));
     eventually("pide los datos del símbolo", || a.with(|t| t.asked == ["EURUSD", "GOLD"]));
@@ -262,6 +263,29 @@ fn impossible_numbers_only_close_that_connection() {
     master.with(|t| t.positions[0].opened_at = i64::MIN);
     eventually("se cierra", || master.closed());
     assert!(!a.closed() && office.logged("número imposible"));
+}
+
+#[test]
+fn impossible_profits_only_close_that_connection() {
+    let office = Office::open();
+    let [master, a, b] = office.staffed();
+    master.open(1, 0.5);
+    eventually("se abre", || office.state(1) == "Open");
+    let examples: Vec<_> = include_str!("../../protocol/from_terminal.jsonl").lines().collect();
+    let [closed, candles, managed] = examples[6..] else { panic!() };
+    // Con números posibles se aceptan y la conexión sigue.
+    [closed, candles, managed].iter().for_each(|line| master.send(line));
+    let before = master.with(|t| t.acks);
+    eventually("la maestra sigue", || master.with(|t| t.acks > before + 3));
+
+    a.with(|t| t.positions[0].profit = 1e300);
+    eventually("cae por la foto", || a.closed());
+    assert!(!master.closed() && !b.closed() && office.logged("número imposible"));
+    b.send(&closed.replace("14.16", "1e300"));
+    eventually("cae por el cierre", || b.closed());
+    assert!(!master.closed());
+    master.send(&candles.replace("3645.2", "1e300"));
+    eventually("cae por las velas", || master.closed());
 }
 
 #[test]
@@ -283,7 +307,7 @@ fn both_prices_and_the_reception_are_recorded() {
 #[test]
 fn lot_modes_and_manual_positions_are_respected() {
     let lots = [(A, "modo = \"multiplicador\", factor = 0.5"), (B, "modo = \"proporcional\"")];
-    let office = Office::with(settings(&lots, "GOLD"), print_to);
+    let office = Office::with(config(&lots, "GOLD"), print_to);
     let [master, a, b] = office.staffed();
     b.with(|t| t.balance = 250.0);
     a.open(900, 1.0); // manual: ocupa la cuenta
@@ -366,9 +390,10 @@ fn a_record_from_the_previous_version_is_converted() {
             json_set(data, '$.id.position', 2, '$.state', 'Discarded', '$.reason', 'NoFreeSlave', '$.copy', json('null')) FROM trade;
         INSERT INTO trade_event SELECT id, master, position, at, state, reason FROM e;
         INSERT INTO timing SELECT * FROM g;
-        DROP TABLE t; DROP TABLE e; DROP TABLE g; PRAGMA user_version = 1;").unwrap();
+        DROP TABLE t; DROP TABLE e; DROP TABLE g; DROP TABLE result; DROP TABLE notice; DROP TABLE clock; PRAGMA user_version = 1;").unwrap();
 
     office.start(&[A, B]).unwrap();
+    assert!(office.dir.path().join("registro-v1.sqlite").exists());
     assert_eq!((office.state_in(A, 1), office.state(2)), ("Open".into(), "Discarded".into()));
     let saved = "SELECT magic, (SELECT count(*) FROM trade_event WHERE slave = 2001), (SELECT count(*) FROM timing) FROM trade WHERE position = 1";
     assert_eq!(office.db().query_row(saved, (), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap(), (magic as i64, 2, 2));

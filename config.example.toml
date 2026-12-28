@@ -1,20 +1,24 @@
 # Copia este archivo como config.toml (git lo ignora) y pon tus datos.
 # Solo cuentas demo. Nunca escribas contraseñas aquí.
-# Se lee al arrancar: para aplicar un cambio, reinicia el coordinador.
+# Se lee al arrancar: si cambias algo a mano, reinicia el coordinador.
 
 puerto = 7800
 clave_local = "cambia-este-texto" # la misma en cada EA
 divisa = "USD"                    # todas las cuentas deben usarla
+# pausada = true                  # no copia operaciones nuevas en ninguna cuenta; lo abierto se sigue igual
 
 [maestra]
+# nombre = "Maestra" # cómo se llama en el panel; si falta, "Maestra", "Seguidora 1"…
 cuenta = 1001
 servidor = "Broker-Demo"
 
 # En caso de empate, reciben operaciones en este orden.
 [[seguidora]]
+# nombre = "Seguidora 1"
 cuenta = 2001
 servidor = "Broker-Demo"
 lotaje = { modo = "mismo" }
+# pausada = true # la pausa, solo en esta
 
 [[seguidora]]
 cuenta = 2002

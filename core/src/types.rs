@@ -71,6 +71,8 @@ pub struct Config {
     pub slaves: Vec<SlaveConfig>,
     /// Símbolos que se copian, con el nombre de la maestra, y su desviación máxima.
     pub symbols: BTreeMap<String, Price>,
+    /// Ninguna seguidora copia operaciones nuevas; lo abierto se sigue igual.
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,12 +81,21 @@ pub struct SlaveConfig {
     pub lot: LotMode,
     /// Nombre en la maestra -> nombre en la seguidora, solo si cambia.
     pub symbols: BTreeMap<String, String>,
+    /// Como [`Config::paused`], solo en esta.
+    pub paused: bool,
+}
+
+impl Config {
+    pub(crate) fn pauses(&self, slave: &SlaveConfig) -> bool {
+        self.paused || slave.paused
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LotMode {
     Same,
-    /// Factor en partes de [`UNIT`].
+    /// Factor en partes de [`UNIT`]: × 0,50 es `UNIT / 2`, y `Multiplier(2)`, × 0,00000002. Desde un número con
+    /// decimales, siempre con `coordinator::config::multiplier`.
     Multiplier(u64),
     /// Según el saldo de la seguidora respecto al de la maestra.
     Proportional,
@@ -112,6 +123,10 @@ pub enum Input {
     Result { account: AccountId, magic: Magic, request: u64, outcome: Outcome },
     /// El usuario da por terminada una operación bloqueada.
     Finish { trade: TradeId },
+    /// Pausas, lotajes y símbolos nuevos para las operaciones siguientes. Con otras cuentas no cambia nada.
+    Configure { config: Config },
+    /// El usuario cierra esta copia; la maestra y las demás siguen. Solo si está abierta y se ve su cuenta.
+    CloseCopy { trade: TradeId },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -309,6 +324,9 @@ pub struct StopField {
     /// Último valor de la maestra ya procesado.
     pub seen: Price,
     pub change: Option<FieldChange>,
+    /// Lo que puso el bróker al redondear el último cambio, ya dado por aplicado. Solo informa.
+    #[serde(default)]
+    pub rounded: Option<Price>,
     /// Valores repetidos por falta de respuesta: si aparecen más tarde, no los puso el usuario.
     pub late: Vec<Price>,
 }
@@ -371,6 +389,8 @@ pub enum Reason {
     /// Su hora es posterior a la del último precio.
     StaleClock,
     SymbolNotConfigured,
+    /// Se abrió con el copiado en pausa, o tan cerca de reanudarlo que no se puede saber.
+    Paused,
     MissingSpec,
     ContractSize,
     FillingMode,
@@ -387,6 +407,8 @@ pub enum Reason {
     NoTrace,
     ClosedByMaster,
     ClosedInSlave,
+    /// El usuario cerró solo esta copia.
+    ClosedByUser,
     FinishedByUser,
 }
 
