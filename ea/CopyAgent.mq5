@@ -4,8 +4,9 @@
 //| Maestra: informa de su estado y nunca abre. Solo si se autoriza,  |
 //| cambia el SL o TP de una posición o la cierra desde el panel.     |
 //| Seguidora: además ejecuta las órdenes del coordinador, y solo si  |
-//| la cuenta es demo, es la escrita en los parámetros y se ha        |
-//| activado la autorización. Repite sus comprobaciones cada vez.     |
+//| la cuenta es la escrita en los parámetros y se ha activado la     |
+//| autorización. Una cuenta real necesita además la suya. Repite sus |
+//| comprobaciones cada vez.                                          |
 //|                                                                    |
 //| Mensajes: docs/protocolo.md. Antes de usarlo: Herramientas >      |
 //| Opciones > Asesores Expertos, añadir 127.0.0.1 a WebRequest.      |
@@ -20,11 +21,12 @@ enum AgentRole
 };
 
 input AgentRole InpRole    = ROLE_SLAVE; // Papel de esta cuenta
-input long      InpAccount = 0;          // Número de la cuenta demo
+input long      InpAccount = 0;          // Número de la cuenta
 input string    InpKey     = "";         // Clave local (la de config.toml)
 input int       InpPort    = 7800;       // Puerto del coordinador
-input bool      InpTrade   = false;      // Seguidora: autorizo copiar órdenes en esta demo
+input bool      InpTrade   = false;      // Seguidora: autorizo copiar órdenes en esta cuenta
 input bool      InpManage  = false;      // Maestra: autorizo mover y cerrar desde el panel
+input bool      InpReal    = false;      // Autorizo usar esta cuenta REAL, con dinero de verdad
 
 const int   PROTOCOL       = 3;
 const ulong RETRY_MS       = 1000;
@@ -198,8 +200,11 @@ string AccountProblem()
 {
    if(AccountInfoInteger(ACCOUNT_LOGIN) != InpAccount)
       return "la cuenta abierta no es la de los parámetros";
-   if(AccountInfoInteger(ACCOUNT_TRADE_MODE) != ACCOUNT_TRADE_MODE_DEMO)
-      return "la cuenta no es demo";
+   long mode = AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   if(mode == ACCOUNT_TRADE_MODE_REAL && !InpReal)
+      return "la cuenta es real, no demo, y falta la autorización «Autorizo usar esta cuenta REAL» en los parámetros del EA";
+   if(mode != ACCOUNT_TRADE_MODE_REAL && mode != ACCOUNT_TRADE_MODE_DEMO)
+      return "la cuenta no es demo ni real";
    if(AccountInfoInteger(ACCOUNT_MARGIN_MODE) != ACCOUNT_MARGIN_MODE_RETAIL_HEDGING)
       return "la cuenta no es hedging";
    return "";
@@ -233,7 +238,7 @@ void Connect()
    g_heard = GetTickCount64();
    Send("{\"type\":\"hello\",\"version\":" + IntegerToString(PROTOCOL) + ",\"key\":" + JsonText(InpKey) +
         ",\"account\":\"" + IntegerToString(InpAccount) + "\",\"server\":" + JsonText(AccountInfoString(ACCOUNT_SERVER)) +
-        ",\"role\":\"" + (InpRole == ROLE_MASTER ? "master" : "slave") + "\",\"demo\":true,\"hedging\":true,\"currency\":" +
+        ",\"role\":\"" + (InpRole == ROLE_MASTER ? "master" : "slave") + "\",\"demo\":" + (AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO ? "true" : "false") + ",\"hedging\":true,\"currency\":" +
         JsonText(AccountInfoString(ACCOUNT_CURRENCY)) + "}");
 }
 

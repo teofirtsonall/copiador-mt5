@@ -37,7 +37,7 @@ int main(int argc, char** argv) {
     timeBeginPeriod(1);
     InpRole = argv[1][0] == 'm' ? ROLE_MASTER : ROLE_SLAVE;
     InpAccount = atoll(argv[2]); InpKey = argv[3]; InpPort = atoi(argv[4]); InpTrade = argv[5][0] == '1';
-    RESULT_MS = atoll(argv[6]); InpManage = argv[7][0] == '1';
+    RESULT_MS = atoll(argv[6]); InpManage = argv[7][0] == '1'; InpReal = argv[8][0] == '1';
     broker.set["login"] = (double)InpAccount; broker_cash();
     std::mutex m; std::deque<string> lines; bool closed = false;
     std::thread([&] { string l; while (std::getline(std::cin, l)) { std::lock_guard<std::mutex> g(m); lines.push_back(l); } closed = true; }).detach();

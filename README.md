@@ -14,7 +14,7 @@ Para probar más secuencias aleatorias: `PROPTEST_CASES=5000 cargo test --releas
 
 ## Coordinador
 
-1. Copiar `config.example.toml` como `config.toml` y poner tus cuentas demo.
+1. Copiar `config.example.toml` como `config.toml` y poner tus cuentas.
 2. `cargo run --release`
 
 Comandos en su consola: `estado`, `terminar <operación> <seguidora>` y `salir`. El registro queda en `%LOCALAPPDATA%\copiador-mt5\registro.sqlite`. Los mensajes con el EA están en `docs/protocolo.md`.
@@ -86,6 +86,8 @@ En **cada** terminal, maestra y seguidoras:
 3. Ponerlo en un solo gráfico, con su papel, el número de cuenta y la misma clave local que en `config.toml`.
 4. En las seguidoras: activar el trading algorítmico y el parámetro que autoriza copiar órdenes.
 5. En la maestra, solo si quieres mover y cerrar desde el panel: activar el trading algorítmico y poner en `true` el parámetro «Maestra: autorizo mover y cerrar desde el panel» (`InpManage`), con F7 sobre su gráfico. Sin él se copia igual.
+
+6. **Cuenta real:** está bloqueada hasta que se autoriza en dos sitios, y cada cuenta por separado: `real = true` bajo su `cuenta` en `config.toml`, y el parámetro «Autorizo usar esta cuenta REAL» (`InpReal`) en su terminal. En una seguidora real, el copiador abre y cierra con dinero de verdad.
 
 Si algo falta, el gráfico y la pestaña Expertos dicen qué es. El EA de la maestra nunca abre posiciones.
 

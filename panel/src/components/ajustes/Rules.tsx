@@ -2,7 +2,7 @@
 const RULES = [
   ["Una operación por seguidora", "Mientras una seguidora tenga algo abierto, lo que abras en la maestra no se copia en ella, ni entonces ni después."],
   ["El SL y el TP se mueven en la maestra", "Las copias abiertas la siguen."],
-  ["Cuentas reales bloqueadas", "Solo se conectan cuentas demo. Ningún ajuste lo cambia."],
+  ["Cuentas reales, solo con doble permiso", "Cada una se autoriza en config.toml y en su MT5. Sin los dos, no se conecta."],
 ];
 
 export function Rules() {

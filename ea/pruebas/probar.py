@@ -51,11 +51,11 @@ def eventually(what, condition, seconds=8):
 
 
 class Terminal:
-    def __init__(self, office, account, key="k", trade=True, manage=False, result_ms=60000, **changes):
+    def __init__(self, office, account, key="k", trade=True, manage=False, real_ok=False, result_ms=60000, **changes):
         role = "master" if account == MASTER else "slave"
         self.log = open(office.dir / f"ea-{account}.log", "ab")
         self.process = subprocess.Popen(
-            [TEMP / "agent.exe", role, str(account), key, str(office.port), "01"[trade], str(result_ms), "01"[manage]],
+            [TEMP / "agent.exe", role, str(account), key, str(office.port), "01"[trade], str(result_ms), "01"[manage], "01"[real_ok]],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8", bufsize=1)
         for name, value in changes.items():
             self.set(name, value)
@@ -77,12 +77,12 @@ class Terminal:
 
 
 class Office:
-    def __init__(self, name, port, lots=None):
+    def __init__(self, name, port, lots=None, real=()):
         self.dir, self.port, self.terminals = TEMP / name, port, []
         self.dir.mkdir(exist_ok=True)
-        slaves = "".join(f'[[seguidora]]\ncuenta = {a}\nservidor = "Demo"\nlotaje = {(lots or {}).get(a, chr(123) + "modo=" + chr(34) + "mismo" + chr(34) + chr(125))}\n' for a in (A, B))
+        slaves = "".join(f'[[seguidora]]\ncuenta = {a}\nreal = {str(a in real).lower()}\nservidor = "Demo"\nlotaje = {(lots or {}).get(a, chr(123) + "modo=" + chr(34) + "mismo" + chr(34) + chr(125))}\n' for a in (A, B))
         (self.dir / "config.toml").write_text(
-            f'puerto = {port}\nclave_local = "k"\ndivisa = "USD"\n[maestra]\ncuenta = {MASTER}\nservidor = "Demo"\n'
+            f'puerto = {port}\nclave_local = "k"\ndivisa = "USD"\n[maestra]\ncuenta = {MASTER}\nreal = {str(MASTER in real).lower()}\nservidor = "Demo"\n'
             f'{slaves}[simbolo.GOLD]\ndesviacion_maxima = 0.5\n', "utf-8")
         self.start()
 
@@ -323,6 +323,21 @@ def cuentas_no_admitidas(office):
     assert sin_permiso.state["opens"] == 0 and b.state["opens"] == 1
     b.set("login", 7)  # alguien entra con otra cuenta
     eventually("se desconecta", lambda: not b.state["ready"] and "parámetros" in b.state["problem"])
+
+
+def cuentas_reales(office):
+    """La maestra y A están marcadas en config.toml; B, no, aunque su EA lo autorice."""
+    m, a, b = (office.terminal(n, real=1, real_ok=True) for n in (MASTER, A, B))
+    for t in (m, a, b):
+        t.ask("restart")  # como al cambiar de cuenta: vuelve a presentarse
+    eventually("las dos marcadas conectan", lambda: m.state["ready"] and a.state["ready"], 12)
+    eventually("la otra no", lambda: "real = true" in b.state["problem"])
+    time.sleep(6)
+    id = m.open()
+    eventually("copia la marcada", lambda: a.copy)
+    assert b.state["opens"] == 0 and not b.state["ready"]
+    m.close(id, m.positions[0]["volume"])
+    eventually("y se cierra", lambda: not a.positions)
 
 
 def lotajes(office):
@@ -1063,7 +1078,7 @@ def panel_sin_permiso(office):
 LOTS = {A: '{ modo = "multiplicador", factor = 0.5 }', B: '{ modo = "proporcional" }'}
 TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrada_durante_la_caida, respuestas_perdidas,
          respuesta_colocada_y_reinicio_del_ea, rechazos, trading_apagado,
-         reinicio_con_orden_en_vuelo, cuentas_no_admitidas, lotajes, mensajes, defensas, ceros_en_las_copias,
+         reinicio_con_orden_en_vuelo, cuentas_no_admitidas, cuentas_reales, lotajes, mensajes, defensas, ceros_en_las_copias,
          informa_para_el_panel, cerradas, velas, velas_sin_descargar, velas_lentas,
          maestra_gestionada, maestra_sin_permiso, gestion_sin_respuesta, un_cambio_cada_vez, panel_gestiona, panel_sin_permiso, cambios_seguidos,
          ticket_de_otra]
@@ -1071,7 +1086,8 @@ TESTS = [ciclos, corte_de_seguidora, corte_de_maestra, matar_coordinador, cerrad
 
 def run(item):
     number, test = item
-    office = Office(f"{test.__name__}-{int(time.time() * 1000)}", 7900 + number, LOTS if test is lotajes else None)
+    office = Office(f"{test.__name__}-{int(time.time() * 1000)}", 7900 + number, LOTS if test is lotajes else None,
+                    (MASTER, A) if test is cuentas_reales else ())
     try:
         test(office)
         return True, f"bien   {test.__name__} {getattr(office, 'note', '')}"

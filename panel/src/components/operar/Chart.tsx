@@ -1,7 +1,7 @@
-import { memo, useState } from "react";
+import { Fragment, memo, useState } from "react";
 
-import { markPlace, type Scale, scale, ticks, timeLabels } from "@/lib/chart";
-import { hour, price } from "@/lib/format";
+import { markPlace, type Scale, scale, ticks, timeLabels, type Trail } from "@/lib/chart";
+import { hour, money, price } from "@/lib/format";
 import { copySummary, valueAt } from "@/lib/operar";
 import type { Candle, PanelState, Position } from "@/lib/types";
 
@@ -22,6 +22,8 @@ type Props = {
   edit: Editing | null;
   /** Las de la maestra en este símbolo. */
   positions: Position[];
+  /** Las suyas ya cerradas. */
+  closed: Trail[];
   current: number | null;
   /** Falso si la maestra no responde: su SL y su TP son los últimos que se supieron. */
   live: boolean;
@@ -31,7 +33,7 @@ type Props = {
   old: boolean;
 };
 
-export function Chart({ state, symbol, digits, candles, message, trade, levels, edit, positions, current, live, fresh, old }: Props) {
+export function Chart({ state, symbol, digits, candles, message, trade, levels, edit, positions, closed, current, live, fresh, old }: Props) {
   // Al arrastrar, la escala no se mueve aunque lleguen velas: el precio bajo el puntero sería otro.
   const [held, setHeld] = useState<Scale | null>(null);
   const slots = candles.length + Math.max(8, Math.round(candles.length * 0.1));
@@ -57,9 +59,10 @@ export function Chart({ state, symbol, digits, candles, message, trade, levels, 
         ))}
       </div>
       {range && <Candles candles={candles} slots={slots} lo={range.lo} hi={range.hi} old={old} />}
+      {range && closed.length > 0 && <Trails {...{ closed, slots, y }} />}
       {!candles.length && <p className="wait">{message}</p>}
       <div className="plot">
-        {range && <Marks {...{ state, positions, candles, slots, y, left }} />}
+        {range && <Marks {...{ state, positions, closed, candles, digits, slots, y, left }} />}
         {trade && <div className="pl ent" style={edge(trade.price)}><b>{price(trade.price, digits)}</b></div>}
         {stop("tp")}
         {stop("sl")}
@@ -88,29 +91,76 @@ const Candles = memo(function Candles({ candles, slots, lo, hi, old }: { candles
   );
 });
 
-type MarksProps = Pick<Props, "state" | "positions" | "candles"> & { slots: number; y: (v: number) => number; left: (index: number) => string };
+type MarksProps = Pick<Props, "state" | "positions" | "candles" | "digits"> & {
+  closed: Trail[]; slots: number; y: (v: number) => number; left: (index: number) => string;
+};
 
-/** Dónde se abrió cada operación: las copiadas, debajo de las velas; las demás, encima. */
-function Marks({ state, positions, candles, slots, y, left }: MarksProps) {
+const NAME = { buy: "Compra", sell: "Venta" } as const;
+const tone = (profit: number | null) => (profit === null || Math.abs(profit) < 0.005 ? "" : profit > 0 ? "up" : "dn");
+
+/** De la entrada al cierre. Verde si ganó y roja si perdió. */
+function Trails({ closed, slots, y }: Pick<MarksProps, "closed" | "slots" | "y">) {
+  return (
+    <svg className="tr" viewBox={`0 0 ${slots} 100`} preserveAspectRatio="none" aria-hidden>
+      {closed.map((t) => (
+        <line
+          key={t.id} className={tone(t.profit)} vectorEffect="non-scaling-stroke"
+          x1={t.from === null ? 0 : t.from + 0.5} y1={y(t.enters)} x2={t.to + 0.5} y2={y(t.close_price)}
+        />
+      ))}
+    </svg>
+  );
+}
+
+/**
+ * Un punto en el precio y la vela de cada entrada y de cada cierre. El texto queda fuera de las velas:
+ * debajo si se copió y encima si no.
+ */
+function Marks({ state, positions, closed, candles, digits, slots, y, left }: MarksProps) {
   const written: { index: number; copied: boolean }[] = [];
-  return positions.map((p) => {
-    const index = markPlace(candles, p);
-    if (index === null) return null;
-    const { mark } = copySummary(state, p.id);
-    const copied = mark === "copiada";
-    // Al lado del punto mientras quepa, o centrado con él. Queda fuera de las velas que abarca.
+  const dot = (index: number, at: number, look: string, title: string) => (
+    <i className={`pt ${look}`} title={title} style={{ left: left(index), top: `${y(at)}%` }} />
+  );
+  const text = (index: number, at: number, copied: boolean, color: string, label: string) => {
+    // Al lado del punto mientras quepa, o centrado con él.
     const [wide, half] = [Math.ceil(slots * 0.19), Math.ceil(slots * 0.08)];
     const centered = copied ? index > slots * 0.8 : index >= slots * 0.09;
     const near = candles.slice(Math.max(0, index - (centered ? half : 1)), index + (centered ? half : wide) + 1);
-    const top = copied ? `calc(${y(Math.min(p.price, ...near.map((c) => c[3])))}% + 11px)` : `calc(${y(Math.max(p.price, ...near.map((c) => c[2])))}% - 4px)`;
-    // Dos marcas seguidas se pisarían: la segunda se queda en el punto.
-    const text = !written.some((w) => w.copied === copied && Math.abs(w.index - index) < wide);
-    if (text) written.push({ index, copied });
-    const label = `${p.side === "buy" ? "Compra" : "Venta"} ${mark}`;
+    const top = copied ? `calc(${y(Math.min(at, ...near.map((c) => c[3])))}% + 11px)` : `calc(${y(Math.max(at, ...near.map((c) => c[2])))}% - 8px)`;
+    // Dos textos seguidos se pisarían: del segundo queda el punto.
+    const free = !written.some((w) => w.copied === copied && Math.abs(w.index - index) < wide);
+    if (free) written.push({ index, copied });
     return (
-      <div key={p.id} className={`mk ${copied ? "yes" : "no"} ${centered ? "mid" : ""} ${p.side === "buy" ? "up" : "dn"}`} style={{ left: left(index), top }}>
-        <i />{text ? label : <span className="sr">{label}</span>}
+      <div className={`mk ${copied ? "yes" : "no"} ${centered ? "mid" : ""} ${color}`} style={{ left: left(index), top }}>
+        {free ? label : <span className="sr">{label}</span>}
       </div>
     );
-  });
+  };
+  return (
+    <>
+      {positions.map((p) => {
+        const index = markPlace(candles, p);
+        if (index === null) return null;
+        const { mark } = copySummary(state, p.id);
+        const [color, label] = [p.side === "buy" ? "up" : "dn", `${NAME[p.side]} ${mark}`];
+        return (
+          <Fragment key={p.id}>
+            {dot(index, p.price, `${color} ${mark === "copiada" ? "" : "hollow"}`, `${label}, abierta a las ${hour(p.opened_at!)} en ${price(p.price, digits)}`)}
+            {text(index, p.price, mark === "copiada", color, label)}
+          </Fragment>
+        );
+      })}
+      {closed.map((t) => {
+        const [color, label] = [tone(t.profit), `${NAME[t.side]} ${t.profit === null ? "cerrada" : money(t.profit)}`];
+        const title = `${NAME[t.side]} ${t.copied ? "copiada" : "sin copiar"}: de ${price(t.price, digits)} (${hour(t.opened_at)}) a ${price(t.close_price, digits)} (${hour(t.closed_at)})${t.profit === null ? "" : `, ${money(t.profit)} USD`}`;
+        return (
+          <Fragment key={t.id}>
+            {t.from !== null && dot(t.from, t.price, `${color} hollow`, title)}
+            {dot(t.to, t.close_price, `${color} end`, title)}
+            {text(t.to, t.close_price, t.copied, color, label)}
+          </Fragment>
+        );
+      })}
+    </>
+  );
 }
