@@ -4,7 +4,7 @@ Copia cada operación de una cuenta maestra de MetaTrader 5 en todas las cuentas
 
 **Estado:** las reglas, el coordinador y el EA están hechos y probados con un MT5 simulado. En cuentas demo, con una maestra y dos seguidoras, pasó 50 ciclos completos y 12 cierres bruscos del coordinador sin copias duplicadas, perdidas ni sin cerrar. Los cortes de internet, los cierres de terminal y los reinicios del PC se probaron en demo solo con una versión anterior, que copiaba en una sola seguidora.
 
-Esas pruebas son de antes del panel. La versión con panel está instalada en las mismas tres cuentas demo desde el 25-12-2026, pero aún no ha copiado ninguna operación: véase «Pendiente».
+Esas pruebas son de antes del panel. La versión con panel se probó en las mismas tres cuentas demo el 27-12-2026: véase «Probado en demo».
 
 ## Pruebas automáticas
 
@@ -39,14 +39,14 @@ El panel lee el puerto y la clave local de `config.toml`: si los cambias, reinic
 
 **Al instalarlo por primera vez**, la gráfica se queda en «Esperando las velas…» hasta que el mercado esté abierto y lleguen precios unos segundos: antes no se sabe la diferencia entre la hora del bróker y la del PC. Después queda guardada.
 
-**Pendiente:** instalado en demo, con el mercado cerrado, conectan las tres cuentas y el panel enseña sus saldos. Falta probar en demo, con el mercado abierto:
+**Probado en demo** (27-12-2026, mercado abierto, 62 operaciones de 0,01 lotes de GOLD con el panel abierto):
 
-- que la nueva versión copia, mueve el SL y cierra como la anterior, y a la misma velocidad con el panel abierto;
-- la gráfica y los resultados del Historial, comparados con MT5;
-- mover, cerrar, pausar y cambiar lotajes y símbolos desde el panel;
-- las respuestas del asistente con los datos de las cuentas demo.
-
-Hasta entonces, todo eso está probado solo con un MT5 simulado o con datos de prueba.
+- las copias abren, mueven el SL y el TP y cierran igual que la maestra; el copiador tarda como mucho 16 ms, con un límite de 50;
+- el resultado de cada copia es igual al céntimo que en MT5;
+- mover el SL, mover el TP, cerrar todo y cerrar una sola copia desde el panel: 10 veces cada uno, sin fallos;
+- pausar todo o una seguidora, cambiar el lotaje y añadir un símbolo; el coordinador lo recuerda al reiniciar;
+- una seguidora con la terminal cerrada recibe el SL nuevo al volver, y un cambio pedido justo al cerrar el panel llega igual a las tres cuentas;
+- el asistente da las mismas cifras que el registro y no mueve nada. Solo se le hicieron dos preguntas.
 
 Enseña lo que pasa y permite mover, cerrar, pausar y cambiar ajustes:
 
