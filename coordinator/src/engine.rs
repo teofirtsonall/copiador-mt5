@@ -307,8 +307,8 @@ impl Engine {
         if hello.role != role {
             return Err("el papel del EA, maestra o seguidora, no es el de la configuración".into());
         }
-        if !hello.demo {
-            return Err("la cuenta no es demo".into());
+        if !hello.demo && !self.settings.real.contains(&account) {
+            return Err("la cuenta no es demo y en config.toml no tiene real = true".into());
         }
         if !hello.hedging {
             return Err("la cuenta no es hedging".into());

@@ -111,6 +111,22 @@ fn a_connection_that_does_not_match_the_configuration_is_refused() {
     }
 }
 
+/// Cada cuenta real se autoriza por separado: marcar una no abre la puerta a las demás.
+#[test]
+fn a_real_account_connects_only_if_the_configuration_says_so() {
+    let marked = common::config(&[(A, "modo = \"mismo\""), (B, "modo = \"mismo\"")], "GOLD")
+        .replacen(&format!("cuenta = {A}\n"), &format!("cuenta = {A}\nreal = true\n"), 1);
+    let office = Office::with(marked, common::print_to);
+    let answer = |account, demo| {
+        let mut raw = office.raw();
+        raw.send(&line(&FromTerminal::Hello(Hello { demo, ..hello(account) })));
+        raw.receive()
+    };
+    assert!(answer(A, false).contains("welcome"));
+    let refused = answer(B, false);
+    assert!(refused.contains("refused") && refused.contains("real = true"), "{refused}");
+}
+
 #[test]
 fn a_second_terminal_for_the_same_account_is_refused_while_the_first_works() {
     let office = Office::open();

@@ -1,5 +1,5 @@
 # Copia este archivo como config.toml (git lo ignora) y pon tus datos.
-# Solo cuentas demo. Nunca escribas contraseñas aquí.
+# Nunca escribas contraseñas aquí.
 # Se lee al arrancar: si cambias algo a mano, reinicia el coordinador.
 
 puerto = 7800
@@ -10,12 +10,14 @@ divisa = "USD"                    # todas las cuentas deben usarla
 [maestra]
 # nombre = "Maestra" # cómo se llama en el panel; si falta, "Maestra", "Seguidora 1"…
 cuenta = 1001
+# real = true # solo si es una cuenta real: opera con dinero de verdad. Hay que autorizarla también en el EA
 servidor = "Broker-Demo"
 
 # En caso de empate, reciben operaciones en este orden.
 [[seguidora]]
 # nombre = "Seguidora 1"
 cuenta = 2001
+# real = true # igual que en la maestra, y solo para esta
 servidor = "Broker-Demo"
 lotaje = { modo = "mismo" }
 # pausada = true # la pausa, solo en esta

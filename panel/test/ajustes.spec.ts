@@ -93,9 +93,9 @@ test("un símbolo que falta en una cuenta lo dice", async ({ page, office }) => 
 test("reglas fijas", async ({ page }) => {
   await open(page);
   const rules = box(page, "Reglas fijas");
-  await expect(rules.locator("dt")).toHaveText(["Una operación por seguidora", "El SL y el TP se mueven en la maestra", "Cuentas reales bloqueadas"]);
+  await expect(rules.locator("dt")).toHaveText(["Una operación por seguidora", "El SL y el TP se mueven en la maestra", "Cuentas reales, solo con doble permiso"]);
   await expect(rules).toContainText("Mientras una seguidora tenga algo abierto, lo que abras en la maestra no se copia en ella, ni entonces ni después.");
-  await expect(rules).toContainText("Solo se conectan cuentas demo. Ningún ajuste lo cambia.");
+  await expect(rules).toContainText("Cada una se autoriza en config.toml y en su MT5. Sin los dos, no se conecta.");
   // Lo que dice la pantalla es lo que hace el copiador.
   expect(readFileSync("../core/src/link.rs", "utf8")).toContain("const DOWN_MS: u64 = 3_000;");
   await expect(box(page, "Conexiones")).toContainText("Si una cuenta pasa 3 segundos sin dar señal, o pierde la conexión con su bróker, se considera desconectada.");

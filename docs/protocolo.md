@@ -71,7 +71,7 @@ Lo que no se puede evitar, porque el EA solo sabe lo que le enseña su terminal:
 
 En los tres casos el panel muestra lo que tiene la cuenta en cuanto llega una foto, y las copias siguen eso.
 
-Antes de cualquiera, el EA comprueba que la cuenta es demo y es la autorizada en sus parámetros, y que ha recibido un `ack` hace menos de 3 segundos. En `close`, `change` y `reduce`, además, que la posición existe y tiene el `magic` de la orden.
+Antes de cualquiera, el EA comprueba que la cuenta es la autorizada en sus parámetros, que es demo o tiene además la autorización para cuentas reales (`InpReal`), y que ha recibido un `ack` hace menos de 3 segundos. En `close`, `change` y `reduce`, además, que la posición existe y tiene el `magic` de la orden.
 
 - `open`: no se envía si el EA no lleva 5 segundos de conexión estable con el bróker, con al menos un precio nuevo, si el precio del símbolo lleva más de 5 segundos sin cambiar, ni si hay algo en `in_flight`. Caduca en `expires_at`. No se envía si el precio disponible es peor que `reference` en más de `max_deviation`, si la cuenta tiene posiciones u órdenes, o si ya existe algo con ese `magic`. Una apertura o un recorte que el EA ya envió al bróker no se repite, y no se contesta: decir que no se envió sería falso.
 - `close`: cierra la posición entera. Puede repetirse.

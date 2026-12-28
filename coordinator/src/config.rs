@@ -1,6 +1,6 @@
 //! El archivo TOML del usuario. Un error aquí impide arrancar y dice qué corregir.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use copier_core::{AccountId, Config, LotMode, Price, SlaveConfig, UNIT};
 use serde::Deserialize;
@@ -19,6 +19,8 @@ pub struct Settings {
     pub currency: String,
     /// Servidor de bróker esperado de cada cuenta.
     pub servers: BTreeMap<AccountId, String>,
+    /// Las que pueden usarse con dinero de verdad.
+    pub real: BTreeSet<AccountId>,
     /// Cómo se llama cada cuenta en el panel.
     pub names: BTreeMap<AccountId, String>,
     pub rules: Config,
@@ -48,6 +50,8 @@ fn default_port() -> u16 {
 struct Master {
     nombre: Option<String>,
     cuenta: u64,
+    #[serde(default)]
+    real: bool,
     servidor: String,
 }
 
@@ -56,6 +60,8 @@ struct Master {
 struct Slave {
     nombre: Option<String>,
     cuenta: u64,
+    #[serde(default)]
+    real: bool,
     servidor: String,
     lotaje: Lot,
     #[serde(default)]
@@ -133,6 +139,7 @@ impl Settings {
 
         let master = AccountId(file.maestra.cuenta);
         let mut servers = BTreeMap::from([(master, file.maestra.servidor)]);
+        let mut real: BTreeSet<_> = file.maestra.real.then_some(master).into_iter().collect();
         let name = |given: Option<String>, default: String| given.filter(|n| !n.trim().is_empty()).unwrap_or(default);
         let mut names = BTreeMap::from([(master, name(file.maestra.nombre, "Maestra".into()))]);
         let mut slaves = Vec::new();
@@ -140,6 +147,9 @@ impl Settings {
             let account = AccountId(slave.cuenta);
             if servers.insert(account, slave.servidor).is_some() {
                 return Err(format!("la cuenta {} aparece dos veces", account.0).into());
+            }
+            if slave.real {
+                real.insert(account);
             }
             names.insert(account, name(slave.nombre, format!("Seguidora {number}")));
             if let Some(name) = slave.simbolos.keys().find(|name| !file.simbolo.contains_key(*name)) {
@@ -168,6 +178,7 @@ impl Settings {
             key: file.clave_local,
             currency: file.divisa,
             servers,
+            real,
             names,
             rules: Config { master, slaves, symbols, paused: file.pausada },
         })

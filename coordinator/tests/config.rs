@@ -23,6 +23,14 @@ fn the_example_is_valid_once_the_key_is_changed() {
 }
 
 #[test]
+fn no_account_is_real_unless_marked() {
+    assert!(Settings::parse(&valid()).unwrap().real.is_empty());
+    let real = |from: &str| Settings::parse(&valid().replacen(from, &format!("{from}\nreal = true"), 1)).unwrap().real;
+    assert_eq!(real("cuenta = 1001"), [AccountId(1001)].into());
+    assert_eq!(real("cuenta = 2002"), [AccountId(2002)].into());
+}
+
+#[test]
 fn mistakes_are_explained() {
     let cases = [
         ("clave_local = \"mi clave\"", "clave_local = \"cambia-este-texto\"", "clave_local"),
